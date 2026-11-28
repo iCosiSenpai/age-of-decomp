@@ -98,7 +98,7 @@ AGENTS.md CLAUDE.md README.md LICENSE THIRD_PARTY_NOTICES.md VERSION .gitignore 
 .github/           CI (ci.yml: launcher + crate on Windows/Linux, content guard, scripts' tests), release.yml (draft
                    release on v* tags), triage.yml + scripts/triage.js (issue/PR labels, game-file and missing-log notes),
                    recomplauncher.yml (daily schema check + guide-change issue from packaging/recomplauncher-guide.txt),
-                   codeql.yml, stale.yml (needs-info only), dependabot.yml
+                   codeql.yml, stale.yml (needs-info only), dependabot.yml, FUNDING.yml (the Sponsor button)
 apps/launcher/     Tauri 2 launcher (pnpm). src/ = Svelte 5 UI (settings catalogue: src/lib/settings/catalog.json),
                    src-tauri/ = Rust backend (paths config ini settings prepare game system gamepad lib) + bin/aod-cli
 crates/aod-nup/    NUP reader crate (+ `aod-nup info|check|build-id` CLI)
