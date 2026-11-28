@@ -7,6 +7,9 @@
 <div align="center">
 <table>
   <tr>
+    <td colspan="2" align="center"><a href="https://recomplauncher.com/game/age-of-decomp"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="56"></a></td>
+  </tr>
+  <tr>
     <td rowspan="2"><a href="https://recompstore.com/dev/icosisenpai"><img alt="Verified developer on RecompStore" src="https://recompstore.com/assets/press/verified-dark.svg"></a></td>
     <td><a href="https://decompbuddy.com/games/hyrule-warriors-age-of-imprisonment-age-of-decomp-nintendo-switch-2"><img alt="Listed on Decomp Buddy" src="https://decompbuddy.com/badge.svg"></a></td>
   </tr>
