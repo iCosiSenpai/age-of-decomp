@@ -218,7 +218,14 @@ static const CfgMeta metas[] = {
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART}, {"VK_SUBGROUP_PIN", "1", "0|1", RESTART},
     // diagnostics
-    {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
+#if RT_TARGET_HWAOI
+    // The performance lines a report needs (perf.c, vk_memory.c), on unless the player turns them off: "off" (an empty
+    // value counts as unset). The launcher fixed it to perf in the environment, so no one could (GitHub #43).
+    {"TRACE", "perf", NULL, RESTART},
+#else
+    {"TRACE", "", NULL, RESTART},
+#endif
+    {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
     {"DRAW_CRUMBS", "0", "0|1", RESTART},   // a GPU breadcrumb per draw, for the report of a lost device (vk_crumbs.c)
     // A draw that samples a target of its own pass (vk_device.c, vk_exec_draw.c feedback_prepare): auto = the feedback
     // layout and a by-region barrier where the driver has them, restart = the pass ends and begins again behind a full

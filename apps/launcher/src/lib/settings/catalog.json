@@ -488,6 +488,15 @@
       "help": "For bug reports only: much slower. Needs the Vulkan SDK."
     },
     {
+      "key": "trace", "section": "diagnostics", "group": "diagnostics", "kind": "choice", "restart": true,
+      "label": "Performance log", "default": "perf",
+      "help": "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.",
+      "choices": [
+        { "value": "perf", "label": "On" },
+        { "value": "off", "label": "Off" }
+      ]
+    },
+    {
       "key": "flight", "section": "diagnostics", "group": "diagnostics", "kind": "toggle", "restart": true,
       "label": "Flight recorder", "default": "0",
       "help": "Records timing spikes into the log for bug reports."

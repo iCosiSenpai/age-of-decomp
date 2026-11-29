@@ -143,9 +143,66 @@ pub fn new_log(dir: &Path, kind: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     unreachable!()
 }
 
+/// How many logs of one kind a folder keeps: the newest, for crash reports (RecompLauncher sends the newest `.log`
+/// under the install folder) and for a player who attaches the last few to an issue.
+pub const LOGS_KEPT: usize = 10;
+
+/// Removes the oldest `<kind>-<stamp>[-<n>].log` files of `dir` (the names [`new_log`] gives, and `launch-<stamp>.log`)
+/// so that at most `keep` of that kind are left, and returns how many went. Every Play and every setup made one more
+/// and none was ever removed, while a game log grows by megabytes an hour of play (GitHub #43: over 20 MB a session).
+/// Files of other names are not touched; one that cannot be removed (a game still writing it) stays.
+pub fn prune_logs(dir: &Path, kind: &str, keep: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let prefix = format!("{kind}-");
+    let mut logs: Vec<((u64, u32), PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let rest = name.strip_prefix(&prefix)?.strip_suffix(".log")?;
+            let (stamp, n) = rest.split_once('-').unwrap_or((rest, "1"));
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !digits(stamp) || !digits(n) {
+                return None;
+            }
+            Some(((stamp.parse().ok()?, n.parse().ok()?), e.path()))
+        })
+        .collect();
+    if logs.len() <= keep {
+        return 0;
+    }
+    logs.sort();
+    let old = logs.len() - keep;
+    logs.into_iter().take(old).filter(|(_, p)| std::fs::remove_file(p).is_ok()).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_logs_of_a_kind_are_kept() {
+        let dir = std::env::temp_dir().join(format!("aod-prune-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 9 before 10 by number, not by text; -2 is the second log of its second.
+        for name in ["game-9.log", "game-10.log", "game-10-2.log", "game-11.log", "launch-5.log", "launch-6.log",
+                     "game-notes.log", "game-12.txt", "compiler.log", "game-x-1.log"] {
+            std::fs::write(dir.join(name), "log").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("game-1.log")).unwrap(); // a folder is never removed
+        assert_eq!(prune_logs(&dir, "game", 2), 2);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["compiler.log", "game-1.log", "game-10-2.log", "game-11.log", "game-12.txt", "game-notes.log",
+                          "game-x-1.log", "launch-5.log", "launch-6.log"]);
+        assert_eq!(prune_logs(&dir, "launch", 2), 0, "no more than it keeps: nothing goes");
+        assert_eq!(prune_logs(&dir, "launch", 1), 1);
+        assert!(dir.join("launch-6.log").is_file() && !dir.join("launch-5.log").exists());
+        assert_eq!(prune_logs(&dir.join("missing"), "game", 0), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn development_engine_requires_repository_markers() {

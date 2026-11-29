@@ -141,6 +141,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         Err(e) => eprintln!("Age of Decomp: the save of an earlier game folder could not be copied ({e}); the game starts without it"),
     }
     crate::settings::retire_values(&paths::game_ini(&output)).map_err(LaunchError::Other)?;
+    paths::prune_logs(&logs, "game", paths::LOGS_KEPT - 1);
     let (log_path, log) = paths::new_log(&logs, "game").map_err(|e| LaunchError::Other(e.to_string()))?;
     let log2 = log.try_clone().map_err(|e| LaunchError::Other(e.to_string()))?;
     let state = config::engine_state(&output).unwrap_or_default();
@@ -171,7 +172,6 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         ("HWAOI_POOL_DIAG", "0".into()),
         ("HWAOI_IR_BANKS", "1".into()),
         ("HWAOI_XLATE", p(&translator)),
-        ("HWAOI_TRACE", "perf".into()),
         ("HWAOI_CORE_STALL_DIAG", "0".into()),
         ("DKB_SHADER_FAILURE_DUMP", p(&output.join("work").join("reports").join("shader-failures"))),
         ("HWAOI_PIPE_SYNC", "0".into()),
