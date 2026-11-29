@@ -1208,6 +1208,8 @@ static void dirty_frame(uint64_t frame) {
     if (frame % 600) {   // one window in ten is logged
         memset(&dwin, 0, sizeof dwin);
         plat_mutex_unlock(&dirty_lock);
+        uint64_t skipped[2][3][2];
+        nvn_flush_stats(skipped);   // the flush counts, which reading resets, start again with the window too
         return;
     }
     DirtyAcc w = dwin;
