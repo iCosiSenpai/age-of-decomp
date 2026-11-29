@@ -1117,9 +1117,13 @@ static void row_threads(const char *key, UiTextId label, UiTextId desc) {
 }
 
 // A free-text key shown as Off (unset) / On (value set): On writes on_value, any set value reads as On.
+// Off is "" where the row's default is off, and "off" where it is on (TRACE: an empty value counts as unset, so it would
+// be the default again).
 static void row_set_or_not(const char *key, UiTextId label, UiTextId desc, const char *on_value) {
-    const char *vals[] = {"", on_value}, *names[] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_ON)};
-    opt_choice_list(key, label, vals, names, 2, desc, *cfg_value(key) ? 1 : 0);
+    const CfgMeta *m = cfg_meta(key);
+    const char *now = cfg_value(key), *off = m && *m->def ? "off" : "";
+    const char *vals[] = {off, on_value}, *names[] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_ON)};
+    opt_choice_list(key, label, vals, names, 2, desc, *now && strcmp(now, "off") ? 1 : 0);
 }
 
 static bool validation_layer_present(void) {

@@ -7,6 +7,28 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.3.7 (2026-11-29)
+
+The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
+does it by itself at the first start); the game's own log changes below need that build. Setup keeps your settings and
+saves.
+
+### Launcher
+- The performance log can be turned off: *Performance log* in the game's menu (Advanced, Diagnostics) and in the
+  launcher's and RecompLauncher's settings (Diagnostics). It stays on by default, because it is what a bug report
+  needs. Before, the launcher always turned it on, and the menu's row was greyed out. Thanks to @sonic-un for the
+  report (#43).
+- The launcher keeps the 10 newest game logs, launch logs and setup logs and removes the older ones. Before, every Play
+  and every setup added one more and none was ever removed. Thanks to @sonic-un (#43).
+- The setup's `compiler.log` no longer holds 902 copies of one warning about the memory allocator's header, half of its
+  size. Seen in the log @Shiko-Tre sent (#35).
+- Two libraries of the launcher updated for their security fixes: cookie 0.18.3 and url 2.5.9.
+
+### Diagnostics
+- The game's log is about a third smaller with the performance log on: the memory and texture lines that were written
+  every 60 frames are now written every 600, as the video memory lines already were. Measured on the log of #16, where
+  those lines were 40 % of it (#43).
+
 ## 0.3.6 (2026-11-28)
 
 Build the game again once after installing this version (RecompLauncher does it by itself at the first start). Setup

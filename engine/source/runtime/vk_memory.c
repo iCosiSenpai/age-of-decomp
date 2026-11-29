@@ -624,7 +624,9 @@ void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
     if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
     if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
-    if ((rt_trace & RT_TRACE_PERF) ? frame % 60 == 0 : frame == 600 || frame == 1800)
+    // Averages since the last line, so every 600 frames with perf as the VRAM lines: every 60 they were a quarter of
+    // a player's log (GitHub #43).
+    if ((rt_trace & RT_TRACE_PERF) ? frame % 600 == 0 : frame == 600 || frame == 1800)
         mirror_log(frame), shadow_log(frame);   // mirror_log also logs the write-watch line
     if (frame == 1200) {   // loading is over: the first window starts here
         for (int c = 0; c < VK_MCLS_N; c++)
@@ -894,7 +896,8 @@ void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
 // - eager: pages stamped after the previous submit's scan, in every buffer-bound pool (upload at every submit);
 // - lazy: pages stamped after the pool's previous count, in pools the previous submit bound (upload when bound);
 // - first use: the size of a pool the first time it is bound (a mirror copies the whole pool then).
-// Classes: CPU_CACHED, CPU_UNCACHED, other (CPU_NO_ACCESS). Logged as `mem: dirty` every 60 frames.
+// Classes: CPU_CACHED, CPU_UNCACHED, other (CPU_NO_ACCESS). Logged as `mem: dirty` for the 60 frames before every 600th
+// (every 60 frames, it filled a player's log: GitHub #43).
 #define DIRTY_UNSYNCED UINT32_MAX
 #define DIRTY_GAP 0x100000ull   // pools closer than this share one query (the gap's pages are stamped too)
 #define DIRTY_WIN 60
@@ -1202,6 +1205,13 @@ static void dirty_frame(uint64_t frame) {
     if (dfr.sub_max > dwin.sub_max) dwin.sub_max = dfr.sub_max;
     memset(&dfr, 0, sizeof dfr);
     if (frame % DIRTY_WIN) { plat_mutex_unlock(&dirty_lock); return; }
+    if (frame % 600) {   // one window in ten is logged
+        memset(&dwin, 0, sizeof dwin);
+        plat_mutex_unlock(&dirty_lock);
+        uint64_t skipped[2][3][2];
+        nvn_flush_stats(skipped);   // the flush counts, which reading resets, start again with the window too
+        return;
+    }
     DirtyAcc w = dwin;
     uint32_t kib[DIRTY_WIN][DC_N];
     memcpy(kib, dwin_kib, sizeof kib);
@@ -1849,7 +1859,7 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     return rec;
 }
 
-// One summary line: with TOTK_TRACE=perf every 60 frames, else at frames 600 and 1800.
+// One summary line: with TOTK_TRACE=perf every 600 frames, else at frames 600 and 1800.
 static void mirror_log(uint64_t frame) {
     static uint64_t last, ww_last;
     plat_mutex_lock(&gen_lock);

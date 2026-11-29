@@ -339,3 +339,20 @@ vulture over the Python of `tools/` and the engine. Each finding was checked in 
 | A-60 | A texture slot whose own texture was dropped under VRAM pressure followed any live texture at its storage, even one of a format its view cannot read as, and `get_view` then stopped the game with code 70 (RecompLauncher report of 2026-11-27, RTX 3080 Ti, four hours in: BC3 over BC1) | Medium | Fixed — a slot whose view sets a format follows only a texture it can read, else its own is made again from storage; the crash itself was not reproduced |
 | A-61 | The launcher's own updater offered and installed updates when RecompLauncher started it (`RECOMPLAUNCHER` set), which RecompLauncher's guide asks to keep off (its issue #653); its setup and Play show no window, so no player met it | Low | Fixed — no update offered and none installed there |
 | A-62 | `py tools/release.py notes` without `--out` stopped with UnicodeEncodeError on a Windows console (cp1252: the notes have "→" and "…"), so the 0.3.6 notes needed `-X utf8` | Low | Fixed — the notes are written to stdout as UTF-8, with a test on a cp1252 stream |
+
+## Fifth audit (2026-11-29, before 0.3.7)
+
+The changes since 0.3.6 and the logs players attached to the issues opened since (#43 to #51), read by hand, with
+`cargo audit` over both lock files and `pnpm audit`. Each finding was checked in the code or the logs before it was
+changed.
+
+| ID | Finding | Severity | Status |
+|---|---|---|---|
+| A-63 | The launcher started every game with `HWAOI_TRACE=perf` (`game.rs`, since the first commit), and a setting the environment fixes is greyed out in the game's menu, so the performance log could not be turned off (GitHub #43) | Medium | Fixed — no longer in the launch environment; the runtime's own default is `perf` and `off` turns it off, from the game's menu, the launcher or RecompLauncher (catalogue `trace`) |
+| A-64 | Every Play and every setup wrote a new `game-*.log`, `launch-*.log` or `prepare-*.log`, and nothing removed them (GitHub #43: over 20 MB a session) | Medium | Fixed — the 10 newest of each kind are kept (`paths::prune_logs`, with a test) |
+| A-65 | With the performance log on, the memory and texture lines were written every 60 frames: 40 % of the bytes of #16's log | Low | Fixed — every 600 frames, as the video memory lines; the frame time lines stay every 60 |
+| A-66 | The runtime's 64 MiB cap and its rotation of five logs do not apply when the launcher gives the game a file as its stderr (`main.c log_open`), so one session's log has no bound | Low | Open — the volume is a third smaller and the old logs go; a cap there needs the game's output to pass through the launcher, or the runtime to cap a file it was given (tasks) |
+| A-67 | `runtime/vk_vma.cpp` included the memory allocator's header without the pragma `vk.h` has: 902 nullability warnings, half of the bytes of the setup's `compiler.log` (#35's) | Low | Fixed |
+| A-68 | `runtime/svc.c` redefined the C library's `R_OK` (a mode of `access`) and `runtime/nvn_api_obj.c` the SIMD helpers' `VW`, both warned at every build; `vk_exec_probe.c dr_hex` was never called | Low | Fixed — renamed `SVC_R_OK` and `VIEW_ARG`; `dr_hex` removed. `romfs.c verify_image` is used only without the NUP mode and stays |
+| A-69 | The launcher's lock file had cookie 0.18.2 (RUSTSEC-2026-0594) and url 2.5.8 (RUSTSEC-2026-0592) | Low | Fixed — 0.18.3 and 2.5.9. Left: chrono and proc-macro-error unmaintained, glib 0.18 (RUSTSEC-2024-0429), which come with Tauri's GTK 3 stack on Linux. `pnpm audit`: none |
+| A-70 | RecompLauncher's developer guide changed (beta 70; GitHub #46, opened by the daily check) | Low | Checked — nothing in the manifest needed a change; `packaging/recomplauncher-guide.txt` names the version read |

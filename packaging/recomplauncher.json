@@ -1750,6 +1750,29 @@
       }
     },
     {
+      "id": "trace",
+      "label": "Performance log",
+      "help": "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.",
+      "group": "Diagnostics",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "trace": "perf"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "trace": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "trace": "perf"
+      }
+    },
+    {
       "id": "flight",
       "label": "Flight recorder",
       "help": "Records timing spikes into the log for bug reports.",

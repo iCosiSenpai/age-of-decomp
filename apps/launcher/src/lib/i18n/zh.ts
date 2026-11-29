@@ -336,6 +336,8 @@ export const zh: Record<string, string> = {
   "Quick settings": "快速设置",
   "Reading your file…": "正在读取你的文件…",
   "Ready to play": "可以开始游戏",
+  "Performance log": "性能日志",
+  "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.": "将帧时间和内存使用情况写入游戏日志，用于错误报告。关闭可让日志保持较小。",
   "Records timing spikes into the log for bug reports.": "将耗时尖峰记录到日志中，用于错误报告。",
   "Remove": "移除",
   "Resolution, window, frame rate and image quality. Changes are saved at once; the ones marked restart apply the next time the game starts.": "分辨率、窗口、帧率和画质。更改会立即保存；标有“需重启”的会在下次启动游戏时生效。",

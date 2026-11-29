@@ -335,6 +335,8 @@ export const it: Record<string, string> = {
   "Quick settings": "Impostazioni rapide",
   "Reading your file…": "Lettura del file…",
   "Ready to play": "Pronto per giocare",
+  "Performance log": "Log prestazioni",
+  "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.": "Scrive i tempi dei fotogrammi e l'uso della memoria nel log del gioco, per le segnalazioni di bug. Disattivato tiene il log piccolo.",
   "Records timing spikes into the log for bug reports.": "Registra i picchi di tempo nel log per le segnalazioni di bug.",
   "Remove": "Rimuovi",
   "Resolution, window, frame rate and image quality. Changes are saved at once; the ones marked restart apply the next time the game starts.": "Risoluzione, finestra, frame rate e qualità dell'immagine. Le modifiche si salvano subito; quelle segnate riavvio valgono dal prossimo avvio del gioco.",

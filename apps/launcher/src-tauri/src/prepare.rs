@@ -397,6 +397,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     set_aside_early_files(paths, &job.output)?;
     let _put_back = PutBack(&job.output);
     std::fs::create_dir_all(paths.logs()).map_err(|e| e.to_string())?;
+    paths::prune_logs(&paths.logs(), "prepare", paths::LOGS_KEPT - 1);
     let log_path = paths.logs().join(format!("prepare-{}.log", paths::stamp()));
     let log = Arc::new(Mutex::new(std::fs::File::create(&log_path).map_err(|e| e.to_string())?));
 

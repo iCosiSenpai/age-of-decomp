@@ -580,6 +580,7 @@ fn play_failed(paths: &Paths, cfg: &Config, e: &str) {
     write_last_error(paths, e);
     let logs = paths::game_logs_dir(&cfg.output(paths));
     if std::fs::create_dir_all(&logs).is_ok() {
+        paths::prune_logs(&logs, "launch", paths::LOGS_KEPT - 1);
         let _ = std::fs::write(logs.join(format!("launch-{}.log", paths::stamp())),
                                format!("Age of Decomp {VERSION}: Play stopped before the game started.\n{e}\n"));
     }
