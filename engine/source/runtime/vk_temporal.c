@@ -43,7 +43,7 @@
 #define BLOOM_FS_PREFIX 0xea72u          // the first bloom pass (top 16 bits of its SPIR-V hash, as passes.txt shows)
 #define CAM_OFF (11 * 16)                // vec4 [11] camera position, [12..15] view-projection
 #define CAM_BYTES (5 * 16)
-#define CAM_BLOCK 0x600u                 // the lighting fragment c3's size
+#define CAM_BLOCK_MIN 0x200u             // the least size of a lighting fragment c3 (0x500 and 0x600 seen)
 #define FMT_T0 VK_FORMAT_R8G8B8A8_SRGB
 #define FMT_T1 VK_FORMAT_R16G16B16A16_UNORM
 #define FMT_LIGHT VK_FORMAT_B10G11R11_UFLOAT_PACK32
@@ -67,6 +67,7 @@ static struct {
     VkExecTarget color, depth;        // the armed pair
     double cam[16];                   // this frame's view-projection (row-major, rows = vec4 12..15)
     float cam_pos[4];
+    VkImage cam_color;                // the lighting target that camera was read in
     // across frames
     double prev[16];
     int prev_ok, reset;
@@ -243,7 +244,9 @@ void vk_temporal_pass(VkExec *ex) {
     if (T.gbuf && ex->pass_ncolor == 1 && c[0].image && c[0].format == FMT_LIGHT && !c[0].level && !c[0].is3d &&
         c[0].samples <= 1 && z->image && z->format == FMT_DEPTH && c[0].width == T.gw && c[0].height == T.gh &&
         same_size(&c[0], z)) {
-        if (!T.armed || T.color.image != c[0].image) T.cam_ok = 0;
+        // A camera already read stays. While a character glows (a ready Sync Strike), the game draws once into the
+        // G-buffer's third target alone, which has the lighting's format, between its lighting and the transparent
+        // draws. A scene lit into another target brings its own camera (vk_temporal_draw).
         T.color = c[0], T.depth = *z, T.armed = 1;
     }
 }
@@ -632,8 +635,11 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     // The camera: the lighting draws (fragment shaders ad60a723207be8b6 and, with fewer lights, 1f117d51945d8d8e,
     // whose c3 blocks share the layout) are full-screen draws into the armed target. Any such draw's c3 is taken when
     // its vec4 [11] is a point and [12..15] a view-projection that maps it to clip (0, 0, near, 0), as the camera does.
-    if (T.armed && !T.cam_ok && count <= 6 && ex->color[0].image == T.color.image && ex->depth.image &&
-        ex->ubo[1][0].size >= 0x100) {
+    // A block of 0x100 bytes ends with them, and no lighting block seen is that small. The game binds its uniform
+    // memory in steps of 0x100 bytes, so a smaller block (an effect's) can end with what the lighting's block held
+    // four frames ago.
+    if (T.armed && (!T.cam_ok || T.cam_color != T.color.image) && count <= 6 && ex->color[0].image == T.color.image &&
+        ex->depth.image && ex->ubo[1][0].size >= CAM_BLOCK_MIN) {
         float v[CAM_BYTES / 4];
         if (vk_exec_ubo_read(ex, 1, 0, CAM_OFF, v, sizeof v) && v[3] == 1.0f) {
             double p[4];
@@ -641,7 +647,7 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
             if (fabs(p[0]) < 0.5 && fabs(p[1]) < 0.5 && fabs(p[3]) < 0.5 && fabs(p[2] - CAM_NEAR) < 1.0) {
                 for (int i = 0; i < 16; i++) T.cam[i] = v[4 + i];
                 memcpy(T.cam_pos, v, sizeof T.cam_pos);
-                T.cam_ok = 1;
+                T.cam_ok = 1, T.cam_color = T.color.image;
                 static uint64_t told[4];
                 for (int i = 0; i < 4 && told[i] != fh; i++)
                     if (!told[i]) {

@@ -7,6 +7,18 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.3.8 (not released yet)
+
+The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
+does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
+saves.
+
+### Graphics
+- NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
+  The game then draws that character once more into another image, and Age of Decomp lost the scene's camera there: the
+  upscaler started over at every such frame, so edges were jagged, and frame generation was told the picture had
+  changed completely. In a run of the training field that was more than half of the frames; now it is none.
+
 ## 0.3.7 (2026-11-30)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
