@@ -1049,8 +1049,9 @@ static int find_stage_scan(const prog_t *p, int nvn_stage, const uint8_t **ctl, 
 
 // Which shader of a program serves each NVN stage, and its code length, per program serial (new at every
 // nvnProgramSetShaders): the scan reads two words of every stage's control block, cold guest cache lines, and runs
-// several times a draw. Direct-mapped; a collision only scans again.
-#define STAGEM_N 512
+// several times a draw. Direct-mapped; a collision scans again and, for an NVN 2 stage, hashes its whole code again
+// (nvn2_lower): with 512 entries that was 4 % of the submission thread in a battle.
+#define STAGEM_N 4096
 static struct {
     uint64_t serial;
     int8_t idx[6];
@@ -1060,7 +1061,7 @@ static struct {
 
 static int find_stage(const prog_t *p, int nvn_stage, const uint8_t **ctl, const uint8_t **code, uint32_t *len) {
     if (!p->serial || (unsigned)nvn_stage >= 6) return find_stage_scan(p, nvn_stage, ctl, code, len);
-    typeof(stagem[0]) *m = &stagem[p->serial * 0x9E3779B97F4A7C15ull >> 55];
+    typeof(stagem[0]) *m = &stagem[p->serial * 0x9E3779B97F4A7C15ull >> 52];
     if (m->serial != p->serial) {
         memset(m, 0, sizeof *m);
         m->serial = p->serial;
