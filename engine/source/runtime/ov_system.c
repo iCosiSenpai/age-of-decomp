@@ -707,6 +707,7 @@ static void ov_snapshot_create(Cpu *c) {
     n.steady = steady;
     location_name(n.location);
     n.automatic_correction = 1;
+    n.type = 1;   // what the SDK asks the time service for here; a stored snapshot without one counts as never taken
     *s = n;
     ret_x(c, 0);
 }
@@ -728,6 +729,35 @@ static void ov_user_difference(Cpu *c) {
     if (!a || !b) rt_fatal("nn::time::CalculateStandardUserSystemClockDifferenceByUser: null snapshot");
     if (memcmp(a->user.point.source, b->user.point.source, 16)) { ret_x(c, 0); return; }
     ret_x(c, (uint64_t)((b->user.offset - a->user.offset) * 1000000000ll));
+}
+
+// PeriodicBenefitClaimResult ClaimPeriodicBenefitWithUserSystemClock(PeriodicBenefitClaimContext *, const ClockSnapshot &,
+// const TimeSpan &, const TimeSpan &, const CheckCalendarTimeCallback *): whether a once-a-day benefit may be taken now
+// (HWAoI: the amiibo of its title menu). The SDK's public function first stops the program when its time service is not
+// open, and the service never is: Initialize is answered above. Its own detail function is arithmetic on the context
+// and the snapshots, so it answers here too; the two times it would ask the service for are the next two overrides.
+static void ov_claim_benefit(Cpu *c) {
+    uint64_t claim = ldr_symbol("_ZN2nn4time6detail39ClaimPeriodicBenefitWithUserSystemClockEPNS0_27PeriodicBenefitClaim"
+                                "ContextERKNS0_13ClockSnapshotERKNS_8TimeSpanES9_PKNS0_25CheckCalendarTimeCallbackE");
+    if (!claim) rt_fatal("nn::time::ClaimPeriodicBenefitWithUserSystemClock: not in this SDK");
+    ret_x(c, rt_call(c, claim, 5, arg_x(c, 0), arg_x(c, 1), arg_x(c, 2), arg_x(c, 3), arg_x(c, 4)) & 0xffffffffu);
+}
+
+// void detail::GetStandardUserSystemClockAutomaticCorrectionUpdatedTime(SteadyClockTimePoint *out): when the automatic
+// correction was last switched; it is always on here, since the steady clock's start
+static void ov_correction_updated(Cpu *c) {
+    SteadyClockTimePoint *out = arg_p(c, 0), p = steady_now();
+    p.value = 0;
+    if (out) *out = p;
+}
+
+// void detail::GetDeviceLocationNameAndUpdatedTime(LocationName *name, SteadyClockTimePoint *out): the zone is read once
+static void ov_location_updated(Cpu *c) {
+    char *name = arg_p(c, 0);
+    SteadyClockTimePoint *out = arg_p(c, 1), p = steady_now();
+    p.value = 0;
+    if (name) location_name(name);
+    if (out) *out = p;
 }
 
 // ==== nn::pl shared fonts (shared_font.c). TotK asks for them only from its font loader, only with Simplified Chinese,
@@ -916,6 +946,12 @@ HOST_OVERRIDE("_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", 
 HOST_OVERRIDE("_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", ov_span_between);
 HOST_OVERRIDE("_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_",
               ov_user_difference);
+HOST_OVERRIDE("_ZN2nn4time39ClaimPeriodicBenefitWithUserSystemClockEPNS0_27PeriodicBenefitClaimContextERKNS0_13Clock"
+              "SnapshotERKNS_8TimeSpanES8_PKNS0_25CheckCalendarTimeCallbackE", ov_claim_benefit);
+HOST_OVERRIDE("_ZN2nn4time6detail56GetStandardUserSystemClockAutomaticCorrectionUpdatedTimeEPNS0_20SteadyClockTimePointE",
+              ov_correction_updated);
+HOST_OVERRIDE("_ZN2nn4time6detail35GetDeviceLocationNameAndUpdatedTimeEPNS0_12LocationNameEPNS0_20SteadyClockTimePointE",
+              ov_location_updated);
 
 HOST_OVERRIDE("_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE", ov_font_state);
 HOST_OVERRIDE("_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE", ov_font_address);
