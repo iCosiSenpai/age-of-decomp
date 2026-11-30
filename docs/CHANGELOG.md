@@ -23,6 +23,8 @@ saves.
   every game is built with it now. Asked for by @Duppy316 (#22) and by a player on RecompLauncher (2026-11-21): thank
   you.
 - The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
+- The game ends when its window is closed, also after a game with NVIDIA's frame generation: it could stay behind in
+  NVIDIA's own code, with its window gone and its graphics memory still in use. Seen once in eight closes here.
 
 ### Graphics
 - NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
