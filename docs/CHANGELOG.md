@@ -17,6 +17,9 @@ saves.
 - *amiibo settings* in the game's title menu no longer ends the game with code 70. The game asks the console's clock
   whether the day's amiibo may be used, and Age of Decomp did not answer that question. Without an amiibo reader the
   menu comes back to the title. The log @supermahars sent (#36) ends at the same place of the game: thank you.
+- The game needs less of the processor: the thread that prepares the graphics card's work did about 4 ms less a frame in
+  a battle on the maintainer's PC (13.8 to 9.4 ms, Windows). Age of Decomp looked up a diagnostic switch in the system's
+  environment at every draw; it now reads it once. It helps most where the processor holds the frame rate.
 
 ### Launcher
 - The performance log can be turned off: *Performance log* in the game's menu (Advanced, Diagnostics) and in the

@@ -38,8 +38,15 @@ static cmd_t *cmd_of(const Cpu *c) { return arg_p(c, 0); }
 
 // Bounded opt-in call-order evidence; recording and all guest values are unchanged.
 static int cmd_rt_trace(const Cpu *c, const char *op) {
-    const char *e = getenv("HWAOI_RT_TRACE");
-    if (!e || strcmp(e, "1")) return 0;
+    // Read once: this runs at every recorded draw, and getenv walks the whole environment under a lock.
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HWAOI_RT_TRACE");
+        v = e && !strcmp(e, "1");
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    if (!v) return 0;
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
     if (frame < 20 || frame > 21) return 0;
     const cmd_t *o = cmd_of(c);
