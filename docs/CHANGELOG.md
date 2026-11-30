@@ -25,6 +25,9 @@ saves.
 - The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
 - The game ends when its window is closed, also after a game with NVIDIA's frame generation: it could stay behind in
   NVIDIA's own code, with its window gone and its graphics memory still in use. Seen once in eight closes here.
+- A start that ended now and then in the early load (code 71, seen here once in about a hundred starts) no longer does:
+  the game asked for a place in its job queue when the queue was full, and Age of Decomp now waits for one, as it
+  already did at the sister calls.
 
 ### Graphics
 - NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
