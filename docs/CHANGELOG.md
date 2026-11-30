@@ -13,6 +13,17 @@ The game you built keeps playing. The launcher offers to build it again for this
 does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
 saves.
 
+### Game
+- 90 and 120 FPS, experimental: *Frame rate* offers them in the launcher, in RecompLauncher and in the game's menu. The
+  game's movement, animation, effects, camera and timers follow each frame's real length there, so they keep their
+  speed; at 30 and 60 nothing changes. They need a game built by this version, a restart when the game was started at
+  30 or 60, and a fast processor: a crowded training field ran at 90 and at 105 to 118 on the maintainer's PC (Core
+  Ultra 7 265K, RTX 5070 Ti, 1080p with DLAA). Two players, bosses and a whole playthrough are not tested at them yet:
+  please report what moves at the wrong speed, and where. Setup's *Experimental frame-rate profile* is gone, because
+  every game is built with it now. Asked for by @Duppy316 (#22) and by a player on RecompLauncher (2026-11-21): thank
+  you.
+- The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
+
 ### Graphics
 - NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
   The game then draws that character once more into another image, and Age of Decomp lost the scene's camera there: the

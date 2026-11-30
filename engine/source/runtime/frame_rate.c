@@ -40,6 +40,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "hwaoi_rate.h"
 #include "layout.h"
 #include "platform/platform.h"
 
@@ -130,6 +131,13 @@ void frame_step_init(void) {
 int frame_step_realtime(void) { return step_word != NULL; }
 int frame_step_native_rate(void) { return hwaoi_rate_word != NULL; }
 
+// HWAoI, for the menu: whether this game was built with the rate sets, and whether the limit set now (the menu changes
+// it while the game runs) needs them and the game was started without: they are not switched on under a running game.
+int frame_step_fast_rates(void) { return RT_TARGET_HWAOI && rt_patch_set("hwaoi_rate") >= 0; }
+int frame_step_restart_needed(void) {
+    return frame_step_fast_rates() && !hwaoi_rate_word && hwaoi_rate_fast(cfg_value("TOTK_FPS_LIMIT"));
+}
+
 // The frame limit (menu, TOTK_FPS_LIMIT, live): 30, 60, 90, 120, 144, any whole rate from 30 to 360, or display (the
 // refresh rate of the window's monitor). Unset, the older TOTK_FPS60=0 still means 30. A limit of 30 switches the set
 // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
@@ -149,15 +157,16 @@ static int limit_parse(void) {
     if (RT_TARGET_HWAOI) {
         if (!strcmp(e, "30")) return 30;
         if (!strcmp(e, "60")) return 60;
-        // 90 and 120 remain for the developer rate experiments (native unlock or EXPERIMENTAL_RATE=1). Players get 30
-        // or 60; another value, such as one an older menu saved, plays at 60.
+        // 90 and 120 need the rate sets, which the game starts with at such a limit (patches.c), or the developer's
+        // presentation-only EXPERIMENTAL_RATE=1. Without them, and for any other value, the game plays at 60.
         const char *experiment = cfg_get("TOTK_EXPERIMENTAL_RATE");
-        if (hwaoi_rate_word || (experiment && !strcmp(experiment, "1"))) {
-            if (!strcmp(e, "90")) return 90;
-            if (!strcmp(e, "120")) return 120;
-            rt_fatal("frame rate: HWAoI FPS_LIMIT must be 30, 60, 90 or 120");
-        }
-        rt_log("frame rate: HWAoI FPS_LIMIT=%s is not 30 or 60; 60", e);
+        if (!hwaoi_rate_fast(e))
+            rt_log("frame rate: HWAoI FPS_LIMIT=%s is not 30, 60, 90 or 120; 60", e);
+        else if (hwaoi_rate_word || (experiment && !strcmp(experiment, "1")))
+            return !strcmp(e, "90") ? 90 : 120;
+        else
+            rt_log("frame rate: HWAoI FPS_LIMIT=%s needs %s; 60 until then", e,
+                   frame_step_fast_rates() ? "a restart" : "the game built again with the rate profile");
         return 60;
     }
     if (!strcmp(e, "display")) return 0;

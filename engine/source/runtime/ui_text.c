@@ -154,13 +154,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_HDR] = "Turn on HDR output first.",
     [UI_MENU_FPS_LIMIT] = "Target frame rate",
 #if RT_TARGET_HWAOI
-    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS is the game's normal speed. 30 FPS saves power.",
+    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS is the game's normal speed. 30 FPS saves power. 90 and 120 FPS are experimental and "
+                               "need a fast processor.",
 #else
     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws. Above 60 is experimental and needs Game speed "
                                "follows the clock.",
 #endif
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_144] = "144 FPS",
+#if RT_TARGET_HWAOI
+    [UI_MENU_FPS_90] = "90 FPS (experimental)", [UI_MENU_FPS_120] = "120 FPS (experimental)",
+#else
+    [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS",
+#endif
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor rate", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor rate (%.0f Hz)",
     [UI_MENU_REALTIME] = "Game speed follows the clock",
@@ -511,13 +517,19 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_HDR] = "Сначала включите «Вывод HDR».",
     [UI_MENU_FPS_LIMIT] = "Ограничение частоты кадров",
 #if RT_TARGET_HWAOI
-    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS — обычная скорость игры. 30 FPS экономит энергию.",
+    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS — обычная скорость игры. 30 FPS экономит энергию. 90 и 120 FPS — экспериментальный "
+                               "режим, нужен быстрый процессор.",
 #else
     [UI_MENU_FPS_LIMIT_DESC] = "Наибольшее число кадров в секунду. Выше 60 — экспериментальный режим, нужна «Скорость "
                                "игры по часам».",
 #endif
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_144] = "144 FPS",
+#if RT_TARGET_HWAOI
+    [UI_MENU_FPS_90] = "90 FPS (эксперимент)", [UI_MENU_FPS_120] = "120 FPS (эксперимент)",
+#else
+    [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS",
+#endif
     [UI_MENU_FPS_DISPLAY] = "Как у монитора", [UI_MENU_FPS_DISPLAY_HZ] = "Как у монитора (%.0f Гц)",
     [UI_MENU_REALTIME] = "Скорость игры по часам",
     [UI_MENU_REALTIME_DESC] = "Игра идёт по реальному времени, медленный кадр её не замедляет.",
@@ -891,7 +903,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_HDR] = "请先开启“HDR 输出”。",
     [UI_MENU_FPS_LIMIT] = "目标帧率",
 #if RT_TARGET_HWAOI
-    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS 是游戏的正常速度。30 FPS 更省电。",
+    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS 是游戏的正常速度。30 FPS 更省电。90 和 120 FPS 属于实验功能，需要较快的处理器。",
 #else
     [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒最多绘制的帧数。超过 60 FPS 属于实验功能，并且需要开启按实际时间推进游戏。",
 #endif
@@ -899,8 +911,13 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_40] = "40 FPS",
     [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS",
+#if RT_TARGET_HWAOI
+    [UI_MENU_FPS_90] = "90 FPS（实验性）",
+    [UI_MENU_FPS_120] = "120 FPS（实验性）",
+#else
     [UI_MENU_FPS_90] = "90 FPS",
     [UI_MENU_FPS_120] = "120 FPS",
+#endif
     [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "显示器刷新率",
     [UI_MENU_FPS_DISPLAY_HZ] = "显示器刷新率（%.0f Hz）",
@@ -1361,13 +1378,19 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_COLOR_GAMMA_DESC] = "Sotto 1 schiarisce i toni scuri e medi, sopra 1 li scurisce; 1 non cambia nulla.",
     [UI_MENU_FPS_LIMIT] = "Frame rate",
 #if RT_TARGET_HWAOI
-    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS è la velocità normale del gioco. 30 FPS risparmia energia.",
+    [UI_MENU_FPS_LIMIT_DESC] = "60 FPS è la velocità normale del gioco. 30 FPS risparmia energia. 90 e 120 FPS sono "
+                               "sperimentali e richiedono un processore veloce.",
 #else
     [UI_MENU_FPS_LIMIT_DESC] = "Il massimo numero di fotogrammi al secondo. Oltre 60 è sperimentale e richiede "
                                "la velocità del gioco legata al tempo reale.",
 #endif
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS",
+    [UI_MENU_FPS_60] = "60 FPS",
+#if RT_TARGET_HWAOI
+    [UI_MENU_FPS_90] = "90 FPS (sperimentale)", [UI_MENU_FPS_120] = "120 FPS (sperimentale)",
+#else
+    [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS",
+#endif
     [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_DISPLAY] = "Frequenza monitor",
     [UI_MENU_FPS_DISPLAY_HZ] = "Frequenza monitor (%.0f Hz)",
     [UI_MENU_REALTIME] = "Velocità legata al tempo reale",

@@ -81,7 +81,7 @@ env.update({
     "HWAOI_XLATE": str(binary / "xlate-managed-irbanks" / "totk_xlate.exe"),
     "HWAOI_TRACE": "perf", "HWAOI_CORE_STALL_DIAG": "0",
     "DKB_SHADER_FAILURE_DUMP": str(out / "work" / "reports" / "shader-failures"),
-    "HWAOI_PIPE_SYNC": "0", "HWAOI_PIPE_SKIP": "strict", "HWAOI_RATE_UNLOCK": "0",
+    "HWAOI_PIPE_SYNC": "0", "HWAOI_PIPE_SKIP": "strict",
     "HWAOI_ZLIB_DLL": str(binary / "zlib1.dll"),
     # this run only: a window behind the others, and the input feed
     "HWAOI_BACKGROUND_WINDOW": "1", "HWAOI_INPUT_FEED": str(feed),

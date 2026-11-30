@@ -57,7 +57,6 @@ pub struct Job {
     pub output: PathBuf,
     pub jobs: u32,
     pub resolution: String,
-    pub unlock: bool,
 }
 
 impl Job {
@@ -69,7 +68,6 @@ impl Job {
             output: cfg.output(paths),
             jobs: cfg.ui.jobs.min(8),
             resolution,
-            unlock: cfg.ui.rate_unlock,
         })
     }
 }
@@ -406,9 +404,6 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     cmd.arg("-E").arg("-s").arg("-X").arg("utf8").arg(engine.join("source/compiler/backend.py")).arg("build");
     cmd.arg("--bundle").arg(&engine).arg("--nup").arg(absolute(&job.nup)?).arg("--output").arg(absolute(&job.output)?);
     cmd.arg("--jobs").arg(job.jobs.to_string()).arg("--resolution").arg(&job.resolution);
-    if job.unlock {
-        cmd.arg("--unlock");
-    }
     if let Some(u) = &job.update {
         cmd.arg("--update-nup").arg(absolute(u)?);
     }
@@ -577,7 +572,7 @@ mod tests {
         let p = Paths { exe_dir: PathBuf::new(), data: PathBuf::new(), engine: None };
         let job = Job {
             nup: PathBuf::new(), update: None, dlc: None, output: PathBuf::new(), jobs: 0,
-            resolution: "1920x1080".into(), unlock: false,
+            resolution: "1920x1080".into(),
         };
         let control = Arc::new(Control::default());
         control.cancel.store(true, Ordering::SeqCst);

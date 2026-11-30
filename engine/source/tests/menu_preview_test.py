@@ -210,6 +210,32 @@ key Enter tap
 expect-restart 0
 expect-quit 1
 """, {"AOD_RESTART_EXIT": ""}, 1920, 1080, "en"
+    # The frame rate is a live setting, but 90 and 120 need a game started with them (frame_rate.c; the stubs are a game
+    # started at 60): picking one asks for a restart, and going back to 60 takes that away.
+    for lang in ("en", "it", "ru"):
+        yield "restart-frame-rate-" + lang, f"""
+open
+key E tap
+frames 2
+expect-status 0
+key RightArrow tap
+expect FPS_LIMIT=90
+frames 2
+expect-status 2
+key RightArrow tap
+expect FPS_LIMIT=120
+frames 2
+expect-status 2
+shot restart-frame-rate-{lang}
+sleep 500
+expect-ini FPS_LIMIT=120
+key LeftArrow tap
+key LeftArrow tap
+expect FPS_LIMIT=60
+sleep 500
+expect-status 1
+expect-ini FPS_LIMIT=60
+""", {"AOD_RESTART_EXIT": "75"}, 1280, 720, lang
     # The narrowest bar: the longest words (Russian) at 720p, with the Restart button beside Quit and Continue.
     for lang in ("ru", "it"):
         yield "restart-" + lang + "-720p", """

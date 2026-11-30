@@ -144,8 +144,6 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     paths::prune_logs(&logs, "game", paths::LOGS_KEPT - 1);
     let (log_path, log) = paths::new_log(&logs, "game").map_err(|e| LaunchError::Other(e.to_string()))?;
     let log2 = log.try_clone().map_err(|e| LaunchError::Other(e.to_string()))?;
-    let state = config::engine_state(&output).unwrap_or_default();
-    let unlock = state.get("rate_unlock").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let mut cmd = Command::new(&exe);
     cmd.arg("--play-experimental").current_dir(&bin);
@@ -177,7 +175,6 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         ("HWAOI_PIPE_SYNC", "0".into()),
         ("HWAOI_PIPE_SKIP", "strict".into()),
         // PIPE_PREBUILD is not set here: the runtime's default is on, and "Prepare shaders early" in hwaoi.ini decides.
-        ("HWAOI_RATE_UNLOCK", if unlock { "1" } else { "0" }.into()),
     ];
     if cfg!(windows) {
         env.push(("HWAOI_ZLIB_DLL", p(&bin.join("zlib1.dll"))));

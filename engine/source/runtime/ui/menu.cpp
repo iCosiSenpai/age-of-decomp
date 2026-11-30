@@ -67,6 +67,8 @@ void res_sizes(unsigned out[2], unsigned scene[2]);
 void res_auto_size(unsigned out[2]);
 int rt_patch_set(const char *name);
 double frame_step_limit_hz(void);
+int frame_step_fast_rates(void);
+int frame_step_restart_needed(void);
 extern const int rt_game_version;
 extern const char rt_port_version[];
 }
@@ -701,10 +703,13 @@ static void row_game_lang(void) {
 // The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
 static void row_fps_limit() {
     if (RT_TARGET_HWAOI) {
-        // Above 60 the game's fixed step runs the whole game faster, so players get 30 and 60 (frame_rate.c).
-        static const char *const vals[] = {"30", "60"};
-        const char *names[] = {menu_text(UI_MENU_FPS_30), menu_text(UI_MENU_FPS_60)};
-        opt_choice_list("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, 2, UI_MENU_FPS_LIMIT_DESC);
+        // 90 and 120 exist in a game built with the rate sets, and start with it: from 30 or 60 they need a restart
+        // (frame_rate.c). Without the sets the game's fixed step would run the whole game faster.
+        static const char *const vals[] = {"30", "60", "90", "120"};
+        const char *names[] = {menu_text(UI_MENU_FPS_30), menu_text(UI_MENU_FPS_60), menu_text(UI_MENU_FPS_90),
+                               menu_text(UI_MENU_FPS_120)};
+        opt_choice_list("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, frame_step_fast_rates() ? 4 : 2,
+                        UI_MENU_FPS_LIMIT_DESC, -1, nullptr, frame_step_restart_needed() != 0);
         return;
     }
     // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
