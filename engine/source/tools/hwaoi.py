@@ -141,7 +141,12 @@ def rate_profile(exefs):
                       0x1714bdc: ("hwaoi_ticks", 0x1b097d69, 6), 0x1714be0: ("hwaoi_ticks", 0x1e230120, 8),
                       0x11d3c04: ("hwaoi_ticks", 0x1a8b8129, 6),
                       0x11d3b50: ("hwaoi_ticks", 0x1b0da96a, 11), 0x1215660: ("hwaoi_ticks", 0x1b0ba58b, 11),
-                      0x121659c: ("hwaoi_ticks", 0x1b0aa128, 11), 0x123f008: ("hwaoi_ticks", 0x138e0dce, 11)}
+                      0x121659c: ("hwaoi_ticks", 0x1b0aa128, 11), 0x123f008: ("hwaoi_ticks", 0x138e0dce, 11),
+                      # the camera's follow: the length factors, the look-at's shares, the eye distance's (tools/camera_sites.py)
+                      0x1eb0c34: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0d34: ("hwaoi_ticks", 0x1e210921, 11),
+                      0x1eb0da8: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0e44: ("hwaoi_ticks", 0x4f809020, 24),
+                      0x1eb13bc: ("hwaoi_ticks", 0x1e240800, 24), 0x1eb1b74: ("hwaoi_ticks", 0x1e240904, 24),
+                      0x1eb1d70: ("hwaoi_ticks", 0x1e230903, 24), 0x1eb197c: ("hwaoi_ticks", 0x1f020400, 24)}
     need(len(sites) == len(expected_sites), "rate profile: expected the verified scheduler, latch and input sites")
     seen = set()
     for site in sites:

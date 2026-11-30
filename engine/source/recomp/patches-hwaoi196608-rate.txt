@@ -66,3 +66,15 @@ site hwaoi_ticks main 00eafab8 1e230101 1e2e1002 1e211841
 # 1000 * ticks (milliseconds): w11 holds the fraction's bits; no mul, then ucvtf s0,w9 (1000); fmov s1,w11; fmul
 site hwaoi_ticks main 01714bdc 1b097d69 d503201f
 site hwaoi_ticks main 01714be0 1e230120 1e230120 1e270161 1e210800
+#
+# The camera's follow: f_1eb0a34 moves the look-at, f_1eb1590 the eye's distance, by a share of what is left, once an update.
+# tools/camera_sites.py prints these lines and says what they compute: the shares become 1 - (1 - share) ^ ticks, and the ticks are
+# divided out of the length the distance is compared with (its own factor s9, the per-player table's, is the update's ticks).
+site hwaoi_ticks main 01eb0c34 1e210921 d0004f30 bd472613 1e2a1014 1e346a73 1e331934 1e210a81
+site hwaoi_ticks main 01eb0d34 1e210921 d0004f30 bd472613 1e2a1014 1e346a73 1e331934 1e210a81
+site hwaoi_ticks main 01eb0da8 1e210921 d0004f30 bd472613 1e2a1014 1e346a73 1e331934 1e210a81
+site hwaoi_ticks main 01eb0e44 4f809020 d0004f30 bd472613 1e2e1014 1e203a95 1e2703f2 1e326ab5 1e21c2b6 1e347a77 1e346a78 1e343b18 1e372af9 1e343b39 1e363aba 1f1a5b36 1e353a9a 1f1ad31a 1e3a0ad6 1e363a80 4f809020
+site hwaoi_ticks main 01eb13bc 1e240800 b0004f30 bd472613 1e2e1014 1e243a95 1e2703f2 1e326ab5 1e21c2b6 1e347a77 1e346a78 1e343b18 1e372af9 1e343b39 1e363aba 1f1a5b36 1e353a9a 1f1ad31a 1e3a0ad6 1e363a84 1e240800
+site hwaoi_ticks main 01eb1b74 1e240904 b0004f30 bd472613 1e2e1014 1e283a95 1e2703f2 1e326ab5 1e21c2b6 1e347a77 1e346a78 1e343b18 1e372af9 1e343b39 1e363aba 1f1a5b36 1e353a9a 1f1ad31a 1e3a0ad6 1e363a91 1e240a24
+site hwaoi_ticks main 01eb1d70 1e230903 b0004f30 bd472613 1e2e1014 1e283a95 1e2703f2 1e326ab5 1e21c2b6 1e347a77 1e346a78 1e343b18 1e372af9 1e343b39 1e363aba 1f1a5b36 1e353a9a 1f1ad31a 1e3a0ad6 1e363a91 1e230a23
+site hwaoi_ticks main 01eb197c 1f020400 b0004f30 bd472613 1e2e1014 1e223a95 1e2703f2 1e326ab5 1e21c2b6 1e347a77 1e346a78 1e343b18 1e372af9 1e343b39 1e363aba 1f1a5b36 1e353a9a 1f1ad31a 1e3a0ad6 1e363a82 1f020400
