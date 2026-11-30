@@ -18,6 +18,13 @@ saves.
   The game then draws that character once more into another image, and Age of Decomp lost the scene's camera there: the
   upscaler started over at every such frame, so edges were jagged, and frame generation was told the picture had
   changed completely. In a run of the training field that was more than half of the frames; now it is none.
+- DLSS, DLAA and FSR also lost the camera during a special move: its shots bring the camera's near plane closer than
+  the rest of the game does, and Age of Decomp did not recognise that camera. Tried with Zelda's special move: none of
+  its frames lose the camera now. FSR is also given each shot's own near plane.
+
+### Diagnostics
+- The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case
+  like the two above shows in a report's log.
 
 ## 0.3.7 (2026-11-30)
 

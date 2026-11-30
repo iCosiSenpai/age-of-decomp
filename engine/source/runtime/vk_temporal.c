@@ -48,7 +48,9 @@
 #define FMT_T1 VK_FORMAT_R16G16B16A16_UNORM
 #define FMT_LIGHT VK_FORMAT_B10G11R11_UFLOAT_PACK32
 #define FMT_DEPTH VK_FORMAT_D32_SFLOAT_S8_UINT
-#define CAM_NEAR 64.0f                   // reversed Z, finite far (recon section 2)
+#define CAM_NEAR 64.0f                   // in play, 10 in a special move; reversed Z, finite far (recon section 2)
+#define CAM_NEAR_MIN 1.0                 // what a near plane can be (the camera test)
+#define CAM_NEAR_MAX 1000.0
 #define CAM_FAR 210000.0f
 #define LOG_EVERY 3600
 
@@ -66,7 +68,7 @@ static struct {
     uint32_t gw, gh;                  // the G-buffer's size
     VkExecTarget color, depth;        // the armed pair
     double cam[16];                   // this frame's view-projection (row-major, rows = vec4 12..15)
-    float cam_pos[4];
+    float cam_pos[4], cam_near;
     VkImage cam_color;                // the lighting target that camera was read in
     // across frames
     double prev[16];
@@ -98,6 +100,7 @@ static struct {
     VkSampler samp;
     // counters
     uint64_t runs, frames, missed, nocam, holds;
+    uint32_t nocam_run;               // scenes without a camera in a row
     int presents;                     // presents since the last frame_begin
 } T;
 
@@ -506,6 +509,14 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history
     }
+    // A longer stretch without a camera (no motion vectors, no history) is said in the log: it is where to look next.
+    if (!T.cam_ok) {
+        if (++T.nocam_run == 60)
+            rt_log("temporal: no camera in 60 scenes in a row (scene %llu)", (unsigned long long)T.frames);
+    } else {
+        if (T.nocam_run >= 60) rt_log("temporal: the camera is back after %u scenes", T.nocam_run);
+        T.nocam_run = 0;
+    }
     if (knob("TEMPORAL_LOG", 0)) {   // stretches of a still camera, by present number (for HWAOI_SHOTS)
         static uint64_t still, from;
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -560,7 +571,8 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
     VkFfxDispatch d = {.color = {color, cf, w, h}, .depth = {T.zcopy.img, VK_FORMAT_R32_SFLOAT, w, h},
                        .mv = {T.mvsr.img, VK_FORMAT_R16G16_SFLOAT, w, h},
                        .out = {T.out.img, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh},
-                       .jx = T.ux, .jy = T.uy, .dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f, .cam_near = CAM_NEAR,
+                       .jx = T.ux, .jy = T.uy, .dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f,
+                       .cam_near = T.cam_ok ? T.cam_near : CAM_NEAR,
                        .cam_far = CAM_FAR, .fov_y = 41.0f * 3.14159265f / 180.0f, .reset = T.reset,
                        .sharpness = sharp <= 0 ? 0.0f : sharp >= 100 ? 1.0f : (float)sharp / 100.0f};
     vk_exec_barrier(ex);
@@ -644,8 +656,10 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         if (vk_exec_ubo_read(ex, 1, 0, CAM_OFF, v, sizeof v) && v[3] == 1.0f) {
             double p[4];
             for (int k = 0; k < 4; k++) p[k] = v[0] * v[4 + k] + v[1] * v[8 + k] + v[2] * v[12 + k] + v[16 + k];
-            if (fabs(p[0]) < 0.5 && fabs(p[1]) < 0.5 && fabs(p[3]) < 0.5 && fabs(p[2] - CAM_NEAR) < 1.0) {
+            if (fabs(p[0]) < 0.5 && fabs(p[1]) < 0.5 && fabs(p[3]) < 0.5 &&
+                p[2] > CAM_NEAR_MIN && p[2] < CAM_NEAR_MAX) {
                 for (int i = 0; i < 16; i++) T.cam[i] = v[4 + i];
+                T.cam_near = (float)p[2];
                 memcpy(T.cam_pos, v, sizeof T.cam_pos);
                 T.cam_ok = 1, T.cam_color = T.color.image;
                 static uint64_t told[4];
