@@ -25,15 +25,21 @@ class HwaoiRateTests(unittest.TestCase):
 const int rt_game_version=0;
 uint64_t rt_guest_start_ns;unsigned rt_trace;
 static uint8_t page[4096];static unsigned version=1;static const char *rate="60";
-static int has_step=1,rate_on=1,player=0;
+static int has_step=1,has_ticks=1,rate_on=1,player=0;
+static void ticks(float lo,float hi,float fixed){ // the words the scheduler's step and the tick latch read
+ float w[3];memcpy(w,page+0x108,sizeof w);assert(w[0]==lo&&w[1]==hi&&w[2]==fixed);
+}
 const char *cfg_get(const char *key){
  if(!strcmp(key,"TOTK_RATE_UNLOCK"))return player?NULL:"1";
  if(!strcmp(key,"TOTK_FPS_LIMIT"))return rate;
  return NULL;
 }
 unsigned cfg_version(void){return version;}
-int rt_patch_set(const char *name){if(player)return -1;return !strcmp(name,"hwaoi_rate")?0:!strcmp(name,"hwaoi_step")&&has_step?1:-1;}
-int rt_patch_enabled(int set){return set==0?rate_on:set==1;}
+int rt_patch_set(const char *name){
+ if(player)return -1;
+ return !strcmp(name,"hwaoi_rate")?0:!strcmp(name,"hwaoi_step")&&has_step?1:!strcmp(name,"hwaoi_ticks")&&has_ticks?2:-1;
+}
+int rt_patch_enabled(int set){return set==0?rate_on:set==1||set==2;}
 void *rt_patch_page(void){return page;}
 void rt_patch_disable(int set){(void)set;assert(0);}
 void rt_patch_switch(int set,int on){(void)set;(void)on;assert(0);}
@@ -44,6 +50,7 @@ void rt_log(const char *fmt,...){(void)fmt;}
 void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}
 int main(int argc,char **argv){
  assert(argc==2);if(!strcmp(argv[1],"stale"))has_step=0;
+ if(!strcmp(argv[1],"no_ticks"))has_ticks=0;
  if(!strcmp(argv[1],"step_only"))rate_on=0;
  if(!strcmp(argv[1],"player"))player=1;
  memset(page,0xa5,sizeof page);frame_step_init();
@@ -54,7 +61,7 @@ int main(int argc,char **argv){
   for(unsigned i=0;i<sizeof page;i++)assert(page[i]==0xa5);
   puts("player rates passed");return 0;
  }
- assert(has_step&&rate_on);
+ assert(has_step&&has_ticks&&rate_on);ticks(0,0,1);
  assert(!frame_step_realtime()&&frame_step_native_rate()); // node clock, no borrowed host/TotK clock
  uint64_t now=1000000000;frame_step_present(now,1);
  const char *rates[]={"30","60","90","120","60"};
@@ -62,13 +69,15 @@ int main(int argc,char **argv){
  for(unsigned r=0;r<5;r++){
   rate=rates[r];version++;frame_step_cap_ns();
   assert(*(uint32_t*)(page+0xb0)==hz[r]);
+  // 60: one interval an update, whatever the clock says; 30: two ticks; above: the measured length, at most two ticks
+  if(hz[r]==60)ticks(0,0,1);else if(hz[r]==30)ticks(2,2,0);else ticks(60.0f/(float)hz[r],2,0);
   frame_step_present(now,1);
   for(unsigned i=0;i<8;i++){now+=1000000000/hz[r];frame_step_present(now,1);}
  }
  // Presents and loading gaps never write a guessed step into another game's
- // patch words. Only the native scheduler's target word is host-controlled.
+ // patch words. Only the native scheduler's target word and the three tick words are host-controlled.
  now+=1000000000;frame_step_present(now,1);
- for(unsigned i=0;i<sizeof page;i++)if(i<0xb0||i>=0xb4)assert(page[i]==0xa5);
+ for(unsigned i=0;i<sizeof page;i++)if((i<0xb0||i>=0xb4)&&(i<0x108||i>=0x114))assert(page[i]==0xa5);
  puts("native step guard and live rate word passed");return 0;
 }
 '''
@@ -79,7 +88,7 @@ int main(int argc,char **argv){
                 exe=folder/"fixture.exe"
                 result=subprocess.run([str(CC),opt,"-march=x86-64-v3","-I",str(ROOT/"runtime"),"-I",str(folder),str(path),"-o",str(exe)],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                for mode,code in (("good",0),("stale",73),("step_only",73),("player",0)):
+                for mode,code in (("good",0),("stale",73),("no_ticks",73),("step_only",73),("player",0)):
                     result=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=10)
                     self.assertEqual(result.returncode,code,result.stdout+result.stderr)
 

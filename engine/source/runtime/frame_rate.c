@@ -52,6 +52,7 @@ static _Atomic uint64_t *step_word;   // patch page +0: ratio (low float), secon
 static double step_now = STEP_FIRST_S;   // the step the patch page holds: what the game steps each frame
 static _Atomic uint32_t *step_interval;   // patch page +8: seconds * 60 (patches-v143.txt realtime)
 static _Atomic uint32_t *hwaoi_rate_word; // native scheduler's target Hz, profile page +0xb0
+static _Atomic uint32_t *hwaoi_tick_words; // page +0x108: shortest and longest update in 60 Hz ticks, +0x110: fixed ticks
 static uint64_t last_ns;
 static double samples[STEP_SAMPLES];
 static unsigned sample_count, sample_next;
@@ -69,22 +70,41 @@ static void step_store(float seconds) {
 
 static void frame_limit_live(void);
 
+// HWAoI: what one update of the game is worth in 60 Hz ticks (recomp/patches-hwaoi196608-rate.txt, sets hwaoi_step and
+// hwaoi_ticks): the measured time between two updates, held between the first two words, plus the third times the
+// game's own interval. At 60 the first two are 0 and every update is the interval, 1 tick or 2 with two players: the
+// expressions give exactly what the game computes without the sets. At 30 every update is 2 ticks. Above 60 an update is
+// as long as it was, never shorter than the target's period and at most 2 ticks, the longest the game's own code makes
+// (the co-op step): under 30 fps the game slows down, as on the console.
+#define TICKS_LONGEST 2.0f
+static void hwaoi_ticks_store(int hz) {
+    float w[3] = {hz == 60 ? 0 : hz > 60 ? 60.0f / (float)hz : TICKS_LONGEST, hz == 60 ? 0 : TICKS_LONGEST, hz == 60};
+    for (int i = 0; i < 3; i++) {
+        uint32_t u;
+        memcpy(&u, &w[i], 4);
+        atomic_store_explicit(&hwaoi_tick_words[i], u, memory_order_release);
+    }
+}
+
 void frame_step_init(void) {
     if (RT_TARGET_HWAOI) {
         int rate = rt_patch_set("hwaoi_rate");
         const char *requested = cfg_get("TOTK_RATE_UNLOCK");
         if (rate < 0 && requested && !strcmp(requested, "1"))
             rt_fatal("frame rate: native unlock requires the exact-build HWAoI rate profile; regenerate first");
-        if (rt_patch_enabled(rate) != rt_patch_enabled(rt_patch_set("hwaoi_step")))
+        if (rt_patch_enabled(rate) != rt_patch_enabled(rt_patch_set("hwaoi_step")) ||
+            rt_patch_enabled(rate) != rt_patch_enabled(rt_patch_set("hwaoi_ticks")))
             rt_fatal("frame rate: HWAoI native unlock requires the matching step profile; regenerate first");
         if (rt_patch_enabled(rate)) {
             uint8_t *page = rt_patch_page();
             if (!page) rt_fatal("frame rate: native rate patch page unavailable");
             hwaoi_rate_word = (_Atomic uint32_t *)(page + 0xb0);
+            hwaoi_tick_words = (_Atomic uint32_t *)(page + 0x108);
         }
         frame_limit_live();
         rt_log("frame rate: HWAoI %s", hwaoi_rate_word ?
-               "native 60-Hz nodes use the requested rate and node-local elapsed step; gameplay qualification pending" :
+               "native 60-Hz nodes use the requested rate and node-local elapsed step, the tick word fractional "
+               "ticks; experimental" :
                "original game clock; host presentation cap is independent");
         return;
     }
@@ -157,9 +177,12 @@ static void frame_limit_live(void) {
     if (hz == limit_hz) return;
     limit_hz = hz;
     if (RT_TARGET_HWAOI) {
-        if (hwaoi_rate_word) atomic_store_explicit(hwaoi_rate_word, (uint32_t)hz, memory_order_release);
+        if (hwaoi_rate_word) {
+            hwaoi_ticks_store(hz);
+            atomic_store_explicit(hwaoi_rate_word, (uint32_t)hz, memory_order_release);
+        }
         rt_log("frame rate: HWAoI %s target %d fps%s", hwaoi_rate_word ? "native scheduler" : "presentation", hz,
-               hwaoi_rate_word ? " (experimental node-local elapsed step)" : "");
+               hwaoi_rate_word ? " (experimental node-local elapsed step and ticks)" : "");
         return;
     }
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");

@@ -1,4 +1,10 @@
 # HWAoI NCM 196608, exact main SHA-256 checked by tools/hwaoi.py.
+# 90 and 120 updates a second. Patch page words: +0xb0 the target rate (u32), +0x108 / +0x10c the shortest and longest
+# update in 60 Hz ticks, +0x110 the ticks of every update when it does not depend on the clock (frame_rate.c writes
+# these three: 60 / target, 2 and 0 above 60 fps; 2, 2 and 0 at 30; 0, 0 and 1 at 60, where each expression below gives
+# exactly what the game computed), +0x100 the measured length of the node's update in ticks (6c2b50 / 6c2b80 write it),
+# +0x104 the accumulator of the whole ticks and +0x114 those of this update (1af5b18).
+#
 # Clock trace: main+6c28c8 repeatedly samples the 31.25 MHz clock while a
 # scheduler node waits until frequency / requested_Hz ticks have elapsed.
 # main+6c281c supplies requested_Hz from node+0x30; 6c2874 divides by it.
@@ -7,19 +13,56 @@
 # CLZ(old^60)>>5 selects the target without changing NZCV. Page+0xb0 is a u32.
 # A live trace of this exact build at 120 Hz still inherited 1/60 s from
 # [parent+0x3c], so changing only the wait doubles game speed. Scale inherited
-# steps by node_elapsed_seconds*60, preserving the parent's intentional time scale.
+# steps by the node's elapsed time in 60 Hz ticks, preserving the parent's intentional time scale.
 # At both sites x0 is the post-wait tick, x28 the previous tick, x26 frequency.
 # This is the same clock subtraction as the original variable-step branch at
 # 6c2b60, independent of how many updates run between two display presents.
-# Both new paths cap elapsed time at 1/15 s to bound long stalls/loading gaps.
-# The no-parent fixed-step path instead selects bounded elapsed seconds directly.
+# An update is never longer than +0x10c (1/30 s): below 30 fps the game slows down, as on the console.
+# The no-parent fixed-step path scales its 1/Hz the same way.
 # The no-parent variable-step path already measures elapsed ticks and stays intact.
-# Only original 60-Hz nodes change. x8/x12/x13 and s1/s2 are dead across both
-# sites. No present-time feedback or global clock scaling is used.
+# Only original 60-Hz nodes change; the measured length is stored for any node. x8/x12/x13 and s1/s2 are dead across
+# both sites. No present-time feedback or global clock scaling is used.
 # Neither alternative changes NZCV, the live x9 controller or x10 node pointer.
-# Experimental until animation, movement and combat speed qualification is complete.
 set hwaoi_rate TOTK_RATE_UNLOCK 0
 site hwaoi_rate main 006c281c b9403368 b9403368 @page:x9 b940b129 521e0d0a 5ac0114a 53057d4a 4b0a03ea 4a080129 0a0a0129 4a090108
 set hwaoi_step TOTK_RATE_UNLOCK 0
-site hwaoi_step main 006c2b50 bd403d00 bd403d00 cb1c000c 9e630181 9e630342 1e621821 1e624021 5291112d 72a7b10d 1e2701a2 1e225821 5280078d 1e2301a2 1e220821 1e26002c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 52a7f00d 4a0d018c 0a08018c 4a0d018c 1e270181 1e210800
-site hwaoi_step main 006c2b80 1e201820 1e201820 cb1c000c 9e630181 9e630342 1e621821 1e624021 5291112d 72a7b10d 1e2701a2 1e225821 1e26000c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 1e26002d 4a0c01ad 0a0801ad 4a0d018c 1e270180
+# ldr s0,[x8,#0x3c]; ticks = (x0 - x28) / x26 * 60; store; clamp to [+0x108, +0x10c], add +0x110; s0 *= ticks (60 Hz nodes)
+site hwaoi_step main 006c2b50 bd403d00 bd403d00 cb1c000c 9e630181 9e630342 1e621821 1e624021 5280078d 1e2301a2 1e220821 @page:x13 bd0101a1 bd4109a2 1e226821 bd410da2 1e227821 bd4111a2 1e222821 1e26002c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 52a7f00d 4a0d018c 0a08018c 4a0d018c 1e270181 1e210800
+# fdiv s0,s1,s0 (1 / Hz), then the same factor
+site hwaoi_step main 006c2b80 1e201820 1e201820 cb1c000c 9e630181 9e630342 1e621821 1e624021 5280078d 1e2301a2 1e220821 @page:x13 bd0101a1 bd4109a2 1e226821 bd410da2 1e227821 bd4111a2 1e222821 1e26002c b9403148 521e0d08 5ac01108 53057d08 4b0803e8 52a7f00d 4a0d018c 0a08018c 4a0d018c 1e270181 1e210800
+#
+# The 60 Hz tick word main+2896720 (tools/tick_sites.py has what it is; its table is patches-hwaoi196608-ticks.txt).
+# Experimental until animation, movement and combat speed qualification is complete.
+set hwaoi_ticks TOTK_RATE_UNLOCK 0
+# The latch, at the start of each update: w19 = requested interval; ticks = clamp(+0x100) + interval * (+0x110) goes to
+# the padding word main+2896724 as a float; w19 = the whole ticks of the accumulator, stored at the tick word by 1af5b1c
+# and given to the pads and the action table. x10, s0-s2 are dead (the function has only saved registers).
+site hwaoi_ticks main 01af5b18 b9400133 b9400133 1e230262 @page:x10 bd410140 bd410941 1e216800 bd410d41 1e217800 bd411141 1f010040 bd000500 bd410541 1e202821 1e390033 1e230262 1e223821 bd010541 b9011553
+# The action table (main+141ed60): hold[action] is 0 in the update of a press, += ticks while held, -1 in the update of
+# the release, -= ticks while up; the same for "any input" at +0xbd8. Tests for 0 and -1 elsewhere mean "now", so an
+# update without a whole tick must not leave them there a second time (a menu saw one press twice).
+site hwaoi_ticks main 0141f160 0b1401f0 0b1401f0 5ac01211 53057e31 0b110210
+site hwaoi_ticks main 0141f17c 4b1401f0 4b1401f0 2a3003f1 5ac01231 53057e31 4b110210
+site hwaoi_ticks main 0141f298 0b140108 0b140108 5ac01109 53057d29 0b090108
+site hwaoi_ticks main 0141f2b8 4b140108 4b140108 2a2803e9 5ac01129 53057d29 4b090108
+# The table's two query functions repeat a held action every 4 ticks from the 16th (hold & 3 == 0): not in an update
+# without a whole tick, where hold is the last update's. w8 = hold | (+0x114 == 0); tst w8,#3
+site hwaoi_ticks main 0141e690 7200051f @page:x9 b9411529 5ac01129 53057d29 2a090108 7200051f
+site hwaoi_ticks main 0141ea80 7200051f @page:x9 b9411529 5ac01129 53057d29 2a090108 7200051f
+# A counter kept a multiple of max(interval, 1): add the whole ticks (add w10,w10,w8), not that maximum
+site hwaoi_ticks main 011d05c4 0b09014a 0b08014a
+# A unit's countdown: max(timer - ticks, 0) also where the game takes 1 for an interval of 1 (csel w9,w9,w11,hi)
+site hwaoi_ticks main 011d3c04 1a8b8129 d503201f
+# Work shared out over 60 or 72 ticks by the battle's tick counters (counter % 60 == index): each index once, so not
+# again in an update without a whole tick, where the counters are the last update's. The remainder becomes one no index
+# has (| 64, | 1 << 31 for the multiply-and-rotate test) when +0x114 is 0
+site hwaoi_ticks main 011d3b50 1b0da96a 1b0da96a @page:x16 b9411610 5ac01210 53057e10 2a10194a
+site hwaoi_ticks main 01215660 1b0ba58b 1b0ba58b @page:x13 b94115ad 5ac011ad 53057dad 2a0d196b
+site hwaoi_ticks main 0121659c 1b0aa128 1b0aa128 @page:x9 b9411529 5ac01129 53057d29 2a091908
+site hwaoi_ticks main 0123f008 138e0dce 138e0dce @page:x16 b9411610 5ac01210 53057e10 2a107dce
+# fraction / duration and its inverse, from integers: s1 = the fraction (x28 = the word); s1 = 1 / s1
+site hwaoi_ticks main 00eafaa8 1e230141 bd400781
+site hwaoi_ticks main 00eafab8 1e230101 1e2e1002 1e211841
+# 1000 * ticks (milliseconds): w11 holds the fraction's bits; no mul, then ucvtf s0,w9 (1000); fmov s1,w11; fmul
+site hwaoi_ticks main 01714bdc 1b097d69 d503201f
+site hwaoi_ticks main 01714be0 1e230120 1e230120 1e270161 1e210800

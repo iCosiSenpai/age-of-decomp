@@ -910,7 +910,7 @@ static uint64_t present_period(const win_t *o) {
         static volatile int64_t previous;
         if ((uint64_t)plat_xchg64(&previous, (int64_t)period) != period) {
             rt_log("HWAoI: presentation target %s FPS%s", value,
-                   frame_step_native_rate() && strcmp(value, "60") ? "; experimental native rate, gameplay acceleration unresolved" :
+                   frame_step_native_rate() && strcmp(value, "60") ? "; experimental native rate (node step and fractional ticks)" :
                    experimental ? "; presentation-only experiment, native scheduler unchanged" : "");
         }
         if (experimental && !frame_step_native_rate() && (!rate_experiment || strcmp(rate_experiment, "1")))
