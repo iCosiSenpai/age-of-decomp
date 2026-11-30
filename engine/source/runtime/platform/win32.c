@@ -802,10 +802,14 @@ void plat_aligned_free(void *p) { _aligned_free(p); }
 
 // ---- process
 
+// Not ExitProcess: it ends the other threads first and then runs every DLL's detach code, and a DLL that waits there for a
+// thread of its own, which is gone by then, waits for ever. NVIDIA's frame generation (nvngx_dlssg.dll) did that at one of
+// eight closes of a game here: the window was gone, the process stayed for minutes and held its video memory.
+// TerminateProcess ends this process without that code; what the C runtime holds in its buffers is written first.
 void plat_exit(int code) {
-    fflush(stdout);
-    fflush(stderr);
-    ExitProcess((UINT)code);
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    ExitProcess((UINT)code);   // not reached
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's

@@ -136,7 +136,7 @@ const demoState: LauncherState = {
     nup_present: params.get('nup') !== 'gone',
     engine_changed: demoBuilt && params.get('engine') === 'new',
   },
-  ui: { language: (params.get('lang') as UiLanguage | null) ?? 'auto', close_on_play: false, check_updates: true, jobs: 0, rate_unlock: false },
+  ui: { language: (params.get('lang') as UiLanguage | null) ?? 'auto', close_on_play: false, check_updates: true, jobs: 0 },
   system_locale: { language: 'it', country: 'IT' },
   recomplauncher: false,
   diagnostics_available: false,

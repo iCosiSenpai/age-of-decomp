@@ -6,7 +6,6 @@
   import { app } from '../state.svelte';
   import Icon from '../components/Icon.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
-  import Toggle from '../components/Toggle.svelte';
   import Segmented from '../components/Segmented.svelte';
   import type { DiskInfo, NupReport } from '../types';
 
@@ -271,10 +270,6 @@
           value={String(app.launcher?.ui.jobs ?? 0)}
           onchange={async (v) => (app.launcher = await api.setUi({ jobs: Number(v) }))}
         />
-      </div>
-      <div class="opt">
-        <div><div class="rl">{tr('Experimental frame-rate profile')}</div><div class="faint">{tr('Builds the game so 30, 90 and 120 FPS keep the right speed. Still being tuned: movement can be off.')}</div></div>
-        <Toggle label={tr('Experimental frame-rate profile')} checked={app.launcher?.ui.rate_unlock ?? false} onchange={async (v) => (app.launcher = await api.setUi({ rate_unlock: v }))} />
       </div>
       <div class="actions">
         <button class="btn ghost" onclick={() => (step = 2)}><Icon name="back" size={18} /> {tr('Back')}</button>

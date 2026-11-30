@@ -8,6 +8,9 @@ Lifted code cannot be byte-patched when the game runs, so a patch is applied whe
 
   spin <module> <head> <back-edge> [<back-edge> ...]
 
+  reload <set> <module> <bytes> <address> [<address> ...]
+  isfloat <set> <module> <address> [<address> ...]
+
 <address> is a module offset (hex), <original> the instruction word the module has there (checked; a mismatch stops
 the generator), each <replacement> an instruction word (hex) or `@page:x<n>`, which is `adrp x<n>, <patch page>`
 encoded for the site's address. The patch page is the first 4 KiB page after main's image (layout.py leaves the rest
@@ -22,6 +25,12 @@ The replacement words are lifted at the site's address in place of the original 
 words must not branch except a final `bl` (lifted with the site's return address); the original must not be a branch
 other than `bl`. So the function's control flow, labels and jump tables are the original's. The generator writes
 patches.h (set names, switches, the page address) next to layout.h for the runtime.
+
+A `reload` or `isfloat` line names instructions whose replacement follows from the module's own word, so it lists
+addresses only (tools/tick_sites.py writes such a table): at `reload` a 32-bit load with an immediate offset (`ldr w` or
+`ldr s`) reads <bytes> (decimal, may be negative) further on; at `isfloat` a conversion of an integer to a single
+(`ucvtf` / `scvtf` from a single or a w register) copies the bits, which are a float already. Another instruction there
+stops the generator. They become sites of the table when check() sees the module.
 
 A `spin` line names a spin wait found by tools/spin_waits.py: a loop with head <head> that only another thread can end,
 and the direct branches back to it (module offsets). Each back-edge (checked: a b, b.cond, cbz / cbnz or tbz / tbnz to
@@ -45,14 +54,34 @@ def adrp(pc, target, rd):
     return 0x90000000 | (imm & 3) << 29 | (imm >> 2) << 5 | rd
 
 
-class Table:
-    """sets: [(name, env, default)]; sites: {module: {offset: (set index, [word | ('page', reg)], original)}}; page."""
+def reloaded(w, bytes_):
+    """The `ldr w|s<t>, [x<n>, #imm]` w with its offset moved by bytes_, or None (another instruction, out of range)."""
+    base, unscaled = {0xB9400000: (0xB9400000, 0xB8400000),
+                      0xBD400000: (0xBD400000, 0xBC400000)}.get(w & 0xFFC00000, (0, 0))
+    imm = (w >> 10 & 0xFFF) * 4 + bytes_
+    if base and 0 <= imm <= 0x3FFC and imm % 4 == 0:
+        return base | imm // 4 << 10 | w & 0x3FF
+    if base and -256 <= imm < 256:
+        return unscaled | (imm & 0x1FF) << 12 | w & 0x3FF
+    return None
 
-    def __init__(self, sets=(), sites=None, page=0, spins=None):
+
+def unconverted(w):
+    """`fmov s<d>, s<n>|w<n>` for a `ucvtf` or `scvtf` of the same registers, or None."""
+    move = {0x7E21D800: 0x1E204000, 0x5E21D800: 0x1E204000, 0x1E230000: 0x1E270000, 0x1E220000: 0x1E270000}
+    return move[w & 0xFFFFFC00] | w & 0x3FF if w & 0xFFFFFC00 in move else None
+
+
+class Table:
+    """sets: [(name, env, default)]; sites: {module: {offset: (set index, [word | ('page', reg)], original)}}; page;
+    derived: {module: {offset: (set index, 'reload' | 'isfloat', bytes)}}, made sites by check()."""
+
+    def __init__(self, sets=(), sites=None, page=0, spins=None, derived=None):
         self.sets = list(sets)
         self.sites = sites or {}
         self.page = page
         self.spins = spins or {}   # {module: {back-edge offset: head offset}}
+        self.derived = derived or {}
 
     def spins_for(self, name, base):
         """{absolute back-edge address: absolute head address}."""
@@ -69,7 +98,7 @@ class Table:
 
 def load(path, mods):
     """Table from a patch file; mods is layout() output [(name, base, size)]."""
-    sets, index, sites, spins = [], {}, {}, {}
+    sets, index, sites, spins, derived = [], {}, {}, {}, {}
     bases = {n: (b, s) for n, b, s in mods}
     for no, raw in enumerate(Path(path).read_text().splitlines(), 1):
         f = raw.split('#', 1)[0].split()
@@ -94,9 +123,20 @@ def load(path, mods):
                 else:
                     repl.append(int(w, 16))
             mod = sites.setdefault(f[2], {})
-            if off in mod:
+            if off in mod or off in derived.get(f[2], {}):
                 raise PatchError(f'{where}: {f[2]}+{off:#x} patched twice')
             mod[off] = (index[f[1]], repl, orig)
+        elif f[0] == 'reload' and len(f) >= 5 or f[0] == 'isfloat' and len(f) >= 4:
+            if f[1] not in index:
+                raise PatchError(f'{where}: unknown set {f[1]}')
+            if f[2] not in bases:
+                raise PatchError(f'{where}: module {f[2]} not in the layout')
+            bytes_, first = (int(f[3]), 4) if f[0] == 'reload' else (0, 3)
+            mod = derived.setdefault(f[2], {})
+            for off in (int(a, 16) for a in f[first:]):
+                if off in mod or off in sites.get(f[2], {}):
+                    raise PatchError(f'{where}: {f[2]}+{off:#x} patched twice')
+                mod[off] = (index[f[1]], f[0], bytes_)
         elif f[0] == 'spin' and len(f) >= 4:
             if f[1] not in bases:
                 raise PatchError(f'{where}: module {f[1]} not in the layout')
@@ -113,11 +153,20 @@ def load(path, mods):
     nxt = min((b for _, b, _ in mods if b > base), default=None)
     if nxt is not None and page + PAGE > nxt:
         raise PatchError(f'no room for the patch page after main ({page:#x})')
-    return Table(sets, sites, page, spins)
+    return Table(sets, sites, page, spins, derived)
 
 
 def check(table, mod, name):
-    """Stops on a site whose original word differs from the module's."""
+    """Stops on a site whose original word differs from the module's; makes the derived lines sites."""
+    for off, (k, kind, bytes_) in table.derived.get(name, {}).items():
+        a = mod.base + off
+        if not mod.in_text(a):
+            raise PatchError(f'{name}+{off:#x}: patch site outside .text')
+        have = mod.word(a)
+        new = reloaded(have, bytes_) if kind == 'reload' else unconverted(have)
+        if new is None:
+            raise PatchError(f'{name}+{off:#x}: {have:08x} is not an instruction for {kind}')
+        table.sites.setdefault(name, {})[off] = (k, [new], have)
     for off, (_, _, want) in table.sites.get(name, {}).items():
         a = mod.base + off
         if not mod.in_text(a):

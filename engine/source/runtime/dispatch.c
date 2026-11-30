@@ -56,9 +56,7 @@ void rt_fatal(const char *fmt, ...) {
     double proc, used, limit;
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
-    fflush(stdout);
-    fflush(stderr);
-    _Exit(70);
+    plat_exit(70);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
 }
 
 static const RtModule *module_at(uint64_t pc) {

@@ -6,10 +6,10 @@ only to the indirect allocator at main+0x1adce64 and exact audited request pairs
 main+0x289b0/0x50 (decompression child), main+0x26454/0x70 (decompression
 parent), and eleven 0x50-byte submission sites at main+0x1ec13c, 0x1ec29c,
 0x1ec454, 0x1ec5c8, 0x1ec75c, 0x1ec8dc, 0x1eca5c, 0x1ecbdc, 0x1ecd7c,
-0x1ecf44 and 0x1ed0f8, plus main+0x1668b4/0x58 and main+0x1669e8/0x58
-(one or two resource children of the running executor job), and the observed
+0x1ecf44 and 0x1ed0f8, plus main+0x1668b4/0x58, main+0x1669e8/0x58 and
+main+0x1672ec/0x58 (one or more resource children of the running executor job), and the observed
 main+0x806dc/0x38 wrapper call with the saved caller chain described below. Other calls retain the
-original allocator result. No generated game C, ROM, pool capacity or queue
+original allocator result; the first null at each of them is logged with the caller. No generated game C, ROM, pool capacity or queue
 contents are patched.
 
 The evidence is `work/reports/pool-jobs-01`: three concurrent resource parent
@@ -56,8 +56,19 @@ Sleep/retry delays that helping loop: if every executor is a producer blocked
 on a child allocation, this adaptation cannot free a slot and must time out.
 The captured run had two independent inflate children and continued frees;
 this supports a bounded experiment, not a proof of deadlock freedom or all
-transitive callback locks. Other 0x58 allocations, including main+0x1672ec,
-remain unchanged. Exact evidence: work/analysis/pool-submit-1668b4-audit.md.
+transitive callback locks. Exact evidence: work/analysis/pool-submit-1668b4-audit.md.
+
+main+0x1672ec is the same submitter's third 0x58 allocation, left alone until
+2026-11-30, when a start ended there with code 71 (a read of null+0x30 in
+f_162a60, about frame 43; 1 in about 100 starts). It is reached after the lane
+loop, with both free-list locks released (the CAS pairs at owner+0x5d0 and
++0x5e8 are closed in every path of the loop), the parent's unfinished count
+already set by the exchange at +0x34, and the child is initialised and pushed
+after it. No other 0x58 allocation is retried: of the 47 calls of that size
+through the allocator's virtual entry, 33 use the result at once (26 of them
+fill a new job's fields like these sites), 13 test it first, 1 was not told
+apart. A full pool at one of the others is still a null read; the log line
+names the caller.
 
 The hang-17 allocation is through generic wrapper main+0x8069c. Its return LR
 0x806dc and size0x38 do not identify a unique producer. Retry is enabled only

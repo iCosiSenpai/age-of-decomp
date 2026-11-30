@@ -89,7 +89,11 @@ static int hwaoi_pool_wait_request(Cpu *c) {
     // The first child is published before the second allocation. The original
     // helping loop begins only after both; retry remains bounded, not a promise
     // of progress when every executor is a blocked producer.
-    if (lr == 0x1668b4 || lr == 0x1669e8) return c->x[1] == 0x58;
+    // start-av (2026-11-30): the same submitter's third site, reached after its
+    // lane loop (both locks released there, the parent's count already set by
+    // the exchange at +0x34): an unretried null became a read of null+0x30 in
+    // about one start in a hundred.
+    if (lr == 0x1668b4 || lr == 0x1669e8 || lr == 0x1672ec) return c->x[1] == 0x58;
     // hang-17: main+14c3dc0 allocates one 0x38 child via the generic wrapper.
     // Parent counter exchange and publication occur after allocation returns.
     if (lr == 0x806dc) return c->x[1] == 0x38 && hwaoi_pool_wait_wrapped_request(c);
@@ -107,9 +111,32 @@ static int hwaoi_pool_wait_request(Cpu *c) {
     }
 }
 
+// The other callers of the allocator keep its result. A null there is often handled by the caller; where it is not, the
+// game's next load reads near address 0 and its crash report names the function. The line here names the caller: once a site.
+static void hwaoi_pool_wait_null(uint64_t lr, uint64_t size) {
+    static uint32_t seen[16];
+    uint32_t at = (uint32_t)(lr - hwaoi_pool_wait.base);
+    for (unsigned i = 0; i < sizeof seen / sizeof *seen; i++) {
+        uint32_t have = __atomic_load_n(&seen[i], __ATOMIC_RELAXED);
+        if (have == at) return;
+        if (have || !__atomic_compare_exchange_n(&seen[i], &have, at, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) continue;
+        rt_log("pool-backpressure: no free slot at main+%#x (size %#llx), a site that is not retried (the allocator's result stands)",
+               at, (unsigned long long)size);
+        return;
+    }
+}
+
 static void hwaoi_pool_wait_call(Cpu *c) {
-    if (!hwaoi_pool_wait_request(c))
-        __attribute__((musttail)) return hwaoi_pool_wait.original(c);
+    if (!hwaoi_pool_wait_request(c)) {
+        const uint64_t lr = c->x[30], size = c->x[1];
+        hwaoi_pool_wait.original(c);
+        if (!c->x[0]) {
+            void *host_section = hwaoi_host_section_enter(c);
+            hwaoi_pool_wait_null(lr, size);
+            hwaoi_host_section_leave(host_section);
+        }
+        return;
+    }
     Cpu request = *c;
     hwaoi_pool_wait.original(c);
     if (c->x[0]) return;
@@ -141,7 +168,8 @@ static void hwaoi_pool_wait_call(Cpu *c) {
     }
     uint64_t n = __atomic_add_fetch(&hwaoi_pool_wait.recovered, 1, __ATOMIC_RELAXED);
     if (n <= 8 || !(n & 255))
-        rt_log("pool-backpressure: recovered %llu allocation(s), latest %u retries %.3f ms",
-               (unsigned long long)n, retries, (kern_now_ns() - start) / 1e6);
+        rt_log("pool-backpressure: recovered %llu allocation(s), latest at main+%#llx: %u retries %.3f ms",
+               (unsigned long long)n, (unsigned long long)(request.x[30] - hwaoi_pool_wait.base), retries,
+               (kern_now_ns() - start) / 1e6);
     hwaoi_host_section_leave(host_section);
 }

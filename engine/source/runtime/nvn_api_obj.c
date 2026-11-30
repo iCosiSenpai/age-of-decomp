@@ -901,16 +901,15 @@ static uint64_t present_period(const win_t *o) {
     {
         uint64_t period;
         const char *value = cfg_value("TOTK_FPS_LIMIT");
-        // Players get 30 or 60 (frame_rate.c); faster targets need a developer rate experiment.
-        if (!frame_step_native_rate() && (!rate_experiment || strcmp(rate_experiment, "1")) && strcmp(value, "30"))
-            value = "60";
-        if (!hwaoi_rate_period(value, &period))
-            rt_fatal("HWAoI requires FPS_LIMIT 30, 60, 90 or 120");
+        // As frame_rate.c limit_parse: 90 and 120 with the rate sets or the developer's experiment, else 60.
+        if ((!frame_step_native_rate() && (!rate_experiment || strcmp(rate_experiment, "1")) && strcmp(value, "30")) ||
+            !hwaoi_rate_period(value, &period))
+            (void)hwaoi_rate_period(value = "60", &period);
         int experimental = period < 1000000000ull / 60;
         static volatile int64_t previous;
         if ((uint64_t)plat_xchg64(&previous, (int64_t)period) != period) {
             rt_log("HWAoI: presentation target %s FPS%s", value,
-                   frame_step_native_rate() && strcmp(value, "60") ? "; experimental native rate, gameplay acceleration unresolved" :
+                   frame_step_native_rate() && strcmp(value, "60") ? "; experimental native rate (node step and fractional ticks)" :
                    experimental ? "; presentation-only experiment, native scheduler unchanged" : "");
         }
         if (experimental && !frame_step_native_rate() && (!rate_experiment || strcmp(rate_experiment, "1")))

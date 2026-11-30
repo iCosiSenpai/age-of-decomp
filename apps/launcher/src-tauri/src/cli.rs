@@ -3,7 +3,7 @@
 //! console and for the launcher's own updates (`--apply-update`).
 //!
 //!   cli verify  --game <file.nup> [--update <file.nup>]
-//!   cli prepare --game <file.nup> --out <dir> [--update <nup>] [--dlc <nup>] [--jobs N] [--resolution auto|WxH] [--unlock]
+//!   cli prepare --game <file.nup> --out <dir> [--update <nup>] [--dlc <nup>] [--jobs N] [--resolution auto|WxH]
 //!               [--fetch-frame-gen --accept-nvidia-license]
 //!   cli play    [--out <dir>] [--game <nup>] [--dlss <nvngx_dlss.dll>]
 //!   cli info
@@ -38,7 +38,7 @@ fn parse_jobs(args: &[String]) -> Result<u32, String> {
 }
 
 fn usage() -> i32 {
-    eprintln!("usage: aod-cli|AgeOfDecomp cli verify --game <nup> [--update <nup>] | prepare --game <nup> --out <dir> [--update <nup>] [--dlc <nup>] [--jobs N] [--resolution auto|WxH] [--unlock] [--fetch-frame-gen --accept-nvidia-license] | play [--out <dir>] [--game <nup>] [--dlss <nvngx_dlss.dll>] | info");
+    eprintln!("usage: aod-cli|AgeOfDecomp cli verify --game <nup> [--update <nup>] | prepare --game <nup> --out <dir> [--update <nup>] [--dlc <nup>] [--jobs N] [--resolution auto|WxH] [--fetch-frame-gen --accept-nvidia-license] | play [--out <dir>] [--game <nup>] [--dlss <nvngx_dlss.dll>] | info");
     2
 }
 
@@ -154,7 +154,6 @@ fn prepare_cmd(args: &[String]) -> i32 {
         output: PathBuf::from(&out),
         jobs,
         resolution,
-        unlock: args.iter().any(|a| a == "--unlock"),
     };
     let control = Arc::new(prepare::Control::default());
     let mut last = -1.0f64;

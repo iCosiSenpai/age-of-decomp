@@ -19,6 +19,7 @@
 #include "host.h"
 #include "game_target.h"
 #include "hwaoi_display.h"
+#include "hwaoi_rate.h"
 
 #if __has_include("patches.h")
 #include "patches.h"
@@ -52,6 +53,9 @@ void rt_patches_init(void) {
         // HWAoI: the native-display sets follow the 3D resolution when TOTK_NATIVE_1080 is unset (hwaoi_display.h).
         if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_NATIVE_1080"))
             on = hwaoi_native_wanted(NULL, cfg_value("TOTK_RENDER_SCALE"));
+        // HWAoI: the rate sets follow the frame limit the game starts with when TOTK_RATE_UNLOCK is unset: a game
+        // started at 30 or 60 runs the original code (frame_rate.c).
+        if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_RATE_UNLOCK")) on = hwaoi_rate_fast(cfg_value("TOTK_FPS_LIMIT"));
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : on);
     }

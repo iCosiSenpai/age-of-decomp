@@ -111,7 +111,8 @@ int main(int argc, char **argv) {
         if (!strcmp(mode, "child-second")) incoming.x[30] = module.base + 0x1669e8;
         if (!strcmp(mode, "child-size")) incoming.x[1] = 0x50;
         if (!strcmp(mode, "child-near")) incoming.x[30] += 4;
-        if (!strcmp(mode, "child-other")) incoming.x[30] = module.base + 0x1672ec;
+        if (!strcmp(mode, "child-third")) incoming.x[30] = module.base + 0x1672ec;
+        if (!strcmp(mode, "child-other")) incoming.x[30] = module.base + 0x2d8ac;
         if (!strcmp(mode, "child-timeout")) successes_after = 100000;
         if (!strcmp(mode, "child-closing")) ST32(pool + 0x20, 1u << 30);
     }

@@ -43,9 +43,10 @@ bool opt_toggle(const char *key, UiTextId label, UiTextId desc, bool inverted = 
 bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, UiTextId desc,
                 const char *note = nullptr, int cur = -1);
 // A choice over a list the caller builds (devices, window sizes): values[i] is written, names[i] shown; "" means the key
-// unset. cur: the index in effect, -1 to find cfg_value(key) in values (no match: the value shown as it is).
+// unset. cur: the index in effect, -1 to find cfg_value(key) in values (no match: the value shown as it is). restart:
+// the row shows "after restart" although its key is a live one.
 bool opt_choice_list(const char *key, UiTextId label, const char *const *values, const char *const *names, int n,
-                     UiTextId desc, int cur = -1, const char *note = nullptr);
+                     UiTextId desc, int cur = -1, const char *note = nullptr, bool restart = false);
 // A choice mapped to several keys by the caller (cur: the index shown, def: the one marked default). Returns the index
 // A / click / left / right picked (the caller writes the keys, e.g. with cfg_set and opt_save_soon), else -1. skip: an
 // index that cannot be picked (unavailable). restart: the row shows "after restart".
@@ -78,6 +79,6 @@ int opt_save_tick(int force);
 void opt_save_soon(void);
 // 0 none, 1 saved recently, 2 restart needed, 3 save failed.
 int opt_status(void);
-// A setting read only at start (CfgMeta live 0) holds another value than it had when the game started. Back to that
-// value, no restart is needed any more.
+// A setting read only at start (CfgMeta live 0) holds another value than it had when the game started, or the frame
+// limit needs a game started with it (frame_rate.c). Back to that value, no restart is needed any more.
 bool opt_restart_needed(void);

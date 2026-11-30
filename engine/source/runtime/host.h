@@ -285,6 +285,8 @@ void frame_step_init(void);                                // after rt_patches_i
 void hwaoi_rate_diagnostic_frame(uint64_t frame);            // optional guest clock-consumer attribution
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
 int frame_step_native_rate(void);                          // HWAoI native scheduler-rate profile is enabled
+int frame_step_fast_rates(void);                           // HWAoI: this game was built with it (90 and 120 exist)
+int frame_step_restart_needed(void);                       // HWAoI: the limit set now needs it and the game runs without
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before

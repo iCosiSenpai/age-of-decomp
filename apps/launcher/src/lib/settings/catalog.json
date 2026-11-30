@@ -47,10 +47,12 @@
     {
       "key": "fps_limit", "section": "frame rate", "group": "display", "kind": "choice",
       "label": "Frame rate", "default": "60",
-      "help": "60 is the game's normal speed. 30 saves power.",
+      "help": "60 is the game's normal speed. 30 saves power. 90 and 120 are experimental: they need a fast processor and a game built with 0.3.8 or later.",
       "choices": [
         { "value": "30", "label": "30 FPS" },
-        { "value": "60", "label": "60 FPS" }
+        { "value": "60", "label": "60 FPS" },
+        { "value": "90", "label": "90 FPS (experimental)" },
+        { "value": "120", "label": "120 FPS (experimental)" }
       ]
     },
     {

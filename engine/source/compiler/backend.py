@@ -269,7 +269,7 @@ class Tee:
         self.log.flush()
 
 
-def build(bundle, nup, output, jobs=0, resolution="auto", unlock=False, update_nup=None, dlc_nup=None):
+def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_nup=None):
     started = time.perf_counter()
     require((WINDOWS or LINUX) and platform.machine().lower() in ("amd64", "x86_64"),
             "Windows x64 or Linux x86-64 is required")
@@ -321,7 +321,7 @@ def build(bundle, nup, output, jobs=0, resolution="auto", unlock=False, update_n
         state = dict(existing or {})
         state.update(format="hwaoi-local-build-v1", status="incomplete", source_revision=manifest["source_revision"],
                      aod_prepare_version=manifest.get("aod_prepare_version"),
-                     nup=str(nup), nup_identity=identity, resolution=resolution, rate_unlock=bool(unlock),
+                     nup=str(nup), nup_identity=identity, resolution=resolution, rate_unlock=True,
                      update_nup=str(update_nup) if update_nup else None, dlc_nup=str(dlc_nup) if dlc_nup else None)
         save(marker, state)
         backup = Path("work/backups") / f"compiler-{time.time_ns()}"
@@ -335,10 +335,10 @@ def build(bundle, nup, output, jobs=0, resolution="auto", unlock=False, update_n
                                   "source_tools": round(time.perf_counter() - syncing, 3)}
         save(marker, state)
         with (output / "compiler.log").open("a", encoding="utf-8") as log, contextlib.redirect_stdout(Tee(sys.stdout, log)):
-            return build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest, before, toolchain_stamp, started)
+            return build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, started)
 
 
-def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest, before, toolchain_stamp, total_started):
+def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, total_started):
     started = time.perf_counter()
     timings = dict(state.get("setup_timings", {}))
     def done(stage, began):
@@ -381,7 +381,7 @@ def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest,
         print("[4/6] Translating ARM64 game code to C...", flush=True)
         began = time.perf_counter()
         generated = output / "work/generated/hwaoi196608-full"
-        generation_key = cache.generation_key(output, manifest, unlock)
+        generation_key = cache.generation_key(output, manifest)
         reuse = state.get("generation_key") == generation_key and state.get("generated_files")
         try:
             hwaoi.require_successful_generation(generated)
@@ -393,7 +393,8 @@ def build_stages(bundle, nup, output, jobs, resolution, unlock, state, manifest,
         else:
             if generated.exists() and not (generated / "hwaoi-input.json").is_file():
                 cache.quarantine(output, generated)
-            run_tool(bundle, output, *common, "generate", "--rate-unlock" if unlock else "--display-settings",
+            # Every game has the rate profile; its sets are on when it starts at 90 or 120 (runtime/patches.c).
+            run_tool(bundle, output, *common, "generate", "--rate-unlock",
                      "--out", "work/generated/hwaoi196608-full", "--limit", "0", "--jobs", jobs)
             state["generation_key"] = generation_key
             state["generated_files"] = cache.generated_files(generated)
@@ -469,7 +470,6 @@ def launch(bundle, output):
     require(game.is_file(), "The compiled game is missing; click Compile / update")
     require(hwaoi.sha256(game) == state["executable_sha256"], "Compiled executable has changed; rebuild in a fresh folder")
     env = clean_environment(bundle)
-    env["HWAOI_RATE_UNLOCK"] = "1" if state["rate_unlock"] else "0"
     command = [str(bundle_python(bundle)), "-E", "-s", str(output / "tools/hwaoi.py"), "launch",
                "--exe", str(game), "--zlib", str(game.parent / "zlib1.dll"), "--no-captures"]
     completed = subprocess.run(command, cwd=output, env=env)
@@ -486,7 +486,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--jobs", type=int, default=0)
     parser.add_argument("--resolution", choices=RESOLUTIONS, default="auto")
-    parser.add_argument("--unlock", action="store_true")
+    parser.add_argument("--unlock", action="store_true", help="from older launchers: every game has the rate profile now")
     args = parser.parse_args()
     try:
         if args.action == "check":
@@ -496,8 +496,7 @@ def main():
             print("Compiler bundle checks passed")
         elif args.action == "build":
             require(args.nup and args.output, "Choose a game NUP and output folder")
-            build(args.bundle, args.nup, args.output, args.jobs, args.resolution, args.unlock,
-                  args.update_nup, args.dlc_nup)
+            build(args.bundle, args.nup, args.output, args.jobs, args.resolution, args.update_nup, args.dlc_nup)
         else:
             require(args.output, "Choose the completed output folder")
             launch(args.bundle, args.output)

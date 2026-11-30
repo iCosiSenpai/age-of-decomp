@@ -95,10 +95,10 @@ RecompLauncher integration.
 ## Status
 
 Early. The game builds, boots, plays its opening and reaches exploration and combat at 60 FPS on tested PCs. Known
-limits: a full playthrough is not verified yet. The game itself runs at 30 or 60 FPS, because above 60 the whole game
-runs faster; on GeForce RTX 40 and 50 cards NVIDIA frame generation shows more frames than that. Menus and movies
-fill the picture at 1440p and 4K; 4K needs a graphics card with 16 GB of video memory (it started and played its
-opening here on one).
+limits: a full playthrough is not verified yet. The game itself runs at 30 or 60 FPS; 90 and 120 FPS are experimental
+and need a fast processor. On GeForce RTX 40 and 50 cards NVIDIA frame generation shows more frames than that. Menus
+and movies fill the picture at 1440p and 4K; 4K needs a graphics card with 16 GB of video memory (it started and
+played its opening here on one).
 
 AMD Radeon: on RX 7000 and RX 9000 cards the game can end with code 70 when the graphics card stops answering
 ("device lost", [HWAoI Recomp issue #21](https://github.com/Alano6678/hwaoi-recomp/issues/21)). Since 0.2.0 the game

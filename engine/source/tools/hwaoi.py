@@ -127,10 +127,29 @@ def rate_profile(exefs):
     need(module.sha256 == expected, "rate profile: main SHA-256 mismatch")
     entries = [line.split("#", 1)[0].split() for line in patch.read_text(encoding="utf-8").splitlines()]
     sites = [f for f in entries if f and f[0] == "site"]
+    # the scheduler's rate and step, the tick latch, the input action table, and the readers of the tick word that
+    # patches-hwaoi196608-ticks.txt cannot describe
     expected_sites = {0x6c281c: ("hwaoi_rate", 0xb9403368, 15),
-                      0x6c2b50: ("hwaoi_step", 0xbd403d00, 30),
-                      0x6c2b80: ("hwaoi_step", 0x1e201820, 26)}
-    need(len(sites) == len(expected_sites), "rate profile: expected three verified scheduler/step sites")
+                      0x6c2b50: ("hwaoi_step", 0xbd403d00, 34),
+                      0x6c2b80: ("hwaoi_step", 0x1e201820, 34),
+                      0x1af5b18: ("hwaoi_ticks", 0xb9400133, 23),
+                      0x141f160: ("hwaoi_ticks", 0x0b1401f0, 9), 0x141f17c: ("hwaoi_ticks", 0x4b1401f0, 10),
+                      0x141f298: ("hwaoi_ticks", 0x0b140108, 9), 0x141f2b8: ("hwaoi_ticks", 0x4b140108, 10),
+                      0x141e690: ("hwaoi_ticks", 0x7200051f, 11), 0x141ea80: ("hwaoi_ticks", 0x7200051f, 11),
+                      0x11d05c4: ("hwaoi_ticks", 0x0b09014a, 6),
+                      0xeafaa8: ("hwaoi_ticks", 0x1e230141, 6), 0xeafab8: ("hwaoi_ticks", 0x1e230101, 7),
+                      0x1714bdc: ("hwaoi_ticks", 0x1b097d69, 6), 0x1714be0: ("hwaoi_ticks", 0x1e230120, 8),
+                      0x11d3c04: ("hwaoi_ticks", 0x1a8b8129, 6),
+                      0x11d3b50: ("hwaoi_ticks", 0x1b0da96a, 11), 0x1215660: ("hwaoi_ticks", 0x1b0ba58b, 11),
+                      0x121659c: ("hwaoi_ticks", 0x1b0aa128, 11), 0x123f008: ("hwaoi_ticks", 0x138e0dce, 11),
+                      # the camera's follow: the length factors, the look-at's shares, the eye distance's (tools/camera_sites.py)
+                      0x1eb0c34: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0d34: ("hwaoi_ticks", 0x1e210921, 11),
+                      0x1eb0da8: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0e44: ("hwaoi_ticks", 0x4f809020, 24),
+                      0x1eb13bc: ("hwaoi_ticks", 0x1e240800, 24), 0x1eb1b74: ("hwaoi_ticks", 0x1e240904, 24),
+                      0x1eb1d70: ("hwaoi_ticks", 0x1e230903, 24), 0x1eb197c: ("hwaoi_ticks", 0x1f020400, 24),
+                      # and the camera reset's turns
+                      0x1ec986c: ("hwaoi_ticks", 0x1e220800, 22), 0x1ec9504: ("hwaoi_ticks", 0x1e200920, 35)}
+    need(len(sites) == len(expected_sites), "rate profile: expected the verified scheduler, latch and input sites")
     seen = set()
     for site in sites:
         address, original = int(site[3], 16), int(site[4], 16)
@@ -144,8 +163,30 @@ def rate_profile(exefs):
     return patch
 
 
+# tools/tick_sites.py's table: (line kind, bytes) -> addresses. The generator checks each instruction's form.
+TICK_LINES = {("reload", "4"): 299, ("isfloat", None): 297, ("reload", "-120"): 31}
+
+
+def ticks_profile(exefs):
+    """The readers of the 60 Hz tick word, for the same exact main (rate_profile checked it)."""
+    patch = ROOT / "recomp/patches-hwaoi196608-ticks.txt"
+    counts, seen = {}, set()
+    for line in patch.read_text(encoding="utf-8").splitlines():
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        need(fields[0] in ("reload", "isfloat") and fields[1:3] == ["hwaoi_ticks", "main"], "tick profile: unexpected entry")
+        key, first = ((fields[0], fields[3]), 4) if fields[0] == "reload" else ((fields[0], None), 3)
+        addresses = [int(a, 16) for a in fields[first:]]
+        need(addresses and not seen & set(addresses) and len(set(addresses)) == len(addresses), "tick profile: an address twice")
+        seen |= set(addresses)
+        counts[key] = counts.get(key, 0) + len(addresses)
+    need(counts == TICK_LINES, "tick profile must contain the verified readers")
+    return patch
+
+
 def display_rate_bytes(exefs):
-    paths = (display_profile(exefs), rate_profile(exefs))
+    paths = (display_profile(exefs), rate_profile(exefs), ticks_profile(exefs))
     return ("\n".join(p.read_text(encoding="utf-8") for p in paths) + "\n").encode("utf-8")
 
 

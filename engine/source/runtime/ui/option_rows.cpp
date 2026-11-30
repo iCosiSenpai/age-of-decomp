@@ -20,8 +20,9 @@
 extern "C" {
 #include "cfg.h"
 #include "platform/platform.h"
-// host.h pulls in cpu.h, which is C only: the one function needed from it, as declared there.
+// host.h pulls in cpu.h, which is C only: the functions needed from it, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int frame_step_restart_needed(void);
 }
 
 // g_bottom: opt_reserve_bottom, kept free for the detail strip and action bar.
@@ -43,7 +44,8 @@ struct Desc {
     bool warning;
 };
 static Desc g_hover, g_focus, g_first, g_shown;
-static bool g_restart_next, g_restart;   // opt_select: the row applies after restart whatever its keys say
+// opt_select, opt_choice_list: the row applies after restart whatever its keys say
+static bool g_restart_next, g_restart;
 // opt_info: the next row's label and description are these strings, not catalogue texts (a device's own name)
 static const char *g_label_text, *g_desc_text;
 static const char *g_desc_more;   // opt_describe_next: a line after the next row's description
@@ -447,7 +449,7 @@ bool opt_restart_needed(void) {
         snprintf(name, sizeof name, "TOTK_%s", m->key);
         if (strcmp(cfg_value(name), g_start_value[i])) return true;
     }
-    return false;
+    return frame_step_restart_needed() != 0;   // a frame limit above 60 in a game started at 30 or 60
 }
 
 static void apply(const char *key, const char *value) {
@@ -557,7 +559,8 @@ static bool choice(const char *key, UiTextId label, const char *const *values, c
 }
 
 bool opt_choice_list(const char *key, UiTextId label, const char *const *values, const char *const *names, int n,
-                     UiTextId desc, int cur, const char *note) {
+                     UiTextId desc, int cur, const char *note, bool restart) {
+    g_restart_next = restart;
     return choice(key, label, values, names, n, desc, cur, note, false);
 }
 

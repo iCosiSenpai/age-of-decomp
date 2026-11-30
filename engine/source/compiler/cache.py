@@ -130,14 +130,14 @@ def prepare_tools(bundle, output, manifest, backup):
     return stamp
 
 
-def generation_key(output, manifest, unlock):
+def generation_key(output, manifest):
     files = {}
     for pattern in ("recomp/*.py", "recomp/patches-hwaoi196608-*.txt", "config/games/hwaoi*.json"):
         for path in output.glob(pattern):
             files[path.relative_to(output).as_posix()] = digest(path)
     for name in ("tools/hwaoi.py", "tools/hostmem.py", "tools/check_content.py"):
         files[name] = digest(output / name)
-    return key({"sources": files, "unlock": unlock,
+    return key({"sources": files,
                 "python": {p: sha for p, sha in manifest["files"].items() if p.startswith("python/")}})
 
 

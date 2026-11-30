@@ -25,15 +25,22 @@ class HwaoiRateTests(unittest.TestCase):
 const int rt_game_version=0;
 uint64_t rt_guest_start_ns;unsigned rt_trace;
 static uint8_t page[4096];static unsigned version=1;static const char *rate="60";
-static int has_step=1,rate_on=1,player=0;
+static int has_step=1,has_ticks=1,rate_on=1,player=0,at60=0;
+static void ticks(float lo,float hi,float fixed){ // the words the scheduler's step and the tick latch read
+ float w[3];memcpy(w,page+0x108,sizeof w);assert(w[0]==lo&&w[1]==hi&&w[2]==fixed);
+}
 const char *cfg_get(const char *key){
- if(!strcmp(key,"TOTK_RATE_UNLOCK"))return player?NULL:"1";
+ if(!strcmp(key,"TOTK_RATE_UNLOCK"))return player||at60?NULL:"1";
  if(!strcmp(key,"TOTK_FPS_LIMIT"))return rate;
  return NULL;
 }
+const char *cfg_value(const char *key){const char *v=cfg_get(key);return v?v:"60";}
 unsigned cfg_version(void){return version;}
-int rt_patch_set(const char *name){if(player)return -1;return !strcmp(name,"hwaoi_rate")?0:!strcmp(name,"hwaoi_step")&&has_step?1:-1;}
-int rt_patch_enabled(int set){return set==0?rate_on:set==1;}
+int rt_patch_set(const char *name){
+ if(player)return -1;
+ return !strcmp(name,"hwaoi_rate")?0:!strcmp(name,"hwaoi_step")&&has_step?1:!strcmp(name,"hwaoi_ticks")&&has_ticks?2:-1;
+}
+int rt_patch_enabled(int set){return at60?0:set==0?rate_on:set==1||set==2;}
 void *rt_patch_page(void){return page;}
 void rt_patch_disable(int set){(void)set;assert(0);}
 void rt_patch_switch(int set,int on){(void)set;(void)on;assert(0);}
@@ -44,31 +51,36 @@ void rt_log(const char *fmt,...){(void)fmt;}
 void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}
 int main(int argc,char **argv){
  assert(argc==2);if(!strcmp(argv[1],"stale"))has_step=0;
+ if(!strcmp(argv[1],"no_ticks"))has_ticks=0;
  if(!strcmp(argv[1],"step_only"))rate_on=0;
- if(!strcmp(argv[1],"player"))player=1;
+ if(!strcmp(argv[1],"player"))player=1; // a game built before the rate profile was in every game
+ if(!strcmp(argv[1],"at60"))at60=1;     // built with it and started at 30 or 60: the sets are off
  memset(page,0xa5,sizeof page);frame_step_init();
- if(player){ // no developer experiment: 30 or 60; older or unknown values play at 60 without stopping the game
-  assert(!frame_step_native_rate());
-  const char *in[]={"30","60","90","120","45","30"};const uint64_t cap[]={33333333,16666667,16666667,16666667,16666667,33333333};
-  for(unsigned r=0;r<6;r++){rate=in[r];version++;assert(frame_step_cap_ns()==cap[r]);}
+ if(player||at60){ // 30 or 60; a faster limit waits for a restart, an unknown value plays at 60: nothing stops the game
+  assert(!frame_step_native_rate());assert(frame_step_fast_rates()==at60);
+  const char *in[]={"30","60","90","120","45","144","30"};
+  const uint64_t cap[]={33333333,16666667,16666667,16666667,16666667,16666667,33333333};const int restart[]={0,0,1,1,0,0,0};
+  for(unsigned r=0;r<7;r++){rate=in[r];version++;assert(frame_step_cap_ns()==cap[r]);assert(frame_step_restart_needed()==(at60&&restart[r]));}
   for(unsigned i=0;i<sizeof page;i++)assert(page[i]==0xa5);
   puts("player rates passed");return 0;
  }
- assert(has_step&&rate_on);
- assert(!frame_step_realtime()&&frame_step_native_rate()); // node clock, no borrowed host/TotK clock
+ assert(has_step&&has_ticks&&rate_on);ticks(0,0,1);
+ assert(!frame_step_realtime()&&frame_step_native_rate()&&frame_step_fast_rates()); // node clock, no borrowed host/TotK clock
  uint64_t now=1000000000;frame_step_present(now,1);
- const char *rates[]={"30","60","90","120","60"};
- const unsigned hz[]={30,60,90,120,60};
- for(unsigned r=0;r<5;r++){
-  rate=rates[r];version++;frame_step_cap_ns();
+ const char *rates[]={"30","60","90","120","144","60"};   // started fast: every limit applies at once, an unknown one is 60
+ const unsigned hz[]={30,60,90,120,60,60};
+ for(unsigned r=0;r<6;r++){
+  rate=rates[r];version++;frame_step_cap_ns();assert(!frame_step_restart_needed());
   assert(*(uint32_t*)(page+0xb0)==hz[r]);
+  // 60: one interval an update, whatever the clock says; 30: two ticks; above: the measured length, at most two ticks
+  if(hz[r]==60)ticks(0,0,1);else if(hz[r]==30)ticks(2,2,0);else ticks(60.0f/(float)hz[r],2,0);
   frame_step_present(now,1);
   for(unsigned i=0;i<8;i++){now+=1000000000/hz[r];frame_step_present(now,1);}
  }
  // Presents and loading gaps never write a guessed step into another game's
- // patch words. Only the native scheduler's target word is host-controlled.
+ // patch words. Only the native scheduler's target word and the three tick words are host-controlled.
  now+=1000000000;frame_step_present(now,1);
- for(unsigned i=0;i<sizeof page;i++)if(i<0xb0||i>=0xb4)assert(page[i]==0xa5);
+ for(unsigned i=0;i<sizeof page;i++)if((i<0xb0||i>=0xb4)&&(i<0x108||i>=0x114))assert(page[i]==0xa5);
  puts("native step guard and live rate word passed");return 0;
 }
 '''
@@ -79,7 +91,7 @@ int main(int argc,char **argv){
                 exe=folder/"fixture.exe"
                 result=subprocess.run([str(CC),opt,"-march=x86-64-v3","-I",str(ROOT/"runtime"),"-I",str(folder),str(path),"-o",str(exe)],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                for mode,code in (("good",0),("stale",73),("step_only",73),("player",0)):
+                for mode,code in (("good",0),("stale",73),("no_ticks",73),("step_only",73),("player",0),("at60",0)):
                     result=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=10)
                     self.assertEqual(result.returncode,code,result.stdout+result.stderr)
 
@@ -105,12 +117,10 @@ static int frame_step_realtime(void){return realtime;}
 static int frame_step_native_rate(void){return native_rate;}
 static uint64_t frame_step_cap_ns(void){return 1234567;}
 static int64_t plat_xchg64(volatile int64_t *p,int64_t v){int64_t old=*p;*p=v;return old;}
-static void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}
 static void rt_log(const char *fmt,...){(void)fmt;}
 ''' + policy + r'''
-int main(int argc,char **argv){
- assert(argc==2);win_t window={2};
- if(!strcmp(argv[1],"bad")){experiment=1;value="144";(void)present_period(&window);return 1;}
+int main(void){
+ win_t window={2};
  for(int i=-1;i<=4;i++){window.interval=i;uint64_t game=(uint64_t)(i>0?i:1)*1000000000/60;
   assert(present_period(&window)==(game>16666667?game:16666667));}
  realtime=1;window.interval=1;assert(present_period(&window)==16666667); // no borrowed TotK step
@@ -120,7 +130,9 @@ int main(int argc,char **argv){
  experiment=1;
  const char *rates[]={"30","60","90","120"};uint64_t periods[]={33333333,16666667,11111111,8333333};
  for(int i=0;i<4;i++){value=rates[i];assert(present_period(&window)==periods[i]);}
+ value="144";assert(present_period(&window)==16666667); // no value ends the game
  experiment=0;native_rate=1;value="120";assert(present_period(&window)==8333333);
+ value="45";assert(present_period(&window)==16666667);value="display";assert(present_period(&window)==16666667);
  value=NULL;assert(present_period(&window)==16666667);return 0;
 }
 '''
@@ -131,9 +143,45 @@ int main(int argc,char **argv){
                 build=subprocess.run([str(CC),opt,"-Wall","-Wextra","-Werror","-I",str(ROOT/"runtime"),
                     str(p),"-o",str(exe)],capture_output=True,text=True)
                 self.assertEqual(build.returncode,0,build.stderr)
-                for mode,expected in (("good",0),("bad",73)):
-                    run=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=5)
-                    self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
+                run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+
+    def test_rate_sets_follow_the_limit_the_game_starts_with(self):
+        source=r'''
+#include <assert.h>
+#include <stdarg.h>
+#include "patches.c"
+static const char *unlock,*limit;static int logged;
+const char *cfg_get(const char *key){return !strcmp(key,"TOTK_RATE_UNLOCK")?unlock:NULL;}
+const char *cfg_value(const char *key){return !strcmp(key,"TOTK_FPS_LIMIT")?limit:"100";}
+const CfgMeta *cfg_meta(const char *key){(void)key;return NULL;}
+int cfg_bool(const char *key){(void)key;assert(0);return 0;}
+int plat_mem_commit(uint64_t a,uint64_t n){(void)a;(void)n;return 1;}
+void rt_log(const char *fmt,...){(void)fmt;logged++;}
+void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}
+static void check(const char *u,const char *l,int on){
+ unlock=u;limit=l;rt_patches_init();
+ assert(rt_patch_enabled(rt_patch_set("hwaoi_rate"))==on&&rt_patch_enabled(rt_patch_set("hwaoi_step"))==on&&rt_patch_enabled(rt_patch_set("hwaoi_ticks"))==on);
+ assert(rt_patch_enabled(rt_patch_set("other"))==1);
+}
+int main(void){
+ check(NULL,"30",0);check(NULL,"60",0);check(NULL,"90",1);check(NULL,"120",1);check(NULL,"144",0);check(NULL,"",0);check("","120",1);
+ check("1","60",1);check("1","120",1);check("0","120",0);check("0","60",0);   // a developer's choice wins
+ assert(logged==11);puts("rate sets passed");return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="hwaoi-rate-sets-") as temp:
+            folder=Path(temp);path=folder/"fixture.c";path.write_text(source,encoding="utf-8")
+            (folder/"patches.h").write_text('#define RT_PATCH_COUNT 4\n#define RT_PATCH_PAGE 0x70029a0000ull\n'
+                '#define RT_PATCH_SETS(X) X(0,other,"TOTK_OTHER",1) X(1,hwaoi_rate,"TOTK_RATE_UNLOCK",0) '
+                'X(2,hwaoi_step,"TOTK_RATE_UNLOCK",0) X(3,hwaoi_ticks,"TOTK_RATE_UNLOCK",0)\n',encoding="ascii")
+            for opt in ("-O0","-O2"):
+                exe=folder/"fixture.exe"
+                build=subprocess.run([str(CC),opt,"-I",str(folder),"-I",str(ROOT/"runtime"),str(path),"-o",str(exe)],capture_output=True,text=True)
+                self.assertEqual(build.returncode,0,build.stderr)
+                run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                self.assertIn("rate sets passed",run.stdout)
 
     def test_periods_and_unsupported_modes(self):
         source=r'''
@@ -147,7 +195,8 @@ int main(void){
  for(int i=0;i<4;i++){assert(hwaoi_rate_period(rates[i],&out));assert(out==periods[i]);}
  assert(hwaoi_rate_period(NULL,&out) && out==periods[1]);
  const char *bad[]={"0","-60","75","90fps","120.0","144","display","999999999999999999999999999999"};
- for(unsigned i=0;i<sizeof bad/sizeof *bad;i++){out=42;assert(!hwaoi_rate_period(bad[i],&out));assert(out==42);}
+ for(unsigned i=0;i<sizeof bad/sizeof *bad;i++){out=42;assert(!hwaoi_rate_period(bad[i],&out));assert(out==42);assert(!hwaoi_rate_fast(bad[i]));}
+ assert(hwaoi_rate_fast("90")&&hwaoi_rate_fast("120")&&!hwaoi_rate_fast("30")&&!hwaoi_rate_fast("60")&&!hwaoi_rate_fast("")&&!hwaoi_rate_fast(NULL));
  puts("rate period checks passed");return 0;
 }
 '''

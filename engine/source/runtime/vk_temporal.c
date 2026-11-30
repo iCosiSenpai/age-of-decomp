@@ -43,12 +43,14 @@
 #define BLOOM_FS_PREFIX 0xea72u          // the first bloom pass (top 16 bits of its SPIR-V hash, as passes.txt shows)
 #define CAM_OFF (11 * 16)                // vec4 [11] camera position, [12..15] view-projection
 #define CAM_BYTES (5 * 16)
-#define CAM_BLOCK 0x600u                 // the lighting fragment c3's size
+#define CAM_BLOCK_MIN 0x200u             // the least size of a lighting fragment c3 (0x500 and 0x600 seen)
 #define FMT_T0 VK_FORMAT_R8G8B8A8_SRGB
 #define FMT_T1 VK_FORMAT_R16G16B16A16_UNORM
 #define FMT_LIGHT VK_FORMAT_B10G11R11_UFLOAT_PACK32
 #define FMT_DEPTH VK_FORMAT_D32_SFLOAT_S8_UINT
-#define CAM_NEAR 64.0f                   // reversed Z, finite far (recon section 2)
+#define CAM_NEAR 64.0f                   // in play, 10 in a special move; reversed Z, finite far (recon section 2)
+#define CAM_NEAR_MIN 1.0                 // what a near plane can be (the camera test)
+#define CAM_NEAR_MAX 1000.0
 #define CAM_FAR 210000.0f
 #define LOG_EVERY 3600
 
@@ -66,7 +68,8 @@ static struct {
     uint32_t gw, gh;                  // the G-buffer's size
     VkExecTarget color, depth;        // the armed pair
     double cam[16];                   // this frame's view-projection (row-major, rows = vec4 12..15)
-    float cam_pos[4];
+    float cam_pos[4], cam_near;
+    VkImage cam_color;                // the lighting target that camera was read in
     // across frames
     double prev[16];
     int prev_ok, reset;
@@ -97,6 +100,7 @@ static struct {
     VkSampler samp;
     // counters
     uint64_t runs, frames, missed, nocam, holds;
+    uint32_t nocam_run;               // scenes without a camera in a row
     int presents;                     // presents since the last frame_begin
 } T;
 
@@ -243,7 +247,9 @@ void vk_temporal_pass(VkExec *ex) {
     if (T.gbuf && ex->pass_ncolor == 1 && c[0].image && c[0].format == FMT_LIGHT && !c[0].level && !c[0].is3d &&
         c[0].samples <= 1 && z->image && z->format == FMT_DEPTH && c[0].width == T.gw && c[0].height == T.gh &&
         same_size(&c[0], z)) {
-        if (!T.armed || T.color.image != c[0].image) T.cam_ok = 0;
+        // A camera already read stays. While a character glows (a ready Sync Strike), the game draws once into the
+        // G-buffer's third target alone, which has the lighting's format, between its lighting and the transparent
+        // draws. A scene lit into another target brings its own camera (vk_temporal_draw).
         T.color = c[0], T.depth = *z, T.armed = 1;
     }
 }
@@ -503,6 +509,14 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history
     }
+    // A longer stretch without a camera (no motion vectors, no history) is said in the log: it is where to look next.
+    if (!T.cam_ok) {
+        if (++T.nocam_run == 60)
+            rt_log("temporal: no camera in 60 scenes in a row (scene %llu)", (unsigned long long)T.frames);
+    } else {
+        if (T.nocam_run >= 60) rt_log("temporal: the camera is back after %u scenes", T.nocam_run);
+        T.nocam_run = 0;
+    }
     if (knob("TEMPORAL_LOG", 0)) {   // stretches of a still camera, by present number (for HWAOI_SHOTS)
         static uint64_t still, from;
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -557,7 +571,8 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
     VkFfxDispatch d = {.color = {color, cf, w, h}, .depth = {T.zcopy.img, VK_FORMAT_R32_SFLOAT, w, h},
                        .mv = {T.mvsr.img, VK_FORMAT_R16G16_SFLOAT, w, h},
                        .out = {T.out.img, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh},
-                       .jx = T.ux, .jy = T.uy, .dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f, .cam_near = CAM_NEAR,
+                       .jx = T.ux, .jy = T.uy, .dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f,
+                       .cam_near = T.cam_ok ? T.cam_near : CAM_NEAR,
                        .cam_far = CAM_FAR, .fov_y = 41.0f * 3.14159265f / 180.0f, .reset = T.reset,
                        .sharpness = sharp <= 0 ? 0.0f : sharp >= 100 ? 1.0f : (float)sharp / 100.0f};
     vk_exec_barrier(ex);
@@ -632,16 +647,21 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     // The camera: the lighting draws (fragment shaders ad60a723207be8b6 and, with fewer lights, 1f117d51945d8d8e,
     // whose c3 blocks share the layout) are full-screen draws into the armed target. Any such draw's c3 is taken when
     // its vec4 [11] is a point and [12..15] a view-projection that maps it to clip (0, 0, near, 0), as the camera does.
-    if (T.armed && !T.cam_ok && count <= 6 && ex->color[0].image == T.color.image && ex->depth.image &&
-        ex->ubo[1][0].size >= 0x100) {
+    // A block of 0x100 bytes ends with them, and no lighting block seen is that small. The game binds its uniform
+    // memory in steps of 0x100 bytes, so a smaller block (an effect's) can end with what the lighting's block held
+    // four frames ago.
+    if (T.armed && (!T.cam_ok || T.cam_color != T.color.image) && count <= 6 && ex->color[0].image == T.color.image &&
+        ex->depth.image && ex->ubo[1][0].size >= CAM_BLOCK_MIN) {
         float v[CAM_BYTES / 4];
         if (vk_exec_ubo_read(ex, 1, 0, CAM_OFF, v, sizeof v) && v[3] == 1.0f) {
             double p[4];
             for (int k = 0; k < 4; k++) p[k] = v[0] * v[4 + k] + v[1] * v[8 + k] + v[2] * v[12 + k] + v[16 + k];
-            if (fabs(p[0]) < 0.5 && fabs(p[1]) < 0.5 && fabs(p[3]) < 0.5 && fabs(p[2] - CAM_NEAR) < 1.0) {
+            if (fabs(p[0]) < 0.5 && fabs(p[1]) < 0.5 && fabs(p[3]) < 0.5 &&
+                p[2] > CAM_NEAR_MIN && p[2] < CAM_NEAR_MAX) {
                 for (int i = 0; i < 16; i++) T.cam[i] = v[4 + i];
+                T.cam_near = (float)p[2];
                 memcpy(T.cam_pos, v, sizeof T.cam_pos);
-                T.cam_ok = 1;
+                T.cam_ok = 1, T.cam_color = T.color.image;
                 static uint64_t told[4];
                 for (int i = 0; i < 4 && told[i] != fh; i++)
                     if (!told[i]) {

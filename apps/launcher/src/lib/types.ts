@@ -76,7 +76,6 @@ export interface UiPrefs {
   close_on_play: boolean;
   check_updates: boolean;
   jobs: number;
-  rate_unlock: boolean;
 }
 
 /** NVIDIA's own files in the standalone compiler (src-tauri/src/dlss.rs): the DLSS file for NVIDIA DLSS (`ready`) and

@@ -48,6 +48,12 @@ void res_sizes(unsigned out[2], unsigned scene[2]) {
 }
 void res_auto_size(unsigned out[2]) { out[0] = 2560, out[1] = 1440; }   // as on the preview's 2560x1440 monitor
 double frame_step_limit_hz(void) { return 60; }
+// A game built with the rate sets and started at 60: 90 and 120 are there and need a restart.
+int frame_step_fast_rates(void) { return 1; }
+int frame_step_restart_needed(void) {
+    const char *v = cfg_value("TOTK_FPS_LIMIT");
+    return !strcmp(v, "90") || !strcmp(v, "120");
+}
 void gfx_window_apply_settings(void) {}
 void gfx_window_request_close(void) { preview_quit = true; }
 // The Restart button shows only when the launcher restarts the game (AOD_RESTART_EXIT), as gfx_present.c.

@@ -24,7 +24,7 @@ class PoolBackpressureTests(unittest.TestCase):
                 for mode in ("off", "unset", "recover", "success", "lr", "size", "near-submit", "wrong-submit-size", "badmode", "hash", "nohash",
                              "module", "extent", "caller-extent", "caller-partial-instruction", "caller-full-instruction", "overflow", "function", "timeout", "closing", "empty", "count",
                              "slot", "backing", "nonheap", "unaligned", "readonly", "parent", "parent-size", "parent-buffer",
-                             "child-first", "child-second", "child-size", "child-near", "child-other", "child-timeout", "child-closing",
+                             "child-first", "child-second", "child-third", "child-size", "child-near", "child-other", "child-timeout", "child-closing",
                              *(f"submit-{i}" for i in range(11)),
                              "wrapper-recover", "wrapper-success", "wrapper-timeout", "wrapper-closing",
                              "wrapper-lr", "wrapper-size", "wrapper-sp-zero", "wrapper-sp-align", "wrapper-sp-overflow",
@@ -35,7 +35,7 @@ class PoolBackpressureTests(unittest.TestCase):
                     with self.subTest(optimization=optimization, mode=mode):
                         run = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=10)
                         expected = 0 if mode in ("off", "unset", "recover", "success", "lr", "size", "near-submit", "wrong-submit-size", "caller-full-instruction",
-                                                "parent", "parent-size", "parent-buffer", "child-first", "child-second",
+                                                "parent", "parent-size", "parent-buffer", "child-first", "child-second", "child-third",
                                                 "child-size", "child-near", "child-other") or mode.startswith("submit-") or (
                                                     mode.startswith("wrapper-") and mode not in ("wrapper-timeout", "wrapper-closing")) else 70
                         self.assertEqual(run.returncode, expected, run.stdout + run.stderr)

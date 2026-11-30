@@ -7,6 +7,41 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.3.8 (not released yet)
+
+The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
+does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
+saves.
+
+### Game
+- 90 and 120 FPS, experimental: *Frame rate* offers them in the launcher, in RecompLauncher and in the game's menu. The
+  game's movement, animation, effects, camera and timers follow each frame's real length there, so they keep their
+  speed; at 30 and 60 nothing changes. They need a game built by this version, a restart when the game was started at
+  30 or 60, and a fast processor: a crowded training field ran at 90 and at 105 to 118 on the maintainer's PC (Core
+  Ultra 7 265K, RTX 5070 Ti, 1080p with DLAA). Two players, bosses and a whole playthrough are not tested at them yet:
+  please report what moves at the wrong speed, and where. Setup's *Experimental frame-rate profile* is gone, because
+  every game is built with it now. Asked for by @Duppy316 (#22) and by a player on RecompLauncher (2026-11-21): thank
+  you.
+- The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
+- The game ends when its window is closed, also after a game with NVIDIA's frame generation: it could stay behind in
+  NVIDIA's own code, with its window gone and its graphics memory still in use. Seen once in eight closes here.
+- A start that ended now and then in the early load (code 71, seen here once in about a hundred starts) no longer does:
+  the game asked for a place in its job queue when the queue was full, and Age of Decomp now waits for one, as it
+  already did at the sister calls.
+
+### Graphics
+- NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
+  The game then draws that character once more into another image, and Age of Decomp lost the scene's camera there: the
+  upscaler started over at every such frame, so edges were jagged, and frame generation was told the picture had
+  changed completely. In a run of the training field that was more than half of the frames; now it is none.
+- DLSS, DLAA and FSR also lost the camera during a special move: its shots bring the camera's near plane closer than
+  the rest of the game does, and Age of Decomp did not recognise that camera. Tried with Zelda's special move: none of
+  its frames lose the camera now. FSR is also given each shot's own near plane.
+
+### Diagnostics
+- The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case
+  like the two above shows in a report's log.
+
 ## 0.3.7 (2026-11-30)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher

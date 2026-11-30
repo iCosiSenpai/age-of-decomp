@@ -156,7 +156,6 @@ pub fn reset(cfg: &Config, paths: &Paths, keys: &[String]) -> Result<(), String>
 /// Values earlier versions offered and this one no longer does, with the value that replaces them.
 /// `temporal = dlaa` (0.1.2) is NVIDIA DLSS at its default quality, DLAA: the same picture under the newer name.
 const RETIRED: &[(&str, &[&str], &str)] = &[
-    ("fps_limit", &["90", "120"], "60"),
     ("temporal", &["dlaa"], "dlss"),
     // The runtime's other two names for Chinese (it reads zh-CN as zh-Hans and zh-TW as zh-Hant, ov_system.c): a
     // settings file written by hand or by another tool may carry them, and the catalogue has one name for each.
@@ -275,20 +274,18 @@ mod tests {
     }
 
     #[test]
-    fn retired_frame_rates_become_60() {
-        let (root, cfg, paths) = setup("retired");
+    fn frame_rates_above_60_are_kept() {
+        let (root, cfg, paths) = setup("rates");
         let path = ini_path(&cfg, &paths);
         retire_values(&path).unwrap();
         assert!(!path.exists());
         std::fs::write(&path, "[frame rate]\nTOTK_FPS_LIMIT = 120\n[audio]\nvolume=150\n").unwrap();
-        assert_eq!(read(&cfg, &paths).get("fps_limit").map(String::as_str), Some("60"));
-        assert!(std::fs::read_to_string(&path).unwrap().contains("TOTK_FPS_LIMIT = 120"));
+        assert_eq!(read(&cfg, &paths).get("fps_limit").map(String::as_str), Some("120"));
         retire_values(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[frame rate]\nTOTK_FPS_LIMIT = 60\n[audio]\nvolume=150\n");
-        std::fs::write(&path, "fps_limit = 30\n").unwrap();
-        retire_values(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fps_limit = 30\n");
-        assert!(validate("fps_limit", "90").is_err() && validate("fps_limit", "120").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[frame rate]\nTOTK_FPS_LIMIT = 120\n[audio]\nvolume=150\n");
+        for (rate, taken) in [("30", true), ("60", true), ("90", true), ("120", true), ("45", false), ("144", false)] {
+            assert_eq!(validate("fps_limit", rate).is_ok(), taken);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
