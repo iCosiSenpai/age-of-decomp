@@ -13,6 +13,12 @@ table (main+18b6480, stride 0x4c0, +0x388) that is the update's length in ticks 
 so a shorter update would have made the share bigger a second time: (22 / 75)^2 at 120 against (22 / 150)^2 at 60 for a distance of
 22. The ticks are divided out of it (its other factors, a slow motion for one, stay).
 
+The camera turned back behind the character (right stick click): a turn is the wanted angle, held to a limit of L * s9 degrees (s9 the ticks),
+minus a dead band T (a table value, the same each update). At 60 a turn is L - T a tick; at 120 the limit 0.5 L hardly exceeded T, and the camera
+crept. The limit becomes T + (L - T) * ticks = L * s9 + T (1 - ticks): the turn's speed in time is L - T, and the camera rests where it does at 60
+(the dead band itself stays). Two places, the pitch (main+1ec986c) and the yaw (main+1ec9504); the second reads its dead band where the original code
+does later (main+1ec95a8), through the same table walk.
+
 No game data is needed: the addresses and the original words are the sites' own. Run it with --check to compare with the table."""
 import sys
 from pathlib import Path
@@ -56,6 +62,20 @@ def length(pc, dt):
 def fmul(rd, rn, rm): return fp2(FMUL, rd, rn, rm)
 
 
+# The limit without flags (the generator takes one flag-using word a site): pitch, T = [x10] where w11 > 0x19 and w12, else [x14]; s0 = s0 * s2 + T (1 - t)
+PITCH_LIMIT = (0xBD472613, 0x1E2E1014, 0x1E333A94, 0x52800331, 0x4B0B0231, 0x131F7E31, 0x4B0C03F0, 0x0A100231, 0x93407E31, 0xCA0E0150, 0x8A110210,
+               0xCA1001D1, 0xBD400235, 0x1E350A94, 0x1E220800, 0x1E342800)
+# yaw, T = the table walk of main+1ec9564..95a8 (x8, w10, x22), masks instead of cmp and csel; s0 = s9 * s0 + T (1 - t)
+YAW_LIMIT = (0xBD472613, 0x1E2E1014, 0x1E333A94, 0x2A0A03F1, 0x529BAE0D, 0x8B0D010D, 0xA9403DAD, 0xCB0F0230, 0x937FFE10, 0x8A100231, 0xF87179AD,
+             0xF9400DAF, 0xB94021AD, 0x52800351, 0x4B0D0231, 0x131F7E31, 0x93407E31, 0xCB0F03F0, 0xAA1001F0, 0x937FFE10, 0x8A100231, 0x910341EF,
+             0xCA1601EF, 0x8A1101EF, 0xCA0F02CD, 0xBD4001B5, 0x1E350A94, 0x1E200920, 0x1E342800)
+
+
+def limit(pc, words):
+    """the words above behind the page of the ticks (x16)."""
+    return [patches.adrp(pc, BASE + TICKS, 16)] + list(words)
+
+
 SITES = [                                            # address, original word, replacement
     (0x1EB0C34, 0x1E210921, lambda pc: length(pc, 9)),                             # dead zone x
     (0x1EB0D34, 0x1E210921, lambda pc: length(pc, 9)),                             # dead zone y
@@ -65,6 +85,8 @@ SITES = [                                            # address, original word, r
     (0x1EB1B74, 0x1E240904, lambda pc: share(pc, 8, 17) + [fmul(4, 17, 4)]),       # eye distance, towards: fmul s4, s8, s4 (flags live)
     (0x1EB1D70, 0x1E230903, lambda pc: share(pc, 8, 17) + [fmul(3, 17, 3)]),       # and away: fmul s3, s8, s3 (flags live)
     (0x1EB197C, 0x1F020400, lambda pc: share(pc, 2, 2) + [0x1F020400]),            # 0.1, then fmadd s0, s0, s2, s1
+    (0x1EC986C, 0x1E220800, lambda pc: limit(pc, PITCH_LIMIT)),                    # camera reset's pitch: the limit, fmul s0, s0, s2
+    (0x1EC9504, 0x1E200920, lambda pc: limit(pc, YAW_LIMIT)),                      # and its yaw: fmul s0, s9, s0
 ]
 
 
