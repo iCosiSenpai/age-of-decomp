@@ -192,7 +192,18 @@ impl Gamepads {
                     let _ = ready_tx.send(false);
                     return;
                 };
-                let _ = ready_tx.send(true);
+                // Ready once SDL has started, not when its library loads: the window reads the controllers itself
+                // while the launcher does not (`LauncherState.controllers`), so a failed SDL_Init must leave that to it.
+                let started = init(&api);
+                if ready_tx.send(started).is_err() {
+                    // start() stopped waiting, so the window reads the controllers: SDL closes again.
+                    // SAFETY: shuts SDL down on the thread that initialised it.
+                    if started { unsafe { (api.SDL_Quit)() }; }
+                    return;
+                }
+                if !started {
+                    return;
+                }
                 let nintendo = crate::nintendo::Nintendo::load(engine.as_deref());
                 run(api, rx, on_change, on_nav, on_active, nintendo);
             })
@@ -329,8 +340,8 @@ fn describe(api: &Api, id: u32, h: *mut c_void) -> (PadInfo, bool) {
 
 fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: impl Fn(&'static str, bool),
        on_active: impl Fn(u32), nintendo: Option<crate::nintendo::Nintendo>) {
-    let mut active = init(&api);
-    if active && let Some(bridge) = &nintendo { bridge.start(); }
+    let mut active = true;   // start() ran init
+    if let Some(bridge) = &nintendo { bridge.start(); }
     let mut open: Vec<Open> = Vec::new();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut held: HashMap<&'static str, bool> = HashMap::new();
