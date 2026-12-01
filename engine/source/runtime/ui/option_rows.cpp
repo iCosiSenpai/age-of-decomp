@@ -49,6 +49,8 @@ static bool g_restart_next, g_restart;
 // opt_info: the next row's label and description are these strings, not catalogue texts (a device's own name)
 static const char *g_label_text, *g_desc_text;
 static const char *g_desc_more;   // opt_describe_next: a line after the next row's description
+static bool g_tip_next;           // opt_tip_next: the next row has the text g_tip under its label
+static UiTextId g_tip;
 
 // disabled: the note of a row opt_disable_next greyed out, else NULL. g_restart: the row applies after a restart
 // whatever its key's own record says (opt_select).
@@ -104,6 +106,7 @@ void opt_focus_key(const char *key) { snprintf(g_focus_key, sizeof g_focus_key, 
 void opt_reserve_bottom(float h) { g_bottom = h; }
 void opt_disable_next(UiTextId note) { g_disable_next = true; g_disable_note = note; }
 void opt_describe_next(const char *more) { g_desc_more = more; }
+void opt_tip_next(UiTextId tip) { g_tip_next = true; g_tip = tip; }
 
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
@@ -238,6 +241,28 @@ static void clipped_text(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *text, I
     ImGui::PopStyleColor();
 }
 
+// A row's tip over the width w: an "i" in a circle and the wrapped text in small type. dl NULL: only measured. Returns
+// its height.
+static float tip_lines(ImDrawList *dl, ImVec2 p, float w, const char *text, ImU32 colour) {
+    ImFont *font = theme::fonts().small;
+    float fs = font->FontSize, indent = fs * 1.5f, y = 0;
+    if (dl) {
+        ImVec2 c(p.x + fs * .5f, p.y + fs * .52f);
+        float iw = font->CalcTextSizeA(fs * .8f, FLT_MAX, 0, "i").x;
+        dl->AddCircle(c, fs * .5f, colour, 0, fmaxf(1, 1.2f * g_scale));
+        dl->AddText(font, fs * .8f, ImVec2(c.x - iw * .5f, c.y - fs * .4f), colour, "i");
+    }
+    for (const char *s = text, *end = text + strlen(text); s < end;) {
+        const char *next = font->CalcWordWrapPositionA(1.0f, s, end, fmaxf(1, w - indent));
+        if (next <= s) next = end;
+        if (dl) dl->AddText(font, fs, ImVec2(p.x + indent, p.y + y), colour, s, next);
+        s = next;
+        while (s < end && *s == ' ') s++;
+        y += fs * 1.13f;
+    }
+    return y;
+}
+
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right),
 // 100 + i (segment i), 3 (slider track click / drag), or 0; always 0 for a row the environment fixes (greyed out,
 // still selectable so its description shows).
@@ -245,6 +270,8 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
     const CfgMeta *m = cfg_meta(key);
     const char *disabled = g_disable_next ? menu_text(g_disable_note) : nullptr;
     g_disable_next = false;
+    const char *tip = g_tip_next ? menu_text(g_tip) : nullptr;
+    g_tip_next = false;
     g_restart = g_restart_next;
     g_restart_next = false;
     struct MoreOnce { ~MoreOnce() { g_desc_more = nullptr; } } more_once;   // for this row only
@@ -253,7 +280,10 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
     ImVec2 p = ImGui::GetCursorScreenPos();
     // h whole pixels: ImGui truncates cursor positions, which rounds a fractional height the other way above the window's
     // top (negative y), so the page grew a pixel per row scrolled out and a row scrolled to the bottom was cut off.
-    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, h = floorf(fs * 2.4f);
+    // row_h: the line with the label and the control; a tip stands below it.
+    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, row_h = floorf(fs * 2.4f), h = row_h;
+    float tip_y = row_h - fs * .3f, tip_w = w - fs * 1.6f;
+    if (tip) h = floorf(tip_y + tip_lines(nullptr, ImVec2(0, 0), tip_w, tip, 0) + fs * .6f);
     card_row(p, w, h);
     // The row's own border shows the selection.
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
@@ -295,7 +325,7 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
                         ImVec2(p.x + w - 2 * g_scale, p.y + h - 2 * g_scale), 8 * g_scale);
     ImU32 fg = off ? theme::alpha(theme::text, .45f) : theme::text;
     ImU32 dim = off ? theme::alpha(theme::text_dim, .45f) : theme::text_dim;
-    float pad = fs * .8f, right = p.x + w - pad, cy = p.y + h * .5f;
+    float pad = fs * .8f, right = p.x + w - pad, cy = p.y + row_h * .5f;
     float control_left = right;
     float box_h = fs * 1.55f, top = cy - box_h * .5f;
     bool mouse_click = clicked && ImGui::IsMouseReleased(0);
@@ -414,6 +444,7 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
         x += badge_w + fs * .4f;
     }
     if (dot_w && x + dot_w <= label_end) dl->AddCircleFilled(ImVec2(x + fs * .15f, cy), fs * .15f, theme::focus);
+    if (tip) tip_lines(dl, ImVec2(p.x + pad, p.y + tip_y), tip_w, tip, dim);
     ImGui::PopID();
     return off ? 0 : step;
 }

@@ -28,6 +28,8 @@ void opt_disable_next(UiTextId note);
 // The next row's description gets this line after it (which connected devices the setting is for); the string must
 // stay valid until that row is drawn.
 void opt_describe_next(const char *more);
+// The next row shows this text under its label, over its whole width (how to set it best).
+void opt_tip_next(UiTextId tip);
 
 // Page text that is not a row: a group heading above a card or a wrapped paragraph (warn: amber).
 void opt_group(UiTextId title);

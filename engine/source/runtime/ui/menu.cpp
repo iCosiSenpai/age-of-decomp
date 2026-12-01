@@ -410,9 +410,10 @@ extern "C" int menu_font_check(void) {
 }
 
 // Inter at 25 / 21 px and Cinzel at 38 / 24 px per 1080 lines; Inter supplies the Cyrillic glyphs Cinzel lacks.
-// The Japanese, Korean and Chinese language names merge into the text font from a system font when there is one (each
-// language is named in its own script). Made again when the window height changes; the old texture goes after the queue
-// is idle (CreateFontsTexture).
+// The Japanese, Korean and Chinese language names merge into the text and small fonts from a system font when there is one
+// (each language is named in its own script), and every Simplified Chinese text of the menu with them; the title font
+// takes the page titles'. Made again when the window height changes; the old texture goes after the queue is idle
+// (CreateFontsTexture).
 static int fonts_up(float scale) {
     enum { N = sizeof kCjk / sizeof *kCjk };
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
@@ -421,7 +422,15 @@ static int fonts_up(float scale) {
     fc.FontDataOwnedByAtlas = false;
     g_fonts.text = fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 25.0f * scale, &fc, kRanges);
     uint8_t *data[N] = {};
-    ImVector<ImWchar> ranges[N];
+    uint64_t sizes[N] = {};
+    ImVector<ImWchar> ranges[N], titles;   // in use until the atlas is built
+    // The glyphs of system font i, merged into the font added last.
+    auto merge_system = [&](int i, float px, const ImVector<ImWchar> &glyphs) {
+        ImFontConfig mc;
+        mc.MergeMode = true;
+        mc.FontDataOwnedByAtlas = false;
+        fa->AddFontFromMemoryTTF(data[i], (int)sizes[i], px * scale, &mc, glyphs.Data);
+    };
     int merged = 0;
     for (int i = 0; i < N; i++) {
         char path[512];
@@ -435,23 +444,32 @@ static int fonts_up(float scale) {
             continue;
         }
         merged++;
+        sizes[i] = size;
         ImFontGlyphRangesBuilder b;
         b.AddText(ui_text_in("en", kCjk[i].name));
         if (!strcmp(kCjk[i].lang, "zh-Hans"))
             for (int id = UI_MENU_FIRST; id <= UI_MENU_LAST_ID; id++)
                 b.AddText(ui_text_in("zh-Hans", (UiTextId)id));
         b.BuildRanges(&ranges[i]);
-        ImFontConfig mc;
-        mc.MergeMode = true;
-        mc.FontDataOwnedByAtlas = false;
-        fa->AddFontFromMemoryTTF(data[i], (int)size, 25.0f * scale, &mc, ranges[i].Data);
+        merge_system(i, 25.0f, ranges[i]);
     }
     g_fonts.small = fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 21.0f * scale, &fc, kRanges);
+    for (int i = 0; i < N; i++)
+        if (data[i]) merge_system(i, 21.0f, ranges[i]);
     g_fonts.title = fa->AddFontFromMemoryTTF((void *)cinzel_ttf, (int)sizeof cinzel_ttf, 38.0f * scale, &fc, kRanges);
     ImFontConfig merge;
     merge.MergeMode = true;
     merge.FontDataOwnedByAtlas = false;
     fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 38.0f * scale, &merge, kCyrillic);
+    for (int i = 0; i < N; i++) {
+        if (!data[i] || strcmp(kCjk[i].lang, "zh-Hans")) continue;
+        static const UiTextId tabs[] = {UI_MENU_TAB_SCREEN,   UI_MENU_TAB_GAME, UI_MENU_TAB_SOUND,
+                                        UI_MENU_TAB_CONTROLS, UI_MENU_TAB_MENU, UI_MENU_TAB_ADVANCED};
+        ImFontGlyphRangesBuilder b;
+        for (UiTextId id : tabs) b.AddText(ui_text_in("zh-Hans", id));
+        b.BuildRanges(&titles);
+        merge_system(i, 38.0f, titles);
+    }
     g_fonts.brand = fa->AddFontFromMemoryTTF((void *)cinzel_ttf, (int)sizeof cinzel_ttf, 24.0f * scale, &fc, kRanges);
     fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 24.0f * scale, &merge, kCyrillic);
     ImGui::GetIO().FontDefault = g_fonts.text;
@@ -616,6 +634,11 @@ static void row_window_size(void) {
     opt_choice_list("TOTK_WINDOW_SIZE", UI_MENU_WINDOW_SIZE, pv, pn, n, UI_MENU_WINDOW_SIZE_DESC, -1, note);
 }
 
+// The note under the next row on how to set it best: this game's settings only.
+static void tip_next(UiTextId tip) {
+    if (RT_TARGET_HWAOI) opt_tip_next(tip);
+}
+
 // The game resolution (resolution.c): 16:9 sizes from its smallest, 1280x720 (for weak GPUs), up, the common 21:9 and
 // 32:9 monitor sizes and the 16:10 screens of the Steam Deck, handhelds and laptops (the camera and the HUD follow
 // another shape, resolution.c res_init; the installer lays the HUD out for each, installer/steps.py ASPECT_SIZES), and
@@ -632,6 +655,7 @@ static void row_output_res(void) {
         snprintf(automatic, sizeof automatic, menu_text(UI_MENU_OUTPUT_RES_AUTO), a[0], a[1]);
         const char *names[] = {automatic, "1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160",
                                "2560 × 1080 (21:9)", "3440 × 1440 (21:9)", "3840 × 1600 (21:9)"};
+        tip_next(UI_MENU_OUTPUT_RES_TIP);
         opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 8, UI_MENU_OUTPUT_RES_DESC);
         return;
     }
@@ -708,6 +732,7 @@ static void row_fps_limit() {
         static const char *const vals[] = {"30", "60", "90", "120"};
         const char *names[] = {menu_text(UI_MENU_FPS_30), menu_text(UI_MENU_FPS_60), menu_text(UI_MENU_FPS_90),
                                menu_text(UI_MENU_FPS_120)};
+        tip_next(UI_MENU_FPS_LIMIT_TIP);
         opt_choice_list("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, frame_step_fast_rates() ? 4 : 2,
                         UI_MENU_FPS_LIMIT_DESC, -1, nullptr, frame_step_restart_needed() != 0);
         return;
@@ -811,6 +836,7 @@ static void rows_temporal(void) {
     }
     // DLSS is offered on NVIDIA cards that have its files beside the game (and shown while it is the setting)
     int n = vk_dlss_offered() || cur == 2 ? 3 : 2;
+    tip_next(UI_MENU_TEMPORAL_TIP);
     int pick = opt_select("TOTK_TEMPORAL", UI_MENU_TEMPORAL, names, n, cur, UI_MENU_TEMPORAL_DESC, 0, fsr ? -1 : 1,
                           cur != at_start, note);
     if (pick >= 0) {
@@ -824,6 +850,7 @@ static void rows_temporal(void) {
     static const UiTextId dq[] = {UI_MENU_DLSS_Q_NATIVE, UI_MENU_FSR_Q_QUALITY, UI_MENU_FSR_Q_BALANCED,
                                   UI_MENU_FSR_Q_PERFORMANCE};
     if (!cur) opt_disable_next(UI_MENU_NEEDS_UPSCALING);
+    tip_next(cur == 2 ? UI_MENU_DLSS_QUALITY_TIP : UI_MENU_FSR_QUALITY_TIP);
     if (cur == 2) opt_choice("TOTK_DLSS_QUALITY", UI_MENU_TEMPORAL_QUALITY, dq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
     else opt_choice("TOTK_FSR_QUALITY", UI_MENU_TEMPORAL_QUALITY, fq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
     if (cur != 1) return;   // FSR's own rows
@@ -861,6 +888,7 @@ static void row_frame_gen(void) {
                  running >= 2 && running <= 6 ? all_names[running - 1] : menu_text(UI_MENU_TEMPORAL_OFF));
         note = in_use;
     }
+    tip_next(UI_MENU_FRAME_GEN_TIP);
     opt_choice_list("TOTK_FRAME_GEN", UI_MENU_FRAME_GEN, values, names, n, UI_MENU_FRAME_GEN_DESC, -1, note);
 }
 
@@ -870,9 +898,11 @@ static void tab_screen(float scale) {
     opt_choice("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, fullscreen, 2, UI_MENU_FULLSCREEN_DESC);
     row_window_size();
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
+    tip_next(UI_MENU_PRESENT_TIP);
     opt_choice("TOTK_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, present_note());
     row_gpu();
     static const UiTextId perf[] = {UI_MENU_PERF_OFF, UI_MENU_PERF_FPS, UI_MENU_PERF_FULL};
+    tip_next(UI_MENU_PERF_OVERLAY_TIP);
     opt_choice("TOTK_PERF_OVERLAY", UI_MENU_PERF_OVERLAY, perf, 3, UI_MENU_PERF_OVERLAY_DESC);
     opt_group(UI_MENU_GRAPHICS);
     row_output_res();
@@ -888,6 +918,7 @@ static void tab_screen(float scale) {
     if (rt_patch_set("fov") >= 0) opt_slider("TOTK_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
     if (RT_TARGET_HWAOI) {   // SMAA on the present (vk_smaa.c)
         static const UiTextId aa[] = {UI_MENU_AA_OFF, UI_MENU_AA_SMAA};
+        tip_next(UI_MENU_AA_TIP);
         opt_choice("TOTK_ANTIALIASING", UI_MENU_AA, aa, 2, UI_MENU_AA_DESC);
     }
     rows_color();
@@ -904,6 +935,7 @@ static void tab_screen(float scale) {
             note = in_use;
         }
         if (no_screen) opt_disable_next(why);
+        tip_next(UI_MENU_HDR_TIP);
         opt_toggle("TOTK_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC, false, note);
         if (grey) opt_disable_next(why);
         opt_slider("TOTK_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f nits");
@@ -1174,6 +1206,7 @@ static void tab_advanced(float scale) {
     opt_group(UI_MENU_GROUP_SCHED);
     static const UiTextId preempt[] = {UI_MENU_PREEMPT_OFF, UI_MENU_PREEMPT_ON, UI_MENU_PREEMPT_INHERIT};   // 0|1|2
     opt_choice("TOTK_ASYNC_PREEMPT", UI_MENU_ASYNC_PREEMPT, preempt, 3, UI_MENU_ASYNC_PREEMPT_DESC);
+    tip_next(UI_MENU_REPLAY_ASYNC_TIP);
     opt_toggle("TOTK_REPLAY_ASYNC", UI_MENU_REPLAY_ASYNC, UI_MENU_REPLAY_ASYNC_DESC);
     opt_toggle("TOTK_TIMER_1MS", UI_MENU_TIMER_1MS, UI_MENU_TIMER_1MS_DESC);
 

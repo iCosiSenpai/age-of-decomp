@@ -23,6 +23,7 @@ extern "C" {
 #include "ui_text.h"
 }
 #include "ui/option_rows.h"
+#include "ui/theme.h"
 
 extern unsigned preview_dpi;
 extern bool preview_quit;
@@ -111,6 +112,46 @@ static void text_check() {
             throw std::runtime_error(std::string("text: live menu language did not change to ") + lang);
     }
     cfg_set("TOTK_MENU_LANG", previous.c_str());
+}
+
+// Every character of every menu text has a glyph in the text and small fonts, and the page titles' in the title font. Simplified
+// Chinese needs a system font: without one it is left out, and so are the language names in their own script.
+static void glyph_check() {
+    const theme::Fonts &fonts = theme::fonts();
+    if (!fonts.small || !fonts.text || !fonts.title) throw std::runtime_error("glyphs: the menu has no fonts yet");
+    char path[512];
+    for (const char *lang : {"en", "it", "ru", "zh-Hans"}) {
+        if (!strcmp(lang, "zh-Hans") && !plat_font_path(lang, path, sizeof path)) {
+            fprintf(stderr, "glyphs: no system font for %s, left out\n", lang);
+            continue;
+        }
+        auto missing = [&](ImFont *font, const char *name, const char *text, int id) {
+            for (const unsigned char *s = (const unsigned char *)text; *s;) {
+                unsigned c = *s, n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+                c &= n == 1 ? 0x7f : 0xff >> (n + 1);
+                for (unsigned k = 1; k < n; k++) c = c << 6 | (s[k] & 0x3f);
+                s += n;
+                if (c >= 32 && !font->FindGlyphNoFallback((ImWchar)c)) {
+                    char what[160];
+                    snprintf(what, sizeof what, "glyphs: U+%04X of %s text %d is not in the %s font", c, lang, id, name);
+                    throw std::runtime_error(what);
+                }
+            }
+        };
+        int texts = 0;
+        for (int i = UI_MENU_FIRST; i <= UI_MENU_LAST_ID; i++) {
+            const char *text = ui_text_in(lang, (UiTextId)i);
+            if (!text || i == UI_MENU_LANGNAME_JA || i == UI_MENU_LANGNAME_KO || i == UI_MENU_LANGNAME_ZH_HANS ||
+                i == UI_MENU_LANGNAME_ZH_HANT) continue;
+            missing(fonts.text, "text", text, i);
+            missing(fonts.small, "small", text, i);
+            texts++;
+        }
+        for (UiTextId id : {UI_MENU_TAB_SCREEN, UI_MENU_TAB_GAME, UI_MENU_TAB_SOUND, UI_MENU_TAB_CONTROLS, UI_MENU_TAB_MENU,
+                            UI_MENU_TAB_ADVANCED})
+            missing(fonts.title, "title", ui_text_in(lang, id), id);
+        fprintf(stderr, "glyphs: %s %d texts checked\n", lang, texts);
+    }
 }
 
 static uint32_t crc(const unsigned char *p, size_t n) {
@@ -617,6 +658,8 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
                 p.frame(a);
             } else if (cmd == "text-check") {
                 text_check();
+            } else if (cmd == "glyph-check") {
+                glyph_check();
             } else if (cmd == "expect-color") {
                 unsigned rgb; int tol; size_t minimum;
                 if (!(in >> a >> tol >> minimum) || a.size() != 6 || tol < 0 || tol > 255)
@@ -659,7 +702,8 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
                 if (!(in >> a)) throw std::runtime_error("expected WxH");
                 auto [w, h] = parse_size(a); p.size(w, h); p.frames(3);
             } else if (cmd == "lang") {
-                if (!(in >> a) || (a != "en" && a != "ru" && a != "it")) throw std::runtime_error("expected en|ru|it");
+                if (!(in >> a) || (a != "en" && a != "ru" && a != "it" && a != "zh-Hans"))
+                    throw std::runtime_error("expected en|ru|it|zh-Hans");
                 cfg_set("TOTK_MENU_LANG", a.c_str()); p.frames(3);
             } else throw std::runtime_error("unknown command: " + cmd);
         } catch (const std::exception &e) {
@@ -685,7 +729,8 @@ int main(int argc, char **argv) {
             else if (arg == "--gpu") { gpu = std::stoi(value); if (gpu < 0) throw std::runtime_error("invalid gpu"); }
             else throw std::runtime_error("unknown argument " + arg);
         }
-        if (script.empty() || (lang != "en" && lang != "ru" && lang != "it")) throw std::runtime_error("pass --script and --lang en|ru|it");
+        if (script.empty() || (lang != "en" && lang != "ru" && lang != "it" && lang != "zh-Hans"))
+            throw std::runtime_error("pass --script and --lang en|ru|it|zh-Hans");
         cfg_init();
         cfg_set("TOTK_MENU_LANG", lang.c_str());
         input_map_configure();
