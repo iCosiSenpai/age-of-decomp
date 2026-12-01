@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -14,8 +16,8 @@ from xlate_smoke import EXIT, SCHED, fragment_code, mov32i
 
 EXE = Path(os.environ.get("HWAOI_TEST_XLATE", str(ROOT / "work/build/hwaoi196608/xlate-managed-irbanks/totk_xlate.exe")))
 VAL = Path("F:/GCC/ucrt64/bin/spirv-val.exe")
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps/include")
+CC = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS / "include"
 
 
 def instructions(data):

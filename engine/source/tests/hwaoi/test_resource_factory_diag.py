@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -61,7 +63,7 @@ int main(void){
             path = Path(tmp) / "factory.c"; path.write_text(source)
             for opt in ("-O0", "-O2"):
                 exe = path.with_suffix(".exe")
-                subprocess.run([os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe", opt, "-Wall", "-Wextra", "-Werror",
+                subprocess.run([str(aod_toolchain.CLANG), opt, "-Wall", "-Wextra", "-Werror",
                                 str(path), "-o", str(exe)], check=True, capture_output=True)
                 subprocess.run([str(exe)], check=True, capture_output=True)
 

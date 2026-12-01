@@ -6,13 +6,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+CC = aod_toolchain.CLANG
 # Vulkan/VMA headers: HWAOI_TEST_DEPS (a deps tree with include/), e.g. a compiled game's work/toolchain/deps.
-DEPS = Path(os.environ.get("HWAOI_TEST_DEPS") or "F:/TotKDependencies/runtime/deps") / "include"
+DEPS = aod_toolchain.DEPS / "include"
 
 
 def between(text, start, end):
@@ -44,6 +46,7 @@ static int ab;
 void rt_log(const char *fmt,...){(void)fmt;}
 int rt_ab(void){return ab;}
 static uint64_t bind_gen=9;static uint32_t c0_binst=99;
+static int quads_since_crumb;   // vk_exec_draw.c: the next draw crumb notes a QUADS batch
 VkExecFrame vk_exec_frame;int vk_mirror_on;uint32_t rt_trace;
 static const prog_t *program_stage_source(const VkExec *ex,int stage){(void)stage;return ex->prog;}
 static int program_stage_lookup(const prog_t *p,unsigned stage,NVNshaderData *out){
@@ -111,6 +114,7 @@ int main(int argc,char **argv){
   const p_draw_ind *a=record(3,between),*b=next_draw(a),*c=next_draw(b);
   CHECK(gpu_quads_draw(&ex,a));
   CHECK(batches==1 && batched==(batch?3u:1u) && reset==1 && counts==(batch?3u:1u));
+  CHECK(quads_since_crumb==1);quads_since_crumb=0;   // the next draw crumb notes the batch (DRAW_CRUMBS)
   expected_offset=batch?512+64:512;CHECK(gpu_quads_draw(&ex,b));
   CHECK(batches==(batch?1u:2u) && reset==(batch?1u:2u));   // a batched draw records no conversion and keeps its bindings
   expected_offset=batch?512+128:512;CHECK(gpu_quads_draw(&ex,c));

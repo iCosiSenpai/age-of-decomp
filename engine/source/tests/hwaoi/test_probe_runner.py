@@ -6,13 +6,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from hwaoi_probe import capture
 
 
-@unittest.skipUnless(os.name == "nt" and Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe").is_file(), "Windows Clang required")
+@unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang required")
 class ProbeRunnerTests(unittest.TestCase):
     def test_exit_and_timeout_are_distinct(self):
         for folder in (ROOT / "work/build", ROOT / "work/reports"):
@@ -46,7 +48,7 @@ int main(int n, char **v) {
 }
 ''', encoding="utf-8")
                 executable = Path(build) / "fixture.exe"
-                subprocess.run([os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe", str(source), "-o", str(executable)], check=True)
+                subprocess.run([str(aod_toolchain.CLANG), str(source), "-o", str(executable)], check=True)
                 normal = capture(executable, "--selftest", Path(reports) / "normal", 5)
                 self.assertEqual(normal["exit_code"], 0)
                 self.assertFalse(normal["timed_out"])

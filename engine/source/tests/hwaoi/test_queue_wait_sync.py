@@ -4,9 +4,11 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CLANG = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+CLANG = aod_toolchain.CLANG
 
 
 @unittest.skipUnless(CLANG.is_file(), "project Clang is not installed")

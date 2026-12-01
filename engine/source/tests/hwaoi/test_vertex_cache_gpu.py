@@ -2,10 +2,12 @@
 import os
 from pathlib import Path
 import subprocess,sys,tempfile,unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/hwaoi'))
 import test_gpu_quads as harness
-CC=Path(os.environ.get("HWAOI_TOOLS", "F:") + '/llvm-mingw/bin/clang.exe');DEPS=Path(os.environ.get('HWAOI_TEST_DEPS') or 'F:/TotKDependencies/runtime/deps')   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
+CC=aod_toolchain.CLANG;DEPS=aod_toolchain.DEPS   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
 
 def real_vma_harness():
     base=harness.source(False)
@@ -241,8 +243,9 @@ class VertexCacheGpuTests(unittest.TestCase):
                 str(allocator),'-static-libgcc','-Wl,-Bstatic','-lstdc++','-Wl,-Bdynamic',
                 '-L',str(DEPS/'lib'),'-lvulkan-1','-o',str(exe)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            env=dict(os.environ);env['VK_LAYER_PATH']='F:/VulkanValidationLayers/ucrt64/bin'
-            result=subprocess.run([str(exe),'good'],cwd=folder,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30)
+            result=subprocess.run([str(exe),'good'],cwd=folder,env=aod_toolchain.vulkan_env(),capture_output=True,text=True,
+                encoding='utf-8',errors='replace',timeout=30)
+            aod_toolchain.skip_without_vulkan(self,result)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('no validation errors',result.stdout)
 

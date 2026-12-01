@@ -28,19 +28,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check GPU recorder policy, the input focus gate, the save's account, the Steam Deck profile and the button pictures without a game
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Every engine test that runs without Windows (the others say why they skip)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libvulkan-dev
-          python3 engine/source/tests/hwaoi/test_amd_recorder_default.py
-          python3 engine/source/tests/hwaoi/test_input_focus_gate.py
-          python3 engine/source/tests/hwaoi/test_save_identity.py
-          python3 engine/source/tests/hwaoi/test_device_profile.py
-          python3 engine/source/tests/hwaoi/test_hud_prompts.py
+          sudo apt-get install -y clang libvulkan-dev libzstd-dev
+          python -m pip install --only-binary :all: --require-hashes -r tools/requirements-engine.txt
+          python tools/engine_tests.py
       - name: Catalogue layout
         run: python3 tools/catalog_fmt.py --check
 
-  nintendo-transport:
+  # The Windows toolchain once, for the Bluetooth bridge's tests and every engine test (their compiler, deps and Python
+  # packages are the toolchain's: engine/source/tests/hwaoi/aod_toolchain.py)
+  windows-engine:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,11 +55,9 @@ jobs:
           dotnet-version: "10.0.x"
       - run: python tools/engine.py toolchain
       - run: python tools/test_nintendo_transport.py
-      - name: Test depth and stencil transfers
-        env:
-          AOD_CC: ${{ github.workspace }}/.cache/toolchain/windows/llvm/bin/clang.exe
-          AOD_DEPS: ${{ github.workspace }}/.cache/toolchain/windows/deps/include
-        run: python -I -B engine/source/tests/hwaoi/test_depth_stencil_copy.py
+      - name: Every engine test (the ones that need a GPU or upstream's other tools say why they skip)
+        shell: bash
+        run: ./.cache/toolchain/windows/python/python.exe tools/engine_tests.py
 
   generated:
     runs-on: ubuntu-latest

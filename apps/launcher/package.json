@@ -1,7 +1,7 @@
 {
   "name": "age-of-decomp-launcher",
   "private": true,
-  "version": "0.3.7",
+  "version": "0.3.8",
   "type": "module",
   "license": "GPL-3.0-or-later",
   "scripts": {
@@ -15,11 +15,11 @@
     "@tauri-apps/plugin-dialog": "^2.8.4"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "latest",
+    "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tauri-apps/cli": "^2.12.6",
-    "@tsconfig/svelte": "latest",
+    "@tsconfig/svelte": "^5.0.9",
     "svelte": "^5.59.1",
-    "svelte-check": "latest",
+    "svelte-check": "^4.7.8",
     "typescript": "~6",
     "vite": "^8.3.8"
   }

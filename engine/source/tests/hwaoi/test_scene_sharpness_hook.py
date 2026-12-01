@@ -10,10 +10,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps")
+CC = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -44,7 +46,7 @@ static int bad_control,bad_code,alias_destination;
 static uint64_t origin=HWAOI_SCENE_RCAS_ORIGIN;
 static uint32_t code_length=sizeof code;
 static const char *setting;
-int vk_temporal_running(void) {return 0;}
+int vk_temporal_sharpens(void) {return 0;}   // no FSR running: the configured strength applies
 static VkBuffer srcbuf=(VkBuffer)(uintptr_t)11,dstbuf=(VkBuffer)(uintptr_t)22;
 static uint32_t observed_params[2];
 void rt_fatal(const char *fmt,...) {

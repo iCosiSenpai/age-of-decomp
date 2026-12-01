@@ -2,6 +2,12 @@
 // FP helpers for one precision; included twice by simd.h (F = s/float, d/double). No include guard.
 // Scalar entry points take/return T, vector ones VT (all lanes; callers zero the unused half for Q=0).
 
+// Age of Decomp: FOK and FREDO are written once for T and VT, and a vector's comparison masks can only be joined with
+// '|', so the scalar uses of '|' on two comparisons are meant too. -Wall (the runtime's flags, tools/build_game.py) warns
+// for each of them in every file that includes simd.h: about 200 warnings in each setup's compiler log.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wbitwise-instead-of-logical"
+
 #define FN(x) SIMD_CAT(x, F)
 #define SGN ((U)1 << (NB - 1))
 #define EXPM ((((U)1 << EB) - 1) << MB)
@@ -363,3 +369,5 @@ SI T FN(recpx)(Cpu *c, T a) {
 #undef MINN
 #undef VK
 #undef K
+
+#pragma clang diagnostic pop

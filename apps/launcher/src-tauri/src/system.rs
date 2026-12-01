@@ -45,6 +45,18 @@ fn avx2() -> bool {
 }
 
 /// Graphics cards in the order the runtime numbers them (Vulkan physical devices), with the loader's version.
+/// The Vulkan loader's version and the graphics cards, read once a launcher run: a Vulkan instance loads every installed
+/// driver, the System page and each NVIDIA DLSS status asked for them again, and neither changes while the launcher runs.
+fn vulkan_once() -> &'static (Option<String>, Vec<Gpu>) {
+    static ONCE: std::sync::OnceLock<(Option<String>, Vec<Gpu>)> = std::sync::OnceLock::new();
+    ONCE.get_or_init(vulkan)
+}
+
+/// The graphics cards (`vulkan_once`), for what needs them without the rest of `system_info`.
+pub fn gpus() -> Vec<Gpu> {
+    vulkan_once().1.clone()
+}
+
 fn vulkan() -> (Option<String>, Vec<Gpu>) {
     // SAFETY: loading the system Vulkan loader; every call follows the Vulkan spec and the instance is destroyed.
     unsafe {
@@ -103,7 +115,7 @@ pub fn system_info() -> SystemInfo {
         }
         Err(_) => (String::new(), 0),
     };
-    let (vulkan, gpus) = vulkan();
+    let (vulkan, gpus) = vulkan_once().clone();
     SystemInfo {
         os: format!(
             "{} {}",

@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -60,14 +62,15 @@ class BuildSpeedTests(unittest.TestCase):
             self.assertEqual(lines[at + 1], "  pool = gen")
             self.assertFalse(lines[at + 2].startswith("  genflags"))
 
-    @unittest.skipUnless(os.name == "nt" and Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe").is_file(), "Windows Clang/Ninja")
+    @unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang/Ninja")
     def test_ninja_noop_parallelism_and_compiler_stamp(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-build speed-") as tmp:
             root = Path(tmp); out = root / "out"; out.mkdir()
             a = root / "a.c"; b = root / "b.c"; stamp = root / "compiler identity.json"
             a.write_text("int a(void){return 1;}"); b.write_text("int b(void){return 2;}"); stamp.write_text("one")
             (out / "modules.c").write_text("int a(void);int b(void);int main(void){return a()+b()!=3;}")
-            values = {"CLANG": Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe"), "DEPS": Path("F:/TotKDependencies/runtime/deps")}
+            values = {"CLANG": aod_toolchain.CLANG, "DEPS": aod_toolchain.DEPS,
+                      "WINDRES": aod_toolchain.CLANG.parent / "llvm-windres.exe"}   # game_icon.rc
             with patch.multiple(build_game, **values), patch.object(build_game, "runtime_sources", side_effect=lambda *args: []):
                 def generate(jobs):
                     text, objs, exe = build_game.ninja_file(root, out, {"main": [a, b]}, jobs, toolchain_stamp=stamp)
@@ -76,7 +79,7 @@ class BuildSpeedTests(unittest.TestCase):
                     return exe
                 exe = generate(2)
                 def run():
-                    result = subprocess.run(["F:/Ninja/ninja.exe", "-f", str(root / "build.ninja"), "-j", "2"],
+                    result = subprocess.run([str(aod_toolchain.NINJA), "-f", str(root / "build.ninja"), "-j", "2"],
                                             cwd=ROOT, capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     return result.stdout

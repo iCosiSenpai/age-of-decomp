@@ -5,10 +5,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps/include")
+CC = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS / "include"
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -177,7 +179,7 @@ int main(int argc,char **argv) {
     return (preamble + key + nodes + function(tex, "static VkFormatFeatureFlags features_of(") +
             function(tex, "static int block_views_ok(") + function(tex, "static int enable_srgb_storage(") +
             function(draw, "static VkImageViewType res_view_type(") + function(draw, "static VkComponentSwizzle swz_of(") +
-            function(draw, "VkImageAspectFlags vk_exec_view_aspect(") + function(draw, "static int sampled_format_compatible(") +
+            function(draw, "VkImageAspectFlags vk_exec_view_aspect(") +
             function(draw, "static VkImageView get_view(") +
             function(draw, "VkImageView vk_exec_target_view(") + main)
 

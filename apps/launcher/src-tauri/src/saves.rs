@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
-use crate::paths::{self, Paths};
+use crate::paths;
 
 const UID_FILE: &str = "account.uid";
 
@@ -292,7 +292,7 @@ fn publish(profile: &Path, staging: &Path, name: &str, uid: &[u8; 16], committed
 }
 
 /// `adopt` for the game folder `output`, with the folders `earlier_profiles` knows. For the callers that start the game.
-pub fn adopt_for(cfg: &Config, _paths: &Paths, output: &Path) -> Result<Option<PathBuf>, String> {
+pub fn adopt_for(cfg: &Config, output: &Path) -> Result<Option<PathBuf>, String> {
     adopt(&paths::saves_dir(output), &earlier_profiles(cfg, output))
 }
 

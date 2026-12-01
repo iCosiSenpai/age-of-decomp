@@ -5,10 +5,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CLANG = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps")
+CLANG = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS
 
 
 @unittest.skipUnless(os.name == "nt" and CLANG.is_file() and (DEPS / "lib/libopus.dll.a").is_file(),

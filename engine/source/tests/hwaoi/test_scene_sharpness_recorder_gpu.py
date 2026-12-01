@@ -10,10 +10,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps")
+CC = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scene_sharpness_gpu as direct
 
@@ -31,6 +33,7 @@ static HANDLE consumer_gate;
 unsigned rt_trace;
 VkCaps vk_caps;
 const char *cfg_get(const char *key){(void)key;return NULL;}
+const char *cfg_value(const char *key){(void)key;return "1";}   // TOTK_VK_RECORDER forced: rt_knob decides
 int cfg_int(const char *key){(void)key;return 0;}
 uint32_t plat_cpu_usable(void){return 1;}
 int vk_memx_mode=1;
@@ -99,6 +102,7 @@ class SceneSharpnessRecorderGpu(unittest.TestCase):
                     built=subprocess.run(command,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=60)
                     self.assertEqual(built.returncode,0,built.stdout+built.stderr)
                     run=subprocess.run([str(folder/"fixture.exe")],capture_output=True,text=True,timeout=30)
+                    aod_toolchain.skip_without_vulkan(self,run)
                     if mode == "old-raw-update":
                         # The held consumer makes the old overwrite deterministic;
                         # there is no concurrent recording or induced device loss.

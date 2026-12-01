@@ -65,8 +65,10 @@ run.mkdir(parents=True, exist_ok=True)
 profile = (a.profile or run / "profile").resolve()
 profile.mkdir(parents=True, exist_ok=True)
 feed = run / "feed.txt"
-if feed.exists():
-    feed.unlink()
+# The engine takes the first command it reads as its baseline and never applies it (runtime/input.c feed_apply: a
+# previous run's last command must not replay at a start), so the feed starts with one that holds nothing for no time;
+# the first --press is then the second command, which the engine applies. Sequence numbers start at 1 (input_feed.h).
+feed.write_text("1 0 0 0 0 0 0 0 0 0\n", encoding="ascii")
 env = dict(os.environ)
 for name in ("INPUT_SCRIPT", "INPUT_RECORD", "XLATE_ID", "PIPE_SYNC", "PIPE_SKIP", "PIPE_PREBUILD"):
     for prefix in ("HWAOI_", "DKB_", "TOTK_"):
@@ -98,7 +100,7 @@ log = open(log_path, "wb")
 p = subprocess.Popen([str(binary / "hwaoi.exe"), "--play-experimental"], cwd=binary, env=env, stdin=subprocess.DEVNULL,
                      stdout=log, stderr=subprocess.STDOUT, creationflags=0x08000000 | 0x00000200)
 start = time.time()
-seq = 0
+seq = 1   # the baseline written above
 frames = 0
 while time.time() - start < a.timeout and p.poll() is None:
     time.sleep(1)

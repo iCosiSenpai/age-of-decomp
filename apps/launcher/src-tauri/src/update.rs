@@ -37,23 +37,11 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-fn existing_github_token() -> Option<String> {
-    std::env::var("GH_TOKEN").or_else(|_| std::env::var("GITHUB_TOKEN")).ok().or_else(|| {
-        hidden(Command::new("gh").args(["auth", "token", "--hostname", "github.com"]))
-            .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()
-            .filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok())
-    })
-}
-
-fn client(token: Option<&str>) -> Result<Client, String> {
+/// The repository and its releases are public, so the check and the download ask GitHub without a login, and no
+/// credential of the player's (`GH_TOKEN`, `GITHUB_TOKEN`, the GitHub CLI's) is looked for or sent.
+fn client() -> Result<Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(reqwest::header::ACCEPT, "application/vnd.github+json".parse().unwrap());
-    if let Some(token) = token {
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.trim()))
-            .map_err(|_| "Invalid GitHub credentials")?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-    }
     Client::builder().user_agent(concat!("AgeOfDecomp/", env!("CARGO_PKG_VERSION")))
         .default_headers(headers).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(600))
         .build().map_err(|e| e.to_string())
@@ -65,8 +53,9 @@ fn release_response(client: &Client) -> Result<reqwest::blocking::Response, Stri
 }
 
 fn parse_releases(response: reqwest::blocking::Response) -> Result<Vec<Release>, String> {
-    if response.status() == reqwest::StatusCode::NOT_FOUND || response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("GitHub could not access the releases. Check your GitHub credentials and try again.".into());
+    // Without a login GitHub allows 60 requests an hour from one network address, and says 403 or 429 past them.
+    if matches!(response.status().as_u16(), 403 | 429) {
+        return Err("GitHub has had too many requests from this network. Try again in an hour.".into());
     }
     let response = response.error_for_status().map_err(|e| format!("GitHub update check failed ({})", e.status().map(|s| s.as_u16()).unwrap_or(0)))?;
     let mut bytes = Vec::new();
@@ -75,18 +64,9 @@ fn parse_releases(response: reqwest::blocking::Response) -> Result<Vec<Release>,
 }
 
 fn release_feed() -> Result<(Client, Vec<Release>), String> {
-    // Public releases need no login. Only look for an existing credential if GitHub
-    // denies the anonymous request (for example for a private repo or rate limit).
-    let public = client(None)?;
-    let response = release_response(&public)?;
-    if matches!(response.status().as_u16(), 401 | 403 | 404 | 429)
-        && let Some(token) = existing_github_token()
-    {
-        let authenticated = client(Some(&token))?;
-        let list = parse_releases(release_response(&authenticated)?)?;
-        return Ok((authenticated, list));
-    }
-    Ok((public, parse_releases(response)?))
+    let client = client()?;
+    let list = parse_releases(release_response(&client)?)?;
+    Ok((client, list))
 }
 
 fn newest(releases: &[Release]) -> Option<(&Release, Version)> {

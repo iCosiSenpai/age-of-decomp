@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "recomp")]
@@ -103,7 +105,7 @@ int main(void){
             path = Path(tmp) / "rate.c"; path.write_text(source)
             for opt in ("-O0", "-O2"):
                 exe = path.with_suffix(".exe")
-                built = subprocess.run([os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe", opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
+                built = subprocess.run([str(aod_toolchain.CLANG), opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
                                         str(path), "-o", str(exe)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
@@ -184,7 +186,7 @@ int main(void){
             path = Path(tmp) / "step.c"; path.write_text(source)
             for opt in ("-O0", "-O2"):
                 exe = path.with_suffix(".exe")
-                built = subprocess.run([os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe", opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
+                built = subprocess.run([str(aod_toolchain.CLANG), opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
                                         str(path), "-o", str(exe)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
@@ -303,7 +305,7 @@ int main(void){
             path = Path(tmp) / "ticks.c"; path.write_text(source)
             for opt in ("-O0", "-O2"):
                 exe = path.with_suffix(".exe")
-                built = subprocess.run([os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe", opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
+                built = subprocess.run([str(aod_toolchain.CLANG), opt, "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
                                         str(path), "-o", str(exe)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)

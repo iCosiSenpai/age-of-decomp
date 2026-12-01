@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,13 +111,14 @@ class AmdRecorderDefaults(unittest.TestCase):
         c = folder / "policy.c"
         c.write_text(source(), encoding="utf-8")
         cls.exe = folder / ("policy.exe" if os.name == "nt" else "policy")
-        tools = Path(os.environ.get("HWAOI_TOOLS", "F:"))
-        cc = os.environ.get("AOD_TEST_CC") or (str(tools / "llvm-mingw/bin/clang.exe") if os.name == "nt" else shutil.which("clang"))
+        cc = os.environ.get("AOD_TEST_CC") or (str(aod_toolchain.CLANG) if os.name == "nt" else shutil.which("clang"))
         if not cc:
             raise RuntimeError("Set AOD_TEST_CC to clang and provide Vulkan headers")
         command = [cc, "-O2", "-Wall", "-Werror", str(c), "-o", str(cls.exe)]
         if os.environ.get("AOD_TEST_INCLUDE"):
             command += ["-I", os.environ["AOD_TEST_INCLUDE"]]
+        elif os.name == "nt":
+            command += ["-I", str(aod_toolchain.DEPS / "include")]   # Vulkan's headers come with the deps
         subprocess.run(command, check=True)
 
     @classmethod

@@ -22,6 +22,23 @@ class CompilerCacheTests(unittest.TestCase):
         p.write_bytes(data)
         return cache.digest(p)
 
+    def test_backup_through_another_spelling_of_the_output(self):
+        # The output may be named through a link (or, on Windows, a short 8.3 name such as RUNNER~1): its backups are
+        # still placed by the folder's real path.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle = root / "bundle"; (root / "real").mkdir()
+            try:
+                (root / "link").symlink_to(root / "real", target_is_directory=True)
+            except OSError:
+                self.skipTest("this PC does not allow symbolic links")
+            out = root / "link" / "output"
+            self.put(out, "runtime/a.c", b"old")
+            files = {"a.c": self.put(bundle, "a.c", b"new")}
+            dest = lambda p: Path("runtime") / p
+            self.assertEqual(cache.synchronize(bundle, out, files, dest, Path("work/backups/one"), {}), 1)
+            self.assertEqual((root / "real/output/work/backups/one/runtime/a.c").read_bytes(), b"old")
+            self.assertEqual((root / "real/output/runtime/a.c").read_bytes(), b"new")
+
     def test_sync_keeps_mtimes_backs_up_changes_and_removes_only_managed_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); bundle = root / "bundle"; out = root / "output"

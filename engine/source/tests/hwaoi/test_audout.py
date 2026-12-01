@@ -7,15 +7,18 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CLANG = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+CLANG = aod_toolchain.CLANG
 # SDL3 headers: HWAOI_SDL_INCLUDE, else the Age of Decomp toolchain beside this checkout
 # (<project>/engine/source -> <project>/.cache/toolchain/windows/deps/include), else the older layout.
 SDL_CANDIDATES = [Path(p) for p in (os.environ.get("HWAOI_SDL_INCLUDE"),) if p] + [
     ROOT.parent.parent / ".cache" / "toolchain" / "windows" / "deps" / "include",
-    Path("F:/TotKDependencies/runtime/deps/include")]
+    aod_toolchain.DEPS / "include"]
 SDL_INCLUDE = next((p for p in SDL_CANDIDATES if (p / "SDL3/SDL.h").is_file()), SDL_CANDIDATES[-1])
 
 

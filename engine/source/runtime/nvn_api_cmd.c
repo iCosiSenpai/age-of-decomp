@@ -269,7 +269,7 @@ static uint64_t copy_bucket_bytes, zombie_bytes;
 static copy_prefix **zombies;
 static uint32_t nzombies, cap_zombies;
 
-// ---- packing idle copies (Windows). The game keeps every recording's handle until it adds that control memory again,
+// ---- packing idle copies. The game keeps every recording's handle until it adds that control memory again,
 // which takes minutes (CTL_PER_RECORDING is what the real driver reports), so copies pile up: 0.4 to 1.4 GiB measured
 // before its 3 MiB control block came round. Almost all of them are submitted once and never read again, but one could
 // be, so none may be freed early. Instead a copy of PACK_MIN bytes or more lives in its own pages, and a low-priority
@@ -316,16 +316,14 @@ __attribute__((weak)) int nvn_copy_unpack(void *dst, size_t n, const void *src, 
     return 0;
 }
 
+// Age of Decomp: on Linux too (it was Windows only): a Steam Deck shares its 16 GB between the game and the graphics,
+// and nvn_copy_codec.c keeps Linux's own limit of mappings in mind.
 static int pack_enabled(void) {
-#ifdef _WIN32
     if (__atomic_load_n(&pk_on, __ATOMIC_ACQUIRE) < 0) {
         const char *e = cfg_get("TOTK_COPY_PACK");
         __atomic_store_n(&pk_on, !e || strcmp(e, "0") != 0, __ATOMIC_RELEASE);
     }
     return pk_on;
-#else
-    return 0;
-#endif
 }
 
 static void pk_queue(uint64_t handle, uint64_t serial) {   // pack_lock held
@@ -454,7 +452,8 @@ static int pack_one(uint64_t handle, uint64_t serial) {
     return again;
 }
 
-static void pack_scan(void) {   // one pass of the packing thread, every PACK_SCAN_MS
+// One pass of the packing thread, every PACK_SCAN_MS.
+static void pack_scan(void) {
     {
         uint64_t now = plat_now_ms();
         for (size_t budget = 1 << 16; budget; budget--) {
@@ -482,7 +481,6 @@ static void pack_scan(void) {   // one pass of the packing thread, every PACK_SC
 }
 
 static void pack_thread_start(void) {
-#ifdef _WIN32
     static volatile int32_t started;
     if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) return;
     if (!nvn_pack_thread(pack_scan, PACK_SCAN_MS)) {
@@ -492,7 +490,6 @@ static void pack_thread_start(void) {
         rt_log("nvn: recording copies of %u KiB or more are packed after %u s unread (TOTK_COPY_PACK=0 keeps them whole)",
                PACK_MIN >> 10, PACK_IDLE_MS / 1000);
     }
-#endif
 }
 
 static void zombie_add(copy_prefix *pf) {   // copy_lock held

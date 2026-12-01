@@ -1,6 +1,6 @@
 [package]
 name = "age-of-decomp"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Age of Decomp launcher: setup, settings and controllers for a native PC build of your own Hyrule Warriors: Age of Imprisonment"
@@ -28,7 +28,7 @@ tauri-plugin-dialog = "2.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 aod-nup = { path = "../../../crates/aod-nup" }
-libloading = "0.9"
+libloading = "0.8"
 ash = { version = "0.38", default-features = false, features = ["loaded", "debug", "std"] }
 sysinfo = "0.40"
 sys-locale = "0.3"

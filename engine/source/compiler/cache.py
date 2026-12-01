@@ -87,7 +87,7 @@ def synchronize(bundle, output, files, destination, backup, previous=None):
             continue
         if target.exists():
             require(target.is_file(), f"Expected a file at {target}")
-            saved = inside(output, backup / target.relative_to(output))
+            saved = inside(output, backup / target.relative_to(canonical_root(output)))
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, saved)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +101,7 @@ def synchronize(bundle, output, files, destination, backup, previous=None):
         target = inside(output, destination(relative))
         if target.exists():
             require(target.is_file(), f"Expected a managed file at {target}")
-            saved = inside(output, backup / target.relative_to(output))
+            saved = inside(output, backup / target.relative_to(canonical_root(output)))
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, saved)
             target.unlink()  # file only, resolved and checked inside this workspace
