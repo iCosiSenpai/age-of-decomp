@@ -111,6 +111,25 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                "screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and "
                                "your input is felt a little later. Needs a GeForce RTX 40 or 50 card. Pick a number your "
                                "screen can show.",
+    // How to set a graphics row best, shown under it (opt_tip_next)
+    [UI_MENU_OUTPUT_RES_TIP] = "Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a "
+        "smaller size.",
+    [UI_MENU_FPS_LIMIT_TIP] = "Recommended: 60. Choose 90 or 120 only if your screen shows that many and the game "
+        "draws them in battle too: the Performance overlay (F10) tells you.",
+    [UI_MENU_PRESENT_TIP] = "Recommended: Fast. It does not tear and does not wait for the screen.",
+    [UI_MENU_TEMPORAL_TIP] = "Recommended: NVIDIA DLSS on an RTX card, AMD FSR on others. Then turn Anti-aliasing off.",
+    [UI_MENU_DLSS_QUALITY_TIP] = "Recommended: DLAA. Go lower only if the graphics card cannot keep up: it does not "
+        "help when the processor is the limit.",
+    [UI_MENU_FSR_QUALITY_TIP] = "Recommended: Native. Go lower only if the graphics card cannot keep up: it does not "
+        "help when the processor is the limit.",
+    [UI_MENU_FRAME_GEN_TIP] = "Recommended: frames drawn × this number = your screen's Hz, no more. With 60 drawn: 2x "
+        "for 120 Hz, 4x for 240 Hz. Off if the game already draws as many as your screen shows.",
+    [UI_MENU_AA_TIP] = "Recommended: Off with FSR or DLSS, which already clean the edges. SMAA without them.",
+    [UI_MENU_PERF_OVERLAY_TIP] = "Recommended: FPS while you choose the other settings. With Frame generation it shows "
+        "the frames on the screen and, in brackets, the ones drawn.",
+    [UI_MENU_HDR_TIP] = "Recommended: on only if HDR is on for your screen in the system's settings.",
+    [UI_MENU_REPLAY_ASYNC_TIP] = "Recommended: off. Try it if the game draws fewer frames than your Target frame rate "
+        "and a smaller Game resolution does not change that: the processor is then the limit.",
     [UI_MENU_ASPECT] = "Picture shape",
     [UI_MENU_ASPECT_DESC] = "When the window's shape differs from the game resolution's (a 16:9 picture on a 21:9 "
                             "screen): keep the picture's shape with black bars, or stretch it over the window.",
@@ -769,6 +788,27 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS дорисовывает кадры между кадрами игры: 4x превращает 60 кадров в секунду в 240. "
         "Сама игра не ускоряется, управление отзывается чуть позже. Нужна GeForce RTX 40 или 50. "
         "Выберите число под свой экран.",
+    // How to set a graphics row best, shown under it (opt_tip_next)
+    [UI_MENU_OUTPUT_RES_TIP] = "Рекомендуется: «Автоматически». Если видеокарта не справляется, сначала включите "
+        "«Апскейлинг», а уже потом берите меньший размер.",
+    [UI_MENU_FPS_LIMIT_TIP] = "Рекомендуется: 60. 90 или 120 — только если экран столько показывает и игра рисует "
+        "столько и в бою: это видно в «Индикаторе производительности» (F10).",
+    [UI_MENU_PRESENT_TIP] = "Рекомендуется: «Быстрая». Без разрывов и без ожидания экрана.",
+    [UI_MENU_TEMPORAL_TIP] = "Рекомендуется: NVIDIA DLSS на видеокарте RTX, AMD FSR на остальных. «Сглаживание» тогда "
+        "выключите.",
+    [UI_MENU_DLSS_QUALITY_TIP] = "Рекомендуется: DLAA. Ниже — только если видеокарта не справляется: если предел — "
+        "процессор, это не помогает.",
+    [UI_MENU_FSR_QUALITY_TIP] = "Рекомендуется: «Нативное». Ниже — только если видеокарта не справляется: если предел "
+        "— процессор, это не помогает.",
+    [UI_MENU_FRAME_GEN_TIP] = "Рекомендуется: отрисованные кадры × это число = Гц экрана, не больше. При 60 "
+        "отрисованных: 2x для 120 Гц, 4x для 240 Гц. «Выкл.», если игра и так рисует столько, сколько показывает "
+        "экран.",
+    [UI_MENU_AA_TIP] = "Рекомендуется: «Выкл.» с FSR или DLSS — они уже сглаживают края. SMAA — без них.",
+    [UI_MENU_PERF_OVERLAY_TIP] = "Рекомендуется: FPS, пока подбираете остальные настройки. С генерацией кадров он "
+        "показывает кадры на экране и, в скобках, отрисованные.",
+    [UI_MENU_HDR_TIP] = "Рекомендуется: включайте, только если HDR включён для вашего экрана в настройках системы.",
+    [UI_MENU_REPLAY_ASYNC_TIP] = "Рекомендуется: выкл. Попробуйте, если игра рисует меньше кадров, чем задано, и "
+        "меньшее «Разрешение игры» ничего не меняет: тогда предел — процессор.",
     [UI_MENU_DEVICES] = "Подключённые устройства",
     [UI_MENU_DEVICES_NONE] = "Контроллер не подключён. Подключите его кабелем или по Bluetooth: он появится здесь со своими "
         "настройками.",
@@ -1242,6 +1282,20 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_UPSCALING] = "请先在“超分辨率”中选择 AMD FSR 或 NVIDIA DLSS。",
     [UI_MENU_FRAME_GEN] = "帧生成",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS 在游戏自己绘制的帧之间补上额外的帧，在高刷新率屏幕上动作更流畅：4x 能把每秒 60 帧变成 240 帧。游戏本身不会运行得更快，操作的响应会稍晚一点。需要 GeForce RTX 40 或 50 系列显卡。请选择屏幕能够显示的倍数。",
+    // How to set a graphics row best, shown under it (opt_tip_next)
+    [UI_MENU_OUTPUT_RES_TIP] = "建议：自动。如果显卡跟不上，请先使用“超分辨率”，再考虑更小的尺寸。",
+    [UI_MENU_FPS_LIMIT_TIP] = "建议：60。只有当屏幕能显示这么多帧、并且游戏在战斗中也能绘制出来时，才选 90 或 "
+        "120：可用“性能面板”（F10）查看。",
+    [UI_MENU_PRESENT_TIP] = "建议：快速。不会撕裂，也不等待屏幕刷新。",
+    [UI_MENU_TEMPORAL_TIP] = "建议：RTX 显卡用 NVIDIA DLSS，其他显卡用 AMD FSR。然后关闭“抗锯齿”。",
+    [UI_MENU_DLSS_QUALITY_TIP] = "建议：DLAA。只有显卡跟不上时才降低：瓶颈是处理器时，降低没有帮助。",
+    [UI_MENU_FSR_QUALITY_TIP] = "建议：原生。只有显卡跟不上时才降低：瓶颈是处理器时，降低没有帮助。",
+    [UI_MENU_FRAME_GEN_TIP] = "建议：绘制的帧数 × 此倍数 = 屏幕的 Hz，不要超过。绘制 60 帧时：120 Hz 用 2x，240 Hz 用 "
+        "4x。如果游戏绘制的帧数已达到屏幕能显示的数量，请关闭。",
+    [UI_MENU_AA_TIP] = "建议：使用 FSR 或 DLSS 时关闭，它们已经清理边缘；不使用时选 SMAA。",
+    [UI_MENU_PERF_OVERLAY_TIP] = "建议：调整其他设置时选“仅帧率”。使用“帧生成”时，它显示屏幕上的帧数，括号内为实际绘制的帧数。",
+    [UI_MENU_HDR_TIP] = "建议：只有在系统设置中已为屏幕开启 HDR 时才开启。",
+    [UI_MENU_REPLAY_ASYNC_TIP] = "建议：关闭。如果游戏绘制的帧数低于“目标帧率”，且降低“游戏分辨率”也没有变化，说明瓶颈是处理器，可以试着开启。",
     [UI_MENU_DEVICES] = "已连接的设备",
     [UI_MENU_DEVICES_NONE] = "未连接手柄。用数据线或蓝牙连接后，它会带着自己的选项显示在这里。",
     [UI_MENU_DEVICE_KEYBOARD_DESC] = "键盘和鼠标。下方表格列出每个按键对应的键位；鼠标控制视角。",
@@ -1669,6 +1723,27 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS aggiunge fotogrammi tra quelli del gioco: con 4x, 60 al secondo diventano 240 e il "
         "movimento è più fluido. Il gioco non va più veloce e i comandi rispondono un po' dopo. Richiede "
         "una GeForce RTX 40 o 50. Scegli un numero che il tuo schermo riesce a mostrare.",
+    // How to set a graphics row best, shown under it (opt_tip_next)
+    [UI_MENU_OUTPUT_RES_TIP] = "Consigliata: Automatica. Se la scheda video non ce la fa, usa l'Upscaling prima di una "
+        "dimensione più piccola.",
+    [UI_MENU_FPS_LIMIT_TIP] = "Consigliato: 60. Scegli 90 o 120 solo se il tuo schermo ne mostra così tanti e il gioco "
+        "li disegna anche in battaglia: te lo dice l'Overlay prestazioni (F10).",
+    [UI_MENU_PRESENT_TIP] = "Consigliata: Veloce. Non dà strappi e non aspetta lo schermo.",
+    [UI_MENU_TEMPORAL_TIP] = "Consigliato: NVIDIA DLSS su una scheda RTX, AMD FSR sulle altre. Poi disattiva "
+        "l'Anti-aliasing.",
+    [UI_MENU_DLSS_QUALITY_TIP] = "Consigliata: DLAA. Scendi solo se la scheda video non ce la fa: non serve quando il "
+        "limite è il processore.",
+    [UI_MENU_FSR_QUALITY_TIP] = "Consigliata: Nativa. Scendi solo se la scheda video non ce la fa: non serve quando il "
+        "limite è il processore.",
+    [UI_MENU_FRAME_GEN_TIP] = "Consigliato: fotogrammi disegnati × questo numero = gli Hz dello schermo, non di più. "
+        "Con 60 disegnati: 2x a 120 Hz, 4x a 240 Hz. Disattivato se il gioco ne disegna già quanti ne mostra lo "
+        "schermo.",
+    [UI_MENU_AA_TIP] = "Consigliato: Disattivato con FSR o DLSS, che puliscono già i bordi. SMAA senza di loro.",
+    [UI_MENU_PERF_OVERLAY_TIP] = "Consigliato: FPS mentre scegli le altre impostazioni. Con la Generazione di "
+        "fotogrammi mostra quelli sullo schermo e, tra parentesi, quelli disegnati.",
+    [UI_MENU_HDR_TIP] = "Consigliato: attiva solo se l'HDR è acceso per il tuo schermo nelle impostazioni del sistema.",
+    [UI_MENU_REPLAY_ASYNC_TIP] = "Consigliata: disattivata. Provala se il gioco disegna meno fotogrammi del Frame rate "
+        "scelto e una Risoluzione del gioco più bassa non cambia nulla: il limite è allora il processore.",
     [UI_MENU_AA] = "Anti-aliasing (SMAA)",
     [UI_MENU_AA_DESC] = "SMAA ammorbidisce i bordi seghettati dell'immagine finale con un piccolo costo per la scheda "
         "video.",

@@ -127,7 +127,7 @@
     {
       "id": "output_res",
       "label": "Game resolution",
-      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440 and 3840 × 1600. A 21:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads.",
+      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440 and 3840 × 1600. A 21:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads. Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
       "group": "Display",
       "choices": [
         {
@@ -260,7 +260,7 @@
     {
       "id": "fps_limit",
       "label": "Frame rate",
-      "help": "60 is the game's normal speed. 30 saves power. 90 and 120 are experimental: they need a fast processor and a game built with 0.3.8 or later.",
+      "help": "60 is the game's normal speed. 30 saves power. 90 and 120 are experimental: they need a fast processor and a game built with 0.3.8 or later. Recommended: 60. Choose 90 or 120 only if your screen shows that many and the game draws them in battle too: the Performance overlay (F10) tells you.",
       "group": "Display",
       "choices": [
         {
@@ -295,7 +295,7 @@
     {
       "id": "vk_present",
       "label": "Screen sync",
-      "help": "How finished frames reach the screen. Fast shows the newest frame without tearing. V-Sync waits for the screen. Off has the least delay and can tear.",
+      "help": "How finished frames reach the screen. Fast shows the newest frame without tearing. V-Sync waits for the screen. Off has the least delay and can tear. Recommended: Fast. It does not tear and does not wait for the screen.",
       "group": "Display",
       "choices": [
         {
@@ -328,7 +328,7 @@
     {
       "id": "render_scale",
       "label": "3D rendering",
-      "help": "Native draws the 3D scene at the game resolution: the sharpest picture. As on the console runs the game's own path, a 1600×900 scene scaled to 1080p: softer and lighter, and the game resolution is then 1080p.",
+      "help": "Native draws the 3D scene at the game resolution: the sharpest picture. As on the console runs the game's own path, a 1600×900 scene scaled to 1080p: softer and lighter, and the game resolution is then 1080p. Recommended: Native. For more speed, use Upscaling first.",
       "group": "Display",
       "choices": [
         {
@@ -351,7 +351,7 @@
     {
       "id": "temporal",
       "label": "Upscaling",
-      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file.",
+      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. Recommended: NVIDIA DLSS on an RTX card, AMD FSR on others. Then turn Edge smoothing off.",
       "group": "Display",
       "choices": [
         {
@@ -380,7 +380,7 @@
     {
       "id": "dlss_quality",
       "label": "DLSS quality",
-      "help": "DLAA keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
+      "help": "DLAA keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer. Recommended: DLAA. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "group": "Display",
       "choices": [
         {
@@ -419,7 +419,7 @@
     {
       "id": "fsr_quality",
       "label": "FSR quality",
-      "help": "Native keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
+      "help": "Native keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer. Recommended: Native. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "group": "Display",
       "choices": [
         {
@@ -458,7 +458,7 @@
     {
       "id": "frame_gen",
       "label": "Frame generation",
-      "help": "NVIDIA DLSS draws extra frames between the game's own, so motion looks smoother on a fast screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and your input is felt a little later. Needs a GeForce RTX 40 or 50 card and NVIDIA's own frame generation file. Pick a number your screen can show. While it is on, Screen sync is Off.",
+      "help": "NVIDIA DLSS draws extra frames between the game's own, so motion looks smoother on a fast screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and your input is felt a little later. Needs a GeForce RTX 40 or 50 card and NVIDIA's own frame generation file. Pick a number your screen can show. While it is on, Screen sync is Off. Recommended: frames drawn × this number = your screen's Hz, no more. With 60 drawn: 2x for 120 Hz, 4x for 240 Hz. Off if the game already draws as many as your screen shows.",
       "group": "Display",
       "choices": [
         {
@@ -505,7 +505,7 @@
     {
       "id": "antialiasing",
       "label": "Edge smoothing",
-      "help": "SMAA smooths jagged edges in the finished picture on any graphics card, at a small cost. With FSR or DLSS it is not needed.",
+      "help": "SMAA smooths jagged edges in the finished picture on any graphics card, at a small cost. With FSR or DLSS it is not needed. Recommended: Off with FSR or DLSS, which already clean the edges. SMAA without them.",
       "group": "Display",
       "choices": [
         {
@@ -612,7 +612,7 @@
     {
       "id": "perf_overlay",
       "label": "Performance overlay",
-      "help": "Frame rate and timings in a corner of the game. F10 cycles it while you play.",
+      "help": "Frame rate and timings in a corner of the game. F10 cycles it while you play. Recommended: FPS while you choose the other settings. With Frame generation it shows the frames on the screen and, in brackets, the ones drawn.",
       "group": "Display",
       "choices": [
         {
@@ -792,7 +792,7 @@
     {
       "id": "hdr",
       "label": "HDR output",
-      "help": "Gives an HDR screen an HDR picture, so the desktop's HDR does not dim or wash out the game. The game's picture stays the same, without extra range in the highlights. HDR has to be on for the screen in your system's settings.",
+      "help": "Gives an HDR screen an HDR picture, so the desktop's HDR does not dim or wash out the game. The game's picture stays the same, without extra range in the highlights. HDR has to be on for the screen in your system's settings. Recommended: on only if HDR is on for your screen in the system's settings.",
       "group": "Picture",
       "choices": [
         {
@@ -1457,7 +1457,7 @@
     {
       "id": "replay_async",
       "label": "Draw on a second thread",
-      "help": "Lets the game's own thread run ahead while another one draws. Can raise the frame rate when the processor is the limit, and adds one frame of delay. Experimental.",
+      "help": "Lets the game's own thread run ahead while another one draws. Can raise the frame rate when the processor is the limit, and adds one frame of delay. Experimental. Recommended: off. Try it if the game draws fewer frames than your Frame rate and a smaller Game resolution does not change that: the processor is then the limit.",
       "group": "Performance",
       "choices": [
         {

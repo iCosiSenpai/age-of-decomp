@@ -1,9 +1,10 @@
 <script lang="ts">
-  // One setting from catalog.json: label, help, restart badge and the matching control.
+  // One setting from catalog.json: label, help, tip (how to set it best), restart badge and the matching control.
   import { tr, trc } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import { padOfValue, padTitle, padValue } from '../controls';
   import type { CatalogSetting } from '../types';
+  import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
   import Cycle from './Cycle.svelte';
   import Toggle from './Toggle.svelte';
@@ -51,6 +52,7 @@
       {#if changed}<span class="changed" title={tr('Changed from the default')}></span>{/if}
     </div>
     <p class="help">{trc(s.help)}</p>
+    {#if s.tip}<p class="tip"><Icon name="info" size={16} /> {trc(s.tip)}</p>{/if}
   </div>
   <div class="control">
     {#if s.kind === 'toggle'}
@@ -113,6 +115,23 @@
     color: var(--text-dim);
     font-size: 13.5px;
     max-width: 62ch;
+  }
+  /* The page's note (SettingsPage .note) at a row's size. */
+  .tip {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 7px 11px;
+    max-width: 62ch;
+    border-radius: var(--radius-m);
+    background: var(--focus-soft);
+    color: var(--text);
+    font-size: 13.5px;
+  }
+  .tip :global(svg) {
+    flex: none;
+    margin-top: 1px;
   }
   .badge {
     font-size: 10.5px;

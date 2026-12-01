@@ -77,6 +77,7 @@ def build(cc, deps, out):
 
 def scenarios():
     yield "text", "text-check\n"
+    yield "glyphs", "open\nframes 2\nglyph-check\n"
     yield "keyboard", """
 open
 key DownArrow tap
@@ -251,7 +252,7 @@ shot restart-""" + lang + """-720p
 def shots():
     sizes = [(1280, 720, 96), (1280, 800, 96), (1920, 1080, 96),
              (2560, 1440, 96), (3440, 1440, 96), (3840, 2160, 96), (1280, 720, 144)]
-    for lang in ("en", "ru", "it"):
+    for lang in ("en", "ru", "it", "zh-Hans"):
         for w, h, dpi in sizes:
             suffix = "-dpi144" if dpi != 96 else ""
             commands = ["open", "frames 3"]

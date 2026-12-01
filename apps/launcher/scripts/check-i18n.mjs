@@ -1,5 +1,5 @@
 // Checks the Italian and Simplified Chinese dictionaries against the UI: every literal tr('...') in src and every English
-// label/help in src/lib/settings/catalog.json must have a translation in both, an English key must not get two different
+// label/help/tip in src/lib/settings/catalog.json must have a translation in both, an English key must not get two different
 // translations, the two dictionaries hold the same keys, and every {placeholder} of a key is in its translations.
 // Run by `pnpm check`. Adapted from the maintainer's Deluxe8 launcher.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -60,13 +60,14 @@ for (const file of walk(src).filter((f) => /\.(svelte|ts)$/.test(f) && f !== dic
   }
 }
 
-// Catalogue labels, help texts, group labels and choice labels (shown through trc()).
+// Catalogue labels, help texts and tips, group labels and choice labels (shown through trc()).
 const catalog = JSON.parse(readFileSync(join(src, 'lib', 'settings', 'catalog.json'), 'utf8'));
 const texts = new Set();
 for (const g of catalog.groups) texts.add(g.label);
 for (const s of catalog.settings) {
   texts.add(s.label);
   texts.add(s.help);
+  if (s.tip) texts.add(s.tip);
   for (const c of s.choices ?? []) if (/[a-z]{3,}/.test(c.label) || !/^[\d×x .]+(p|FPS|%)?$/i.test(c.label)) texts.add(c.label);
 }
 // Page intros in SettingsPage.svelte go through trc() too.
