@@ -9,6 +9,8 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -156,21 +158,27 @@ enum Req {
 #[derive(Clone)]
 pub struct Gamepads {
     tx: Sender<Req>,
+    /// SDL has started and reads the controllers (see `reading`).
+    reading: Arc<AtomicBool>,
 }
 
 impl Gamepads {
     /// Starts the SDL thread. `on_change` gets the pad list whenever it changes; `on_nav` gets logical launcher
     /// buttons (up/down/left/right/a/b/lb/rb/start, Nintendo pads confirm with A on the right) as they go down/up;
-    /// `on_active` gets the id of a pad each time the player starts using it (the button hints follow it).
+    /// `on_active` gets the id of a pad each time the player starts using it (the button hints follow it);
+    /// `on_reading` gets `reading()` each time it changes. `None` when no SDL 3 library loads.
     pub fn start(
         candidates: Vec<PathBuf>,
         engine: Option<PathBuf>,
         on_change: impl Fn(Vec<PadInfo>) + Send + 'static,
         on_nav: impl Fn(&'static str, bool) + Send + 'static,
         on_active: impl Fn(u32) + Send + 'static,
+        on_reading: impl Fn(bool) + Send + 'static,
     ) -> Option<Gamepads> {
         let (tx, rx) = channel::<Req>();
         let (ready_tx, ready_rx) = channel::<bool>();
+        let reading = Arc::new(AtomicBool::new(false));
+        let flag = reading.clone();
         std::thread::Builder::new()
             .name("aod-sdl".into())
             .spawn(move || {
@@ -192,23 +200,24 @@ impl Gamepads {
                     let _ = ready_tx.send(false);
                     return;
                 };
-                // Ready once SDL has started, not when its library loads: the window reads the controllers itself
-                // while the launcher does not (`LauncherState.controllers`), so a failed SDL_Init must leave that to it.
-                let started = init(&api);
-                if ready_tx.send(started).is_err() {
-                    // start() stopped waiting, so the window reads the controllers: SDL closes again.
-                    // SAFETY: shuts SDL down on the thread that initialised it.
-                    if started { unsafe { (api.SDL_Quit)() }; }
-                    return;
-                }
-                if !started {
-                    return;
-                }
+                let _ = ready_tx.send(true);
                 let nintendo = crate::nintendo::Nintendo::load(engine.as_deref());
-                run(api, rx, on_change, on_nav, on_active, nintendo);
+                let set_reading = move |on: bool| {
+                    if flag.swap(on, Ordering::SeqCst) != on {
+                        on_reading(on);
+                    }
+                };
+                run(api, rx, on_change, on_nav, on_active, set_reading, nintendo);
             })
             .ok()?;
-        ready_rx.recv_timeout(Duration::from_secs(5)).ok().filter(|ok| *ok).map(|_| Gamepads { tx })
+        ready_rx.recv_timeout(Duration::from_secs(5)).ok().filter(|ok| *ok).map(|_| Gamepads { tx, reading })
+    }
+
+    /// The launcher reads the controllers itself: SDL_Init has succeeded, at the start or when they came back from
+    /// the game. False until SDL has started on its thread (a fraction of a second after `start`), and for good when
+    /// SDL_Init fails: the window reads them through its own Gamepad API then (`LauncherState.controllers`).
+    pub fn reading(&self) -> bool {
+        self.reading.load(Ordering::SeqCst)
     }
 
     pub fn list(&self) -> Vec<PadInfo> {
@@ -339,9 +348,10 @@ fn describe(api: &Api, id: u32, h: *mut c_void) -> (PadInfo, bool) {
 }
 
 fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: impl Fn(&'static str, bool),
-       on_active: impl Fn(u32), nintendo: Option<crate::nintendo::Nintendo>) {
-    let mut active = true;   // start() ran init
-    if let Some(bridge) = &nintendo { bridge.start(); }
+       on_active: impl Fn(u32), set_reading: impl Fn(bool), nintendo: Option<crate::nintendo::Nintendo>) {
+    let mut active = init(&api);
+    set_reading(active);
+    if active && let Some(bridge) = &nintendo { bridge.start(); }
     let mut open: Vec<Open> = Vec::new();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut held: HashMap<&'static str, bool> = HashMap::new();
@@ -382,6 +392,8 @@ fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: im
                     on_change(Vec::new());
                 } else if !on && !active {
                     active = init(&api);
+                    // While the game has them the flag stays as it was, so the window's own reading does not start then.
+                    set_reading(active);
                     if active && let Some(bridge) = &nintendo { bridge.start(); }
                     last_scan = Instant::now() - Duration::from_secs(10);
                 }

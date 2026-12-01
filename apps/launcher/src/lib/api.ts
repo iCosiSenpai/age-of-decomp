@@ -79,6 +79,8 @@ export const api = {
   onPads: (cb: (pads: Pad[]) => void) => listen<Pad[]>('pads', cb),
   /** The id of a pad, each time the player starts using it. */
   onPadActive: (cb: (id: number) => void) => listen<number>('pad-active', cb),
+  /** Whether the backend reads the controllers now (`LauncherState.controllers`), each time it changes. */
+  onPadsReading: (cb: (reading: boolean) => void) => listen<boolean>('pads-reading', cb),
   padState: (id: number) => invoke<PadState | null>('pad_state', { id }),
   rumble: (id: number, low: number, high: number, ms: number) => invoke<boolean>('pad_rumble', { id, low, high, ms }),
   play: () => invoke<void>('play'),
