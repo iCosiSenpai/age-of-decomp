@@ -114,6 +114,7 @@ int main(int argc,char **argv){
   const p_draw_ind *a=record(3,between),*b=next_draw(a),*c=next_draw(b);
   CHECK(gpu_quads_draw(&ex,a));
   CHECK(batches==1 && batched==(batch?3u:1u) && reset==1 && counts==(batch?3u:1u));
+  CHECK(quads_since_crumb==1);quads_since_crumb=0;   // the next draw crumb notes the batch (DRAW_CRUMBS)
   expected_offset=batch?512+64:512;CHECK(gpu_quads_draw(&ex,b));
   CHECK(batches==(batch?1u:2u) && reset==(batch?1u:2u));   // a batched draw records no conversion and keeps its bindings
   expected_offset=batch?512+128:512;CHECK(gpu_quads_draw(&ex,c));
