@@ -135,7 +135,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     std::fs::create_dir_all(&saves).map_err(|e| LaunchError::Other(e.to_string()))?;
     // A game folder without a save takes the one of a folder this PC used before: the standalone launcher's, or the
     // folder the game was built into until now (saves.rs). A copy that fails does not stop the game.
-    match crate::saves::adopt_for(cfg, paths, &output) {
+    match crate::saves::adopt_for(cfg, &output) {
         Ok(Some(from)) => eprintln!("Age of Decomp: this game folder had no save yet: copied the one from {}", from.display()),
         Ok(None) => {}
         Err(e) => eprintln!("Age of Decomp: the save of an earlier game folder could not be copied ({e}); the game starts without it"),

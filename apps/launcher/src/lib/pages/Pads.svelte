@@ -2,7 +2,6 @@
   // The Controls page: every input device the game can use (the keyboard and mouse, and each connected controller,
   // read through SDL 3 like the game does), who plays with it, where the game's buttons are on it, the settings it
   // uses, and a live test. What it says about the game comes from ../controls.ts, a mirror of the engine's own rules.
-  import { onDestroy } from 'svelte';
   import { api } from '../api';
   import { tr } from '../i18n.svelte';
   import { app, catalog } from '../state.svelte';
@@ -36,17 +35,29 @@
   let binds = $derived(bindings(app.settings, Math.max(player, 0), padLayout(app.settings)));
 
   let live = $state<PadState | null>(null);
-  let timer: ReturnType<typeof setInterval> | null = null;
+  // By id: the pad list is read again when a device comes or goes, and the same pad must not restart its test then.
+  let padId = $derived(pad?.id);
+  // One read at a time and only for the pad shown: an answer that comes after the player chose another device or left
+  // the page is dropped (it could show the last pad's sticks on the new one), and a slow answer does not let reads
+  // pile up.
   $effect(() => {
-    const id = pad?.id;
-    if (timer) clearInterval(timer);
+    const id = padId;
     live = null;
     if (id === undefined) return;
-    timer = setInterval(async () => {
-      live = await api.padState(id).catch(() => null);
+    let stopped = false;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      const state = await api.padState(id).catch(() => null);
+      busy = false;
+      if (!stopped) live = state;
     }, 50);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   });
-  onDestroy(() => timer && clearInterval(timer));
 
   // The catalogue's Controls settings, each where it applies: a controller's own (only the ones it has the hardware
   // for), the keyboard and mouse's, and the rest (who plays with what) for every device. A setting that applies to

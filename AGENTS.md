@@ -348,7 +348,7 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go
   outside the repo (`work/menu-shots/`).
 - UI without backend: `.claude/launch.json` → `launcher-ui` (or `pnpm dev`), `http://localhost:5173/?page=<id>`
-  (`&built=0` = not built yet); mock data in `src/lib/api.ts`.
+  (`&built=0` = not built yet); mock data in `src/lib/demo.ts` (loaded only outside Tauri).
 - Real app: `pnpm tauri build --no-bundle`, run `target/release/AgeOfDecomp.exe` with `AOD_DATA_DIR=work/launcher-data`
   (points at the dev build in `work/game`). Capture windows with `tools/capture_window.ps1 -ProcessId <pid> -Out <png>` (PrintWindow, outside the repo), close
   them with CloseMainWindow, never send keys.

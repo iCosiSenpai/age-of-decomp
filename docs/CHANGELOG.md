@@ -38,6 +38,20 @@ saves.
   the rest of the game does, and Age of Decomp did not recognise that camera. Tried with Zelda's special move: none of
   its frames lose the camera now. FSR is also given each shot's own near plane.
 
+### Launcher
+- Setup's line under the progress bar is in the launcher's language, like the list of steps below it; it was always in
+  English. Its times no longer read "1 min 60 s".
+- The first controller press in the launcher could move the focus twice: the window read the controllers by itself
+  too until the launcher's own reading had sent a press. It now leaves them to the launcher from the start.
+- The Controls page's live test shows only the controller chosen: right after a switch it could show the last one's
+  sticks and buttons.
+- Choosing where the game goes no longer holds the window while the free space is read, which can take seconds on a
+  network drive that does not answer.
+- Linux: an empty or relative `XDG_DATA_HOME` is ignored, as the XDG rules say; the launcher kept its data in the
+  folder it was started from then.
+- The setup's `compiler.log` no longer holds about two hundred warnings about the engine's vector code (211 in a build
+  of the engine's runtime on Linux here).
+
 ### Diagnostics
 - The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case
   like the two above shows in a report's log.

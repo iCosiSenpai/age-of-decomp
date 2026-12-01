@@ -454,7 +454,9 @@ static int pack_one(uint64_t handle, uint64_t serial) {
     return again;
 }
 
-static void pack_scan(void) {   // one pass of the packing thread, every PACK_SCAN_MS
+// One pass of the packing thread, every PACK_SCAN_MS. Only Windows starts that thread (pack_thread_start), so a Linux
+// build has no caller: unused there, without a warning in the setup's compiler log.
+__attribute__((unused)) static void pack_scan(void) {
     {
         uint64_t now = plat_now_ms();
         for (size_t budget = 1 << 16; budget; budget--) {

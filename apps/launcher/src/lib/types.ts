@@ -112,6 +112,9 @@ export interface LauncherState {
   diagnostics: boolean | null;
   /** A screen of this PC shows HDR now; null when the system does not say (system.rs hdr_screen). */
   hdr_screen: boolean | null;
+  /** The backend reads the controllers through SDL 3 and sends `pad-nav` events (lib.rs `controllers`): the WebView's
+   *  own gamepad reading stays off then, so a press does not count twice. */
+  controllers: boolean;
 }
 
 export type PrepareKind = 'stage' | 'progress' | 'log' | 'done' | 'error' | 'cancelled';

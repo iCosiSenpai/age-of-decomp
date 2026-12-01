@@ -63,11 +63,19 @@ pub fn standalone_data_dir() -> PathBuf {
 fn platform_data_dir() -> PathBuf {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
-    } else if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
-        PathBuf::from(x)
     } else {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")).unwrap_or_else(|| PathBuf::from("."))
+        unix_data_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
     }
+}
+
+/// `$XDG_DATA_HOME`, else `$HOME/.local/share`. The XDG Base Directory specification ignores an empty or relative
+/// `XDG_DATA_HOME` (a desktop file or a script can set it to ""): taken as it is, the data folder, the game folder and
+/// the logs would be made relative to whatever folder the launcher was started from.
+fn unix_data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    let absolute = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+    xdg_data_home.and_then(absolute)
+        .or_else(|| home.and_then(absolute).map(|h| h.join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The engine bundle: AOD_ENGINE_DIR, `engine/` beside the program, the AppImage layout, or (development) the
@@ -221,6 +229,17 @@ mod tests {
         std::fs::write(root.join("engine/source/VERSION"), "0\n").unwrap();
         assert_eq!(find_engine_from(&exe, None), Some(plain(engine.canonicalize().unwrap())));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[cfg(unix)] // "/data/xdg" is absolute only there
+    fn an_empty_or_relative_xdg_data_home_is_ignored() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(unix_data_dir(os("/data/xdg"), os("/home/p")), PathBuf::from("/data/xdg"));
+        assert_eq!(unix_data_dir(os(""), os("/home/p")), PathBuf::from("/home/p/.local/share"));
+        assert_eq!(unix_data_dir(os("relative/share"), os("/home/p")), PathBuf::from("/home/p/.local/share"));
+        assert_eq!(unix_data_dir(None, os("/home/p")), PathBuf::from("/home/p/.local/share"));
+        assert_eq!(unix_data_dir(None, os("")), PathBuf::from("."));
     }
 
     #[test]

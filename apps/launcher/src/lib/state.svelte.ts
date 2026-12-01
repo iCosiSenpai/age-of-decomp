@@ -21,8 +21,9 @@ class AppState {
   lastUsed = $state<number | 'keyboard' | null>(null);
   showAdvanced = $state(false);
   toasts = $state<{ id: number; text: string; tone: 'ok' | 'warn' | 'err' | 'info' }[]>([]);
-  prepare = $state<{ running: boolean; stage: number; fraction: number; text: string; elapsed: number; eta: number | null; log: string[]; result: 'done' | 'error' | 'cancelled' | null; error: string | null }>({
-    running: false, stage: 0, fraction: 0, text: '', elapsed: 0, eta: null, log: [], result: null, error: null,
+  // The stage's own text is shown from PREPARE_STAGES, in the window's language: the events carry the backend's English.
+  prepare = $state<{ running: boolean; stage: number; fraction: number; elapsed: number; eta: number | null; log: string[]; result: 'done' | 'error' | 'cancelled' | null; error: string | null }>({
+    running: false, stage: 0, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null,
   });
   game = $state<{ running: boolean; lastExit: number | null; fps: number | null }>({ running: false, lastExit: null, fps: null });
   /** NVIDIA's DLSS file for Upscaling = NVIDIA DLSS (src-tauri/src/dlss.rs): its status, the download or the check of a file the player
@@ -85,7 +86,7 @@ class AppState {
       if (e.kind === 'started') this.game = { running: true, lastExit: null, fps: null };
       else if (e.kind === 'exited') {
         this.game = { running: false, lastExit: e.code, fps: null };
-        api.settings().then((s) => (this.settings = s)); // the in-game menu may have changed hwaoi.ini
+        api.settings().then((s) => (this.settings = s)).catch(() => {}); // the in-game menu may have changed hwaoi.ini
       } else if (e.kind === 'perf') this.game.fps = e.fps;
     });
   }
@@ -165,7 +166,6 @@ class AppState {
       p.running = true;
       if (e.stage) p.stage = e.stage;
       if (e.fraction !== undefined) p.fraction = e.fraction;
-      if (e.text) p.text = e.text;
       if (e.elapsed_s !== undefined) p.elapsed = e.elapsed_s;
       p.eta = e.eta_s ?? null;
     } else if (e.kind === 'log' && e.line) {
@@ -174,8 +174,8 @@ class AppState {
       p.running = false;
       p.fraction = 1;
       p.result = 'done';
-      api.state().then((s) => (this.launcher = s));
-      api.settings().then((s) => (this.settings = s));
+      api.state().then((s) => (this.launcher = s)).catch(() => {});
+      api.settings().then((s) => (this.settings = s)).catch(() => {});
     } else if (e.kind === 'error') {
       p.running = false;
       p.result = 'error';

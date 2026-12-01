@@ -48,7 +48,11 @@
       searched = true;
       api.findNups().then((f) => (found = f)).catch(() => {});
     }
-    if (step === 3 && output) api.diskInfo(output).then((d) => (disk = d)).catch(() => (disk = null));
+    if (step === 3 && output) {
+      // the answer of a folder chosen before cannot stand for the one chosen now (chooseOutput reads it too)
+      const dir = output;
+      api.diskInfo(dir).then((d) => { if (output === dir) disk = d; }).catch(() => { if (output === dir) disk = null; });
+    }
   });
 
   async function pick(kind: 'game' | 'update' | 'dlc') {
@@ -98,7 +102,7 @@
     submitting = true;
     try {
       app.launcher = await api.setGame(nup, updateNup, dlcNup, output);
-      app.prepare = { running: true, stage: 1, fraction: 0, text: '', elapsed: 0, eta: null, log: [], result: null, error: null };
+      app.prepare = { running: true, stage: 1, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null };
       step = 4;
       await api.startPrepare();
     } catch (e) {
@@ -133,8 +137,10 @@
 
   function fmt(s: number | null | undefined): string {
     if (s === null || s === undefined || !isFinite(s)) return '—';
-    const m = Math.floor(s / 60);
-    const sec = Math.round(s % 60);
+    // Whole seconds first: rounding the seconds alone gave "1 min 60 s" for 119.6 s.
+    const t = Math.max(0, Math.round(s));
+    const m = Math.floor(t / 60);
+    const sec = t % 60;
     return m ? `${m} min ${sec.toString().padStart(2, '0')} s` : `${sec} s`;
   }
   let pct = $derived(Math.round(app.prepare.fraction * 100));
@@ -282,7 +288,7 @@
         <div class="bar-wrap">
           <ProgressBar label={tr('Overall progress')} value={app.prepare.fraction} tone={app.prepare.result === 'error' ? 'err' : app.prepare.result === 'done' ? 'ok' : 'focus'} />
           <div class="times faint">
-            <span>{app.prepare.text}</span>
+            <span>{tr(PREPARE_STAGES[app.prepare.stage - 1]?.label ?? '')}</span>
             <span>{tr('Elapsed')} {fmt(app.prepare.elapsed)} · {tr('Left')} {fmt(app.prepare.eta)}</span>
           </div>
         </div>

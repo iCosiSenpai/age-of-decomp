@@ -50,6 +50,9 @@ struct LauncherState {
     /// A screen of this PC shows HDR now (system::hdr_screen); `None` when the system does not say. Read with the
     /// rest each time the window comes back, so turning HDR on in the system's settings shows at once.
     hdr_screen: Option<bool>,
+    /// The controllers are read here, through SDL 3 (gamepad.rs), and reach the window as `pad-nav` events: the
+    /// window's own WebView gamepad reading then stays off, or one press would count twice.
+    controllers: bool,
 }
 
 #[derive(Serialize)]
@@ -72,6 +75,7 @@ fn state_of(app: &App) -> LauncherState {
         diagnostics_available: diagnostics::available(),
         diagnostics: diagnostics::choice(&app.paths),
         hdr_screen: system::hdr_screen(),
+        controllers: app.pads.lock().unwrap().is_some(),
     }
 }
 
@@ -197,9 +201,11 @@ async fn dlss_pick(app: tauri::State<'_, App>, path: String, kind: Option<String
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Free space where the game will be built. Off the main thread: the disk list and a folder on a network drive that
+/// does not answer can take seconds, and a sync command would hold the window that long.
 #[tauri::command]
-fn disk_info(path: String) -> system::DiskInfo {
-    system::disk_info(&PathBuf::from(path))
+async fn disk_info(path: String) -> Res<system::DiskInfo> {
+    tauri::async_runtime::spawn_blocking(move || system::disk_info(&PathBuf::from(path))).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
