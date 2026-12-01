@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes apps/launcher/src/lib/settings/catalog.json in its own layout (three lines per setting, one per choice).
+"""Writes apps/launcher/src/lib/settings/catalog.json in its own layout (three lines per setting, one more for its tip, one per choice).
 
 Run it after a script changed the catalogue through `json`: `py -I tools/catalog_fmt.py`. `--check` only says whether
 the file is in that layout (exit 1 when it is not). The data is never changed: the result is parsed and compared.
@@ -11,7 +11,7 @@ from pathlib import Path
 PATH = Path(__file__).resolve().parent.parent / "apps" / "launcher" / "src" / "lib" / "settings" / "catalog.json"
 HEAD = ("key", "section", "group", "kind", "source", "restart", "advanced")
 SECOND = ("label", "default", "min", "max", "step", "format", "unit", "when")
-KNOWN = set(HEAD) | set(SECOND) | {"help", "choices"}
+KNOWN = set(HEAD) | set(SECOND) | {"help", "tip", "choices"}
 
 
 def js(value):
@@ -31,6 +31,9 @@ def setting(s):
     lines = ["      " + ", ".join(pair(k, s[k]) for k in HEAD if k in s) + ",",
              "      " + ", ".join(pair(k, s[k]) for k in SECOND if k in s) + ",",
              "      " + pair("help", s["help"])]
+    if "tip" in s:
+        lines[-1] += ","
+        lines.append("      " + pair("tip", s["tip"]))
     if "choices" in s:
         lines[-1] += ","
         lines.append('      "choices": [')

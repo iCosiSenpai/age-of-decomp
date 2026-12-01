@@ -64,6 +64,10 @@ def version() -> str:
     return json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
 
 
+def with_tip(s: dict) -> str:
+    return f"{s['help']} {s['tip']}" if s.get("tip") else s["help"]
+
+
 def manifest() -> dict:
     cat = json.loads(CATALOG.read_text(encoding="utf-8"))
     group_label = {g["id"]: g["label"] for g in cat["groups"]}
@@ -71,7 +75,8 @@ def manifest() -> dict:
     for s in cat["settings"]:
         if s["kind"] == "dynamic":
             continue  # graphics card / controller pickers need live data: the Age of Decomp window has them
-        row = {"id": s["key"], "label": s["label"], "help": s["help"], "group": group_label[s["group"]]}
+        # RecompLauncher shows one text per setting: the help and, after it, how to set it best
+        row = {"id": s["key"], "label": s["label"], "help": with_tip(s), "group": group_label[s["group"]]}
         if s.get("advanced"):
             row["advanced"] = True
         if s["kind"] == "toggle":
@@ -196,7 +201,7 @@ def cmd_docs(_a) -> None:
             else:
                 vals = {"gpus": "empty = automatic, or the Vulkan device index",
                         "pads": "`auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>`"}[s["source"]]
-            out.append(f"| `{s['key']}` | {s['label']} — {s['help']} | {vals} | `{s['default'] or '(empty)'}` | "
+            out.append(f"| `{s['key']}` | {s['label']} — {with_tip(s)} | {vals} | `{s['default'] or '(empty)'}` | "
                        f"{'yes' if s.get('restart') else ''} |")
         out.append("")
     (ROOT / "docs/SETTINGS.md").write_text("\n".join(out), encoding="utf-8", newline="\n")

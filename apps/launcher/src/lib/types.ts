@@ -188,6 +188,8 @@ export interface CatalogSetting {
   label: string;
   default: string;
   help: string;
+  /** How to set it best, shown under the help. */
+  tip?: string;
   restart?: boolean;
   advanced?: boolean;
   when?: Record<string, string>;

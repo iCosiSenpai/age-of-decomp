@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth for the game's settings (hwaoi.ini next to the game). Used by the launcher's settings pages, by tools/release.py to write recomplauncher.json `settings`, and for docs/SETTINGS.md. Keys are the runtime's (runtime/cfg.c metas[]) in lower case, as the runtime writes them. `section` is the INI section the runtime files the key under (cfg.c section_of). kind: choice | toggle | slider | dynamic. `restart`: the running game only picks it up on the next start.",
+  "$comment": "Single source of truth for the game's settings (hwaoi.ini next to the game). Used by the launcher's settings pages, by tools/release.py to write recomplauncher.json `settings`, and for docs/SETTINGS.md. Keys are the runtime's (runtime/cfg.c metas[]) in lower case, as the runtime writes them. `section` is the INI section the runtime files the key under (cfg.c section_of). kind: choice | toggle | slider | dynamic. `restart`: the running game only picks it up on the next start. `tip`: how to set it best, shown under the help (the in-game menu has its own, UI_MENU_..._TIP in runtime/ui_text.c).",
   "file": "hwaoi.ini",
   "groups": [
     { "id": "display", "label": "Display" },
@@ -15,6 +15,7 @@
       "key": "output_res", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Game resolution", "default": "auto",
       "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440 and 3840 × 1600. A 21:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads.",
+      "tip": "Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
       "choices": [
         { "value": "auto", "label": "Automatic" },
         { "value": "1280x720", "label": "720p" },
@@ -48,6 +49,7 @@
       "key": "fps_limit", "section": "frame rate", "group": "display", "kind": "choice",
       "label": "Frame rate", "default": "60",
       "help": "60 is the game's normal speed. 30 saves power. 90 and 120 are experimental: they need a fast processor and a game built with 0.3.8 or later.",
+      "tip": "Recommended: 60. Choose 90 or 120 only if your screen shows that many and the game draws them in battle too: the Performance overlay (F10) tells you.",
       "choices": [
         { "value": "30", "label": "30 FPS" },
         { "value": "60", "label": "60 FPS" },
@@ -59,6 +61,7 @@
       "key": "vk_present", "section": "display", "group": "display", "kind": "choice",
       "label": "Screen sync", "default": "mailbox", "when": { "frame_gen": "off" },
       "help": "How finished frames reach the screen. Fast shows the newest frame without tearing. V-Sync waits for the screen. Off has the least delay and can tear.",
+      "tip": "Recommended: Fast. It does not tear and does not wait for the screen.",
       "choices": [
         { "value": "mailbox", "label": "Fast" },
         { "value": "fifo", "label": "V-Sync" },
@@ -69,6 +72,7 @@
       "key": "render_scale", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "3D rendering", "default": "100",
       "help": "Native draws the 3D scene at the game resolution: the sharpest picture. As on the console runs the game's own path, a 1600×900 scene scaled to 1080p: softer and lighter, and the game resolution is then 1080p.",
+      "tip": "Recommended: Native. For more speed, use Upscaling first.",
       "choices": [
         { "value": "100", "label": "Native" },
         { "value": "game", "label": "As on the console" }
@@ -78,6 +82,7 @@
       "key": "temporal", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Upscaling", "default": "off",
       "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file.",
+      "tip": "Recommended: NVIDIA DLSS on an RTX card, AMD FSR on others. Then turn Edge smoothing off.",
       "choices": [
         { "value": "off", "label": "Off" },
         { "value": "fsr", "label": "AMD FSR" },
@@ -88,6 +93,7 @@
       "key": "dlss_quality", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "DLSS quality", "default": "native", "when": { "temporal": "dlss" },
       "help": "DLAA keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
+      "tip": "Recommended: DLAA. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "choices": [
         { "value": "native", "label": "DLAA" },
         { "value": "quality", "label": "Quality" },
@@ -99,6 +105,7 @@
       "key": "fsr_quality", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "FSR quality", "default": "native", "when": { "temporal": "fsr" },
       "help": "Native keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
+      "tip": "Recommended: Native. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "choices": [
         { "value": "native", "label": "Native" },
         { "value": "quality", "label": "Quality" },
@@ -110,6 +117,7 @@
       "key": "frame_gen", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Frame generation", "default": "off",
       "help": "NVIDIA DLSS draws extra frames between the game's own, so motion looks smoother on a fast screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and your input is felt a little later. Needs a GeForce RTX 40 or 50 card and NVIDIA's own frame generation file. Pick a number your screen can show. While it is on, Screen sync is Off.",
+      "tip": "Recommended: frames drawn × this number = your screen's Hz, no more. With 60 drawn: 2x for 120 Hz, 4x for 240 Hz. Off if the game already draws as many as your screen shows.",
       "choices": [
         { "value": "off", "label": "Off" },
         { "value": "2", "label": "2x" },
@@ -123,6 +131,7 @@
       "key": "antialiasing", "section": "display", "group": "display", "kind": "choice",
       "label": "Edge smoothing", "default": "off",
       "help": "SMAA smooths jagged edges in the finished picture on any graphics card, at a small cost. With FSR or DLSS it is not needed.",
+      "tip": "Recommended: Off with FSR or DLSS, which already clean the edges. SMAA without them.",
       "choices": [
         { "value": "off", "label": "Off" },
         { "value": "smaa", "label": "SMAA" }
@@ -160,6 +169,7 @@
       "key": "perf_overlay", "section": "display", "group": "display", "kind": "choice",
       "label": "Performance overlay", "default": "off",
       "help": "Frame rate and timings in a corner of the game. F10 cycles it while you play.",
+      "tip": "Recommended: FPS while you choose the other settings. With Frame generation it shows the frames on the screen and, in brackets, the ones drawn.",
       "choices": [
         { "value": "off", "label": "Off" },
         { "value": "fps", "label": "FPS" },
@@ -216,7 +226,8 @@
     {
       "key": "hdr", "section": "display", "group": "picture", "kind": "toggle", "restart": true,
       "label": "HDR output", "default": "0",
-      "help": "Gives an HDR screen an HDR picture, so the desktop's HDR does not dim or wash out the game. The game's picture stays the same, without extra range in the highlights. HDR has to be on for the screen in your system's settings."
+      "help": "Gives an HDR screen an HDR picture, so the desktop's HDR does not dim or wash out the game. The game's picture stays the same, without extra range in the highlights. HDR has to be on for the screen in your system's settings.",
+      "tip": "Recommended: on only if HDR is on for your screen in the system's settings."
     },
     {
       "key": "hdr_peak_nits", "section": "display", "group": "picture", "kind": "slider",
@@ -406,7 +417,8 @@
     {
       "key": "replay_async", "section": "performance", "group": "performance", "kind": "toggle", "restart": true,
       "label": "Draw on a second thread", "default": "0",
-      "help": "Lets the game's own thread run ahead while another one draws. Can raise the frame rate when the processor is the limit, and adds one frame of delay. Experimental."
+      "help": "Lets the game's own thread run ahead while another one draws. Can raise the frame rate when the processor is the limit, and adds one frame of delay. Experimental.",
+      "tip": "Recommended: off. Try it if the game draws fewer frames than your Frame rate and a smaller Game resolution does not change that: the processor is then the limit."
     },
     {
       "key": "vk_recorder", "section": "performance", "group": "performance", "kind": "choice", "restart": true,

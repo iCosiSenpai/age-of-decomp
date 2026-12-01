@@ -18,10 +18,11 @@ saves.
   game's movement, animation, effects, camera and timers follow each frame's real length there, so they keep their
   speed; at 30 and 60 nothing changes. They need a game built by this version, a restart when the game was started at
   30 or 60, and a fast processor: a crowded training field ran at 90 and at 105 to 118 on the maintainer's PC (Core
-  Ultra 7 265K, RTX 5070 Ti, 1080p with DLAA). Two players, bosses and a whole playthrough are not tested at them yet:
-  please report what moves at the wrong speed, and where. Setup's *Experimental frame-rate profile* is gone, because
-  every game is built with it now. Asked for by @Duppy316 (#22) and by a player on RecompLauncher (2026-11-21): thank
-  you.
+  Ultra 7 265K, RTX 5070 Ti, 1080p with DLAA). A story mission played on it at 120, 1440p with DLAA and frame
+  generation 6x, drew 48 to 108 frames a second most of the time, 61 in the middle. Two players, bosses and a whole
+  playthrough are not tested at them yet: please report what moves at the wrong speed, and where. Setup's
+  *Experimental frame-rate profile* is gone, because every game is built with it now. Asked for by @Duppy316 (#22) and
+  by a player on RecompLauncher (2026-11-21): thank you.
 - The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
 - The game ends when its window is closed, also after a game with NVIDIA's frame generation: it could stay behind in
   NVIDIA's own code, with its window gone and its graphics memory still in use. Seen once in eight closes here.
@@ -40,7 +41,14 @@ saves.
   the rest of the game does, and Age of Decomp did not recognise that camera. Tried with Zelda's special move: none of
   its frames lose the camera now. FSR is also given each shot's own near plane.
 
-### Launcher
+### Launcher and in-game menu
+- A note under each graphics setting that matters says how to set it best: game resolution, frame rate, screen sync, 3D
+  rendering, upscaling and its quality, frame generation (frames drawn times its number should not pass your screen's
+  Hz: 6x at 60 drawn is 360, and a 120 Hz screen cannot show them), edge smoothing, HDR, the performance overlay and
+  *Draw on a second thread*. In the launcher in English, Italian and Simplified Chinese, in the game's menu in Russian
+  too; RecompLauncher shows it after the setting's description, in English.
+- The game's menu in Simplified Chinese shows its descriptions, hints, badges and page titles: they were question marks,
+  because only the rows' own type had Chinese characters.
 - Setup's line under the progress bar is in the launcher's language, like the list of steps below it; it was always in
   English. Its times no longer read "1 min 60 s".
 - The first controller press in the launcher could move the focus twice: the window read the controllers by itself
