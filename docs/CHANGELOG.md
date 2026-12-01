@@ -28,6 +28,8 @@ saves.
 - A start that ended now and then in the early load (code 71, seen here once in about a hundred starts) no longer does:
   the game asked for a place in its job queue when the queue was full, and Age of Decomp now waits for one, as it
   already did at the sister calls.
+- Linux and Steam Deck: the copies of graphics commands the game has not used for a while are packed, as on Windows,
+  where that saves 0.4 to 1.4 GiB of memory. Not run on Linux here: please say in a report how it goes.
 
 ### Graphics
 - NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
@@ -51,6 +53,8 @@ saves.
   folder it was started from then.
 - The setup's `compiler.log` no longer holds about two hundred warnings about the engine's vector code (211 in a build
   of the engine's runtime on Linux here).
+- The update check and the download no longer look for a GitHub login on your PC: they never need one. If GitHub has
+  had too many requests from your network, the launcher says to try again in an hour.
 
 ### Diagnostics
 - The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/icon.png" alt="Age of Decomp icon" width="160">
+  <img src="apps/launcher/src/assets/icon-256.png" alt="Age of Decomp icon" width="160">
 </p>
 
 <h1 align="center">Age of Decomp</h1>

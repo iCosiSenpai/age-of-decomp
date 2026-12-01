@@ -69,7 +69,8 @@ class BuildSpeedTests(unittest.TestCase):
             a = root / "a.c"; b = root / "b.c"; stamp = root / "compiler identity.json"
             a.write_text("int a(void){return 1;}"); b.write_text("int b(void){return 2;}"); stamp.write_text("one")
             (out / "modules.c").write_text("int a(void);int b(void);int main(void){return a()+b()!=3;}")
-            values = {"CLANG": aod_toolchain.CLANG, "DEPS": aod_toolchain.DEPS}
+            values = {"CLANG": aod_toolchain.CLANG, "DEPS": aod_toolchain.DEPS,
+                      "WINDRES": aod_toolchain.CLANG.parent / "llvm-windres.exe"}   # game_icon.rc
             with patch.multiple(build_game, **values), patch.object(build_game, "runtime_sources", side_effect=lambda *args: []):
                 def generate(jobs):
                     text, objs, exe = build_game.ninja_file(root, out, {"main": [a, b]}, jobs, toolchain_stamp=stamp)

@@ -179,7 +179,7 @@ int main(int argc,char **argv) {
     return (preamble + key + nodes + function(tex, "static VkFormatFeatureFlags features_of(") +
             function(tex, "static int block_views_ok(") + function(tex, "static int enable_srgb_storage(") +
             function(draw, "static VkImageViewType res_view_type(") + function(draw, "static VkComponentSwizzle swz_of(") +
-            function(draw, "VkImageAspectFlags vk_exec_view_aspect(") + function(draw, "static int sampled_format_compatible(") +
+            function(draw, "VkImageAspectFlags vk_exec_view_aspect(") +
             function(draw, "static VkImageView get_view(") +
             function(draw, "VkImageView vk_exec_target_view(") + main)
 

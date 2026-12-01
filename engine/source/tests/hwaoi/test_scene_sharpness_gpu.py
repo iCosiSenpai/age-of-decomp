@@ -109,6 +109,7 @@ class SceneSharpnessGpuTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             run = subprocess.run([str(folder / "fixture.exe")], capture_output=True, text=True, timeout=30)
+            aod_toolchain.skip_without_vulkan(self, run)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("399360 byte checks", run.stdout)
 

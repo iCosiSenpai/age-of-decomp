@@ -218,6 +218,7 @@ class SmallCompareGpuTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(folder / "fixture.exe"), "compare.spv"], cwd=folder,
                                     capture_output=True, text=True, timeout=30)
+            aod_toolchain.skip_without_vulkan(self, result)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("10240 checks passed", result.stdout)
 

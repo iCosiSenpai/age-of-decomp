@@ -128,11 +128,14 @@ behaviour follows RecompLauncher's documented contract (design similarity). `too
 harness appended to a scratch copy of RecompLauncher's `devtools.rs` at test time; it calls RecompLauncher's own
 functions and is never shipped.
 
-### 2.3 Fonts (vendored, identical)
-`src/assets/fonts/Inter-Variable.ttf` = google/fonts `ofl/inter/Inter[opsz,wght].ttf` (blob `047c92f6…`, last changed
-`e1d6480`, 2024-06-06); `Cinzel-Variable.ttf` = google/fonts `ofl/cinzel/Cinzel[wght].ttf` = NDISCOVER/Cinzel
-`fonts/variable/Cinzel[wght].ttf` (blob `d218a0b9…`). SIL OFL 1.1; `OFL-Inter.txt`, `OFL-Cinzel.txt` alongside and in
-the release `licenses/`.
+### 2.3 Fonts (vendored, the same fonts as WOFF2)
+`src/assets/fonts/Inter-Variable.woff2` = google/fonts `ofl/inter/Inter[opsz,wght].ttf` (blob `047c92f6…`, last changed
+`e1d6480`, 2024-06-06); `Cinzel-Variable.woff2` = google/fonts `ofl/cinzel/Cinzel[wght].ttf` = NDISCOVER/Cinzel
+`fonts/variable/Cinzel[wght].ttf` (blob `d218a0b9…`). Since 2026-12-01 they are WOFF2 (Brotli, lossless) made from those
+files with fontTools: every table the same once decoded, but for `head`'s flags and checksum, which WOFF2 rewrites, and
+Cinzel's `DSIG`, which it drops. Under SIL OFL 1.1 a change of format makes a Modified Version, which may keep the
+fonts' names because neither declares a Reserved Font Name; `OFL-Inter.txt`, `OFL-Cinzel.txt` alongside and in the
+release `licenses/`.
 
 ## 3. NUP reader (`crates/aod-nup/`) — own implementation
 Written from `refs/nup/SPEC.md` (a55uka/nup, MIT): 0 % matched lines with the project's Python tools
@@ -197,7 +200,7 @@ deko3d, FSR, ADL) are adaptations by their own description and were not compared
   77.7 % vs the pinned `menu.cpp` (pages, overlay, test hooks and Vulkan code stay); `option_rows.cpp` 5.0 % vs SW,
   25.0 % vs the pinned file (the save logic, focus handling and restored comments).
 - New vendored files: `runtime/ui/fonts/Inter-Variable.ttf`, `Cinzel-Variable.ttf`, `OFL-Inter.txt`, `OFL-Cinzel.txt`
-  — byte copies of the launcher's (2.3), embedded by `runtime/ui/menu.cpp`. Roboto stays in the tree, no longer used.
+  — byte copies of the google/fonts files the launcher ships as WOFF2 (2.3), embedded by `runtime/ui/menu.cpp`. Roboto stays in the tree, no longer used.
 
 ## Upstream comparison on 2026-11-19
 

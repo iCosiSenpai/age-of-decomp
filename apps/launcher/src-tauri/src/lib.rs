@@ -144,7 +144,7 @@ async fn system_info() -> system::SystemInfo {
 #[tauri::command]
 async fn dlss_status(app: tauri::State<'_, App>) -> Res<dlss::Status> {
     let paths = app.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || dlss::status(&paths, &system::system_info().gpus))
+    tauri::async_runtime::spawn_blocking(move || dlss::status(&paths, &system::gpus()))
         .await.map_err(|e| e.to_string())
 }
 
@@ -169,7 +169,7 @@ async fn dlss_download(app: tauri::State<'_, App>, handle: tauri::AppHandle, kin
                 let _ = handle.emit(event, p);
             }
         })?;
-        Ok(dlss::status(&paths, &system::system_info().gpus))
+        Ok(dlss::status(&paths, &system::gpus()))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -197,7 +197,7 @@ async fn dlss_pick(app: tauri::State<'_, App>, path: String, kind: Option<String
     let kind = dlss_kind(kind.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         dlss::pick(&paths, kind, Path::new(&path))?;
-        Ok(dlss::status(&paths, &system::system_info().gpus))
+        Ok(dlss::status(&paths, &system::gpus()))
     }).await.map_err(|e| e.to_string())?
 }
 

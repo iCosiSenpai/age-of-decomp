@@ -33,6 +33,7 @@ static HANDLE consumer_gate;
 unsigned rt_trace;
 VkCaps vk_caps;
 const char *cfg_get(const char *key){(void)key;return NULL;}
+const char *cfg_value(const char *key){(void)key;return "1";}   // TOTK_VK_RECORDER forced: rt_knob decides
 int cfg_int(const char *key){(void)key;return 0;}
 uint32_t plat_cpu_usable(void){return 1;}
 int vk_memx_mode=1;
@@ -101,6 +102,7 @@ class SceneSharpnessRecorderGpu(unittest.TestCase):
                     built=subprocess.run(command,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=60)
                     self.assertEqual(built.returncode,0,built.stdout+built.stderr)
                     run=subprocess.run([str(folder/"fixture.exe")],capture_output=True,text=True,timeout=30)
+                    aod_toolchain.skip_without_vulkan(self,run)
                     if mode == "old-raw-update":
                         # The held consumer makes the old overwrite deterministic;
                         # there is no concurrent recording or induced device loss.

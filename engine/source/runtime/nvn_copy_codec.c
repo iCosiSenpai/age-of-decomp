@@ -10,6 +10,7 @@
 
 #ifdef __linux__
 #include <stdio.h>
+#include <sys/mman.h>
 
 #include "host.h"
 
@@ -51,12 +52,24 @@ void nvn_pack_pages_free(void *p, size_t n) {
     plat_mem_free(p, n);
     __atomic_sub_fetch(&pages_live, 1, __ATOMIC_ACQ_REL);
 }
+
+// The protection first: mprotect fails when the pages must become a mapping of their own and the process is at
+// vm.max_map_count, and the copy then stays whole and in use (the packing thread keeps it as it was); plat_mem_decommit
+// drops the contents first, for the game's own memory, where a failure ends the game anyway.
+int nvn_pack_pages_drop(void *p, size_t n) {
+    if (mprotect(p, n, PROT_NONE)) return 0;
+    if (!madvise(p, n, MADV_DONTNEED)) return 1;
+    if (mprotect(p, n, PROT_READ | PROT_WRITE))   // joins the two mappings again: nothing to stop it
+        rt_fatal("nvn: a recording copy's pages could not be made readable again (%zu bytes)", n);
+    return 0;
+}
+int nvn_pack_pages_restore(void *p, size_t n) { return !mprotect(p, n, PROT_READ | PROT_WRITE); }
 #else
 void *nvn_pack_pages(size_t n) { return plat_mem_alloc(n); }
 void nvn_pack_pages_free(void *p, size_t n) { plat_mem_free(p, n); }
-#endif
 int nvn_pack_pages_drop(void *p, size_t n) { return plat_mem_decommit((uintptr_t)p, n); }
 int nvn_pack_pages_restore(void *p, size_t n) { return plat_mem_commit((uintptr_t)p, n); }
+#endif
 
 static void (*scan_fn)(void);
 static uint32_t scan_period;

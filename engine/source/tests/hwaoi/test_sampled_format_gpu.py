@@ -186,7 +186,7 @@ int main(int argc,char **argv) {
 '''
     return (head + key + nodes + function(draw, "static VkImageViewType res_view_type(") +
             function(draw, "static VkComponentSwizzle swz_of(") + function(draw, "VkImageAspectFlags vk_exec_view_aspect(") +
-            function(draw, "static int sampled_format_compatible(") + function(draw, "static VkImageView get_view(") + tail)
+            function(draw, "static VkImageView get_view(") + tail)
 
 
 @unittest.skipUnless(os.name == "nt" and CC.is_file() and GLSL.is_file() and DEPS.is_dir(),
@@ -208,6 +208,7 @@ class SampledFormatGpuTests(unittest.TestCase):
                 with self.subTest(srgb_base=base):
                     p = subprocess.run([str(folder / "fixture.exe"), base, "sample.spv"], cwd=folder,
                                        capture_output=True, text=True, timeout=30)
+                    aod_toolchain.skip_without_vulkan(self, p)
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertIn("32 channel checks", p.stdout)
             # Restore the old ignored-format policy in a temporary source copy.

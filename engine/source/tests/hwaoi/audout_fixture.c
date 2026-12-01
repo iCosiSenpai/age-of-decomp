@@ -151,7 +151,10 @@ void kern_handle_close(uint32_t h) {
     }
 }
 
-bool SDLCALL SDL_InitSubSystem(SDL_InitFlags flags) { TASSERT(flags == SDL_INIT_AUDIO); return true; }
+static int sdl_audio_inits;   /* out_close quits what the open initialised */
+bool SDLCALL SDL_InitSubSystem(SDL_InitFlags flags) { TASSERT(flags == SDL_INIT_AUDIO); sdl_audio_inits++; return true; }
+void SDLCALL SDL_QuitSubSystem(SDL_InitFlags flags) { TASSERT(flags == SDL_INIT_AUDIO && sdl_audio_inits > 0); sdl_audio_inits--; }
+const char *SDLCALL SDL_GetError(void) { return "fixture"; }
 SDL_AudioStream *SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID id, const SDL_AudioSpec *spec,
                                                   SDL_AudioStreamCallback callback, void *userdata) {
     TASSERT(id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !callback && !userdata);

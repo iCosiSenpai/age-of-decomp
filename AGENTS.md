@@ -114,7 +114,8 @@ tools/             engine.py, release.py, fetch_refs.py, check_content.py, catal
                    diagnostics/ (the opt-in reports' endpoint), test_release_guards.py, test_nintendo_transport.py
 docs/              SETTINGS.md (generated: `release.py docs`), CONTROLLERS.md, CHANGELOG.md (release notes + credits),
                    AUDIT.md (every audit's findings and what became of them), CODE_PROVENANCE.md, DIAGNOSTICS.md,
-                   RECOMPLAUNCHER.md; assets/icon.svg (source of all app icons), assets/screenshots/ (README)
+                   RECOMPLAUNCHER.md; assets/icon.png (the launcher's icon, 1024 px; the README shows the launcher's own
+                   256 px copy), icon-game.png (the game window's, `tools/make_game_icon.py`), assets/screenshots/ (README)
 plan&activity/     agent notebook (gitignored) — see above
 refs/              read-only upstream checkouts (gitignored, `py tools/fetch_refs.py` recreates them)
 .cache/ build/ out/ work/   gitignored: toolchains, build trees, staged bundles, releases (engine/source/work too)
@@ -345,9 +346,9 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
   `pnpm check` in `apps/launcher` (svelte-check + i18n: every `tr()` literal and catalogue text needs Italian).
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
-  upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang, the packages of
-  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`); tests that need a GPU skip
-  there and say so.
+  upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
+  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`); a GPU test whose fixture
+  cannot create a Vulkan instance there skips and says so (`aod_toolchain.skip_without_vulkan`).
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go

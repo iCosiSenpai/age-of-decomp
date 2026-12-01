@@ -869,11 +869,8 @@ int plat_mem_commit(uint64_t addr, size_t n) {
     return 1;
 }
 
-// Age of Decomp: the protection first. mprotect can fail when the range must become a mapping of its own and the process
-// is at vm.max_map_count; the pages then keep their contents (a caller that sees 0 keeps using them, as the packing of
-// recording copies does), where MADV_DONTNEED first had already dropped them.
 int plat_mem_decommit(uint64_t addr, uint64_t n) {
-    if (mprotect((void *)(uintptr_t)addr, n, PROT_NONE) || madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED)) return 0;
+    if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE)) return 0;
     ps_set(addr, n, PS_RESERVED);
     return 1;
 }

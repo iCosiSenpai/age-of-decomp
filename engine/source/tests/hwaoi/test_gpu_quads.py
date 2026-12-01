@@ -73,7 +73,10 @@ void vk_exec_barrier(VkExec *ex){
   .dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT};
  VkDependencyInfo d={.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO,.memoryBarrierCount=1,.pMemoryBarriers=&m};vkCmdPipelineBarrier2(ex->cb,&d);
 }
+int vk_crumbs_draws(void){return 0;}   // vk_crumbs.c: draws unmarked, DRAW_CRUMBS's default
+uint32_t vk_crumbs_last_draw(void){return 0;}
 #ifndef QUAD_RECORDER_TEST
+void rec_crumb(VkCommandBuffer cb,int kind,uint64_t n){(void)cb;(void)kind;(void)n;}
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn,VkCommandBuffer cb,VkPipelineBindPoint bp,VkPipelineLayout l,
  uint32_t set,uint32_t n,const VkWriteDescriptorSet *w){fn(cb,bp,l,set,n,w);}
 #else
@@ -222,12 +225,13 @@ class GpuQuadTests(unittest.TestCase):
                        str(path), "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            env = dict(os.environ); env.setdefault("VK_LAYER_PATH", "F:/VulkanValidationLayers/ucrt64/bin")
+            env = aod_toolchain.vulkan_env()
             for mode, expected in (("good", 0), ("bad", 0)):
                 try:
                     result = subprocess.run([str(exe), mode], cwd=folder, env=env, capture_output=True, text=True, timeout=20)
                 except subprocess.TimeoutExpired as error:
                     self.fail(f"GPU fixture timeout: {error.stdout!r} {error.stderr!r}")
+                aod_toolchain.skip_without_vulkan(self, result)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 self.assertIn("no validation errors" if mode == "good" else "GPU QUADS indirect conversion refused",
                               result.stdout + result.stderr)
@@ -242,8 +246,9 @@ class GpuQuadTests(unittest.TestCase):
                 "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", str(exe)], capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            env = dict(os.environ); env.setdefault("VK_LAYER_PATH", "F:/VulkanValidationLayers/ucrt64/bin")
-            result = subprocess.run([str(exe), "good"], cwd=folder, env=env, capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(exe), "good"], cwd=folder, env=aod_toolchain.vulkan_env(), capture_output=True,
+                                    text=True, timeout=30)
+            aod_toolchain.skip_without_vulkan(self, result)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("no validation errors", result.stdout)
 

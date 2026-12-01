@@ -243,8 +243,9 @@ class VertexCacheGpuTests(unittest.TestCase):
                 str(allocator),'-static-libgcc','-Wl,-Bstatic','-lstdc++','-Wl,-Bdynamic',
                 '-L',str(DEPS/'lib'),'-lvulkan-1','-o',str(exe)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            env=dict(os.environ);env['VK_LAYER_PATH']='F:/VulkanValidationLayers/ucrt64/bin'
-            result=subprocess.run([str(exe),'good'],cwd=folder,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30)
+            result=subprocess.run([str(exe),'good'],cwd=folder,env=aod_toolchain.vulkan_env(),capture_output=True,text=True,
+                encoding='utf-8',errors='replace',timeout=30)
+            aod_toolchain.skip_without_vulkan(self,result)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('no validation errors',result.stdout)
 

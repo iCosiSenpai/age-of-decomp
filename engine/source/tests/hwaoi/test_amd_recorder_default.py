@@ -117,6 +117,8 @@ class AmdRecorderDefaults(unittest.TestCase):
         command = [cc, "-O2", "-Wall", "-Werror", str(c), "-o", str(cls.exe)]
         if os.environ.get("AOD_TEST_INCLUDE"):
             command += ["-I", os.environ["AOD_TEST_INCLUDE"]]
+        elif os.name == "nt":
+            command += ["-I", str(aod_toolchain.DEPS / "include")]   # Vulkan's headers come with the deps
         subprocess.run(command, check=True)
 
     @classmethod

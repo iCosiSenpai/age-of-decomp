@@ -46,6 +46,7 @@ static int ab;
 void rt_log(const char *fmt,...){(void)fmt;}
 int rt_ab(void){return ab;}
 static uint64_t bind_gen=9;static uint32_t c0_binst=99;
+static int quads_since_crumb;   // vk_exec_draw.c: the next draw crumb notes a QUADS batch
 VkExecFrame vk_exec_frame;int vk_mirror_on;uint32_t rt_trace;
 static const prog_t *program_stage_source(const VkExec *ex,int stage){(void)stage;return ex->prog;}
 static int program_stage_lookup(const prog_t *p,unsigned stage,NVNshaderData *out){
