@@ -7,11 +7,12 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.3.8 (not released yet)
+## 0.3.8 (2026-12-01)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
 does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
 saves.
+0.3.7 was not released on its own: its changes are part of this version.
 
 ### Game
 - 90 and 120 FPS, experimental: *Frame rate* offers them in the launcher, in RecompLauncher and in the game's menu. The
@@ -31,6 +32,12 @@ saves.
   already did at the sister calls.
 - Linux and Steam Deck: the copies of graphics commands the game has not used for a while are packed, as on Windows,
   where that saves 0.4 to 1.4 GiB of memory. Not run on Linux here: please say in a report how it goes.
+- *amiibo settings* in the game's title menu no longer ends the game with code 70. The game asks the console's clock
+  whether the day's amiibo may be used, and Age of Decomp did not answer that question. Without an amiibo reader the
+  menu comes back to the title. The log @supermahars sent (#36) ends at the same place of the game: thank you.
+- The game needs less of the processor: the thread that prepares the graphics card's work did about 4 ms less a frame in
+  a battle on the maintainer's PC (13.8 to 9.4 ms, Windows). Age of Decomp looked up a diagnostic switch in the system's
+  environment at every draw; it now reads it once. It helps most where the processor holds the frame rate.
 
 ### Graphics
 - NVIDIA DLSS and DLAA and AMD FSR keep the picture's history again while a character glows with a Sync Strike ready.
@@ -63,26 +70,6 @@ saves.
   of the engine's runtime on Linux here).
 - The update check and the download no longer look for a GitHub login on your PC: they never need one. If GitHub has
   had too many requests from your network, the launcher says to try again in an hour.
-
-### Diagnostics
-- The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case
-  like the two above shows in a report's log.
-
-## 0.3.7 (2026-11-30)
-
-The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
-does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
-saves.
-
-### Game
-- *amiibo settings* in the game's title menu no longer ends the game with code 70. The game asks the console's clock
-  whether the day's amiibo may be used, and Age of Decomp did not answer that question. Without an amiibo reader the
-  menu comes back to the title. The log @supermahars sent (#36) ends at the same place of the game: thank you.
-- The game needs less of the processor: the thread that prepares the graphics card's work did about 4 ms less a frame in
-  a battle on the maintainer's PC (13.8 to 9.4 ms, Windows). Age of Decomp looked up a diagnostic switch in the system's
-  environment at every draw; it now reads it once. It helps most where the processor holds the frame rate.
-
-### Launcher
 - The performance log can be turned off: *Performance log* in the game's menu (Advanced, Diagnostics) and in the
   launcher's and RecompLauncher's settings (Diagnostics). It stays on by default, because it is what a bug report
   needs. Before, the launcher always turned it on, and the menu's row was greyed out. Thanks to @sonic-un for the
@@ -94,6 +81,8 @@ saves.
 - Two libraries of the launcher updated for their security fixes: cookie 0.18.3 and url 2.5.9.
 
 ### Diagnostics
+- The game's log says when 60 scenes in a row had no camera for DLSS, DLAA and FSR, and when it came back, so a case
+  like the two above shows in a report's log.
 - The game's log is about a third smaller with the performance log on: the memory and texture lines that were written
   every 60 frames are now written every 600, as the video memory lines already were. Measured on the log of #16, where
   those lines were 40 % of it (#43).
