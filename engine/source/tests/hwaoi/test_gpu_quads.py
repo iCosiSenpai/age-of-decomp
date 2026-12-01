@@ -5,10 +5,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
-DEPS = Path(os.environ.get("HWAOI_TEST_DEPS") or "F:/TotKDependencies/runtime/deps")   # Vulkan/VMA headers, libvulkan-1
+CC = aod_toolchain.CLANG
+DEPS = aod_toolchain.DEPS   # Vulkan/VMA headers, libvulkan-1
 
 
 def source(recorded=False):

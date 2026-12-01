@@ -16,7 +16,7 @@ C/C++ runtime (Horizon services, NVN2 on Vulkan, Ampere shaders → SPIR-V).
 | Launcher | `apps/launcher/` | Tauri 2 app: Rust backend (`src-tauri/`) + Svelte 5 / TypeScript UI (`src/`). Setup wizard with steps and progress bar, Play, full Graphics / Controls / Audio / System settings, controller-navigable UI. Also the headless commands `AgeOfDecomp cli …` (RecompLauncher's `prepare`; `src/cli.rs`), and `aod-cli` with the same commands for a console and the launcher's own updates. |
 | NUP crate | `crates/aod-nup/` | Rust reader of the NUP container (spec: `refs/nup/SPEC.md`): superblock, TOC, meta TLVs, zstd extraction, build ID, profile verification. |
 | Packaging | `packaging/` | `recomplauncher.json`, Windows zip layout, Linux AppImage AppDir. |
-| Tools | `tools/` | `engine.py` (toolchain/translator/stage/game/status), `release.py` (manifest/docs/windows/linux/check/notes), `fetch_refs.py`, `check_content.py`, `catalog_fmt.py` (the settings catalogue's layout), `menu_texts.py` (game menu texts missing a language or unused), `make_game_icon.py`, `smoke_game.py` (a start of the built game for a check). Python 3.12+ stdlib only; run with `py -I` (Windows) / `python3` (Linux). |
+| Tools | `tools/` | `engine.py` (toolchain/translator/stage/game/status), `release.py` (manifest/docs/windows/linux/check/notes), `fetch_refs.py`, `check_content.py`, `catalog_fmt.py` (the settings catalogue's layout), `menu_texts.py` (game menu texts missing a language or unused), `make_game_icon.py`, `smoke_game.py` (a start of the built game for a check), `engine_tests.py` (every engine test, with a summary). Python 3.12+ stdlib only; run with `py -I` (Windows) / `python3` (Linux). |
 
 ## ⚠️ The notebook: `plan&activity/` (gitignored) — mandatory
 
@@ -109,8 +109,8 @@ packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` an
                    licenses/ (licence texts of bundled parts whose package has none, libvpx and Ninja: `engine.py
                    toolchain` adds them to the bundle's licences and stops when one is missing)
 tools/             engine.py, release.py, fetch_refs.py, check_content.py, catalog_fmt.py, menu_texts.py,
-                   make_game_icon.py, capture_window.ps1, smoke_game.py, recomplauncher_check.py (+ .rs harness),
-                   provenance.py (docs/CODE_PROVENANCE.md), requirements-engine.txt (the bundle's Python packages),
+                   make_game_icon.py, capture_window.ps1, smoke_game.py, engine_tests.py,
+                   recomplauncher_check.py (+ .rs harness), provenance.py (docs/CODE_PROVENANCE.md), requirements-engine.txt (the bundle's Python packages),
                    diagnostics/ (the opt-in reports' endpoint), test_release_guards.py, test_nintendo_transport.py
 docs/              SETTINGS.md (generated: `release.py docs`), CONTROLLERS.md, CHANGELOG.md (release notes + credits),
                    AUDIT.md (every audit's findings and what became of them), CODE_PROVENANCE.md, DIAGNOSTICS.md,
@@ -343,6 +343,11 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 
 - `cargo test` / `cargo clippy --all-targets -- -D warnings` in `crates/aod-nup` and `apps/launcher/src-tauri`;
   `pnpm check` in `apps/launcher` (svelte-check + i18n: every `tr()` literal and catalogue text needs Italian).
+- The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
+  compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
+  upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang, the packages of
+  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`); tests that need a GPU skip
+  there and say so.
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go

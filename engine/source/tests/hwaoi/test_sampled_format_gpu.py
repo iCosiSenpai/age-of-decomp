@@ -5,11 +5,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+CC = aod_toolchain.CLANG
 GLSL = Path("F:/GCC/ucrt64/bin/glslangValidator.exe")
-DEPS = Path("F:/TotKDependencies/runtime/deps")
+DEPS = aod_toolchain.DEPS
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 

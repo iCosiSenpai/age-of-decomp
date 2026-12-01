@@ -2,10 +2,12 @@
 import os
 from pathlib import Path
 import subprocess,sys,tempfile,unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/hwaoi'))
 import test_gpu_quads as harness
-CC=Path(os.environ.get("HWAOI_TOOLS", "F:") + '/llvm-mingw/bin/clang.exe');DEPS=Path(os.environ.get('HWAOI_TEST_DEPS') or 'F:/TotKDependencies/runtime/deps')   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
+CC=aod_toolchain.CLANG;DEPS=aod_toolchain.DEPS   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
 
 def real_vma_harness():
     base=harness.source(False)

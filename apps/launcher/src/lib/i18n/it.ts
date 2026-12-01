@@ -453,7 +453,7 @@ export const it: Record<string, string> = {
   "Compiler updates": "Aggiornamenti del compilatore",
   "Age of Decomp could not start.": "Age of Decomp non è riuscito ad avviarsi.",
   "Try again": "Riprova",
-  "GitHub could not access the releases. Check your GitHub credentials and try again.": "GitHub non riesce ad accedere alle release. Controlla le credenziali GitHub e riprova.",
+  "GitHub has had too many requests from this network. Try again in an hour.": "GitHub ha ricevuto troppe richieste da questa rete. Riprova tra un'ora.",
   "Downloading update… {percent}%": "Download aggiornamento… {percent}%",
   "The compiler will restart when the update is ready.": "Il compilatore si riavvierà quando l’aggiornamento sarà pronto.",
   "Age of Decomp {version} is available": "È disponibile Age of Decomp {version}",

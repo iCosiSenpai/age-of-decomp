@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -127,7 +129,7 @@ class AocTests(unittest.TestCase):
                 hwaoi_aoc.install_from_dir(src, folder / "aoc", 4, TITLE_ID)
 
     def test_native_aoc_mount_list_read_and_integrity(self):
-        compiler = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+        compiler = aod_toolchain.CLANG
         if not compiler.is_file():
             self.skipTest("test Clang not installed")
         with tempfile.TemporaryDirectory() as temp:

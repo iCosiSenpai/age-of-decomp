@@ -453,7 +453,7 @@ export const zh: Record<string, string> = {
   "Compiler updates": "编译器更新",
   "Age of Decomp could not start.": "Age of Decomp 无法启动。",
   "Try again": "重试",
-  "GitHub could not access the releases. Check your GitHub credentials and try again.": "GitHub 无法访问发布版本。请检查你的 GitHub 凭据后重试。",
+  "GitHub has had too many requests from this network. Try again in an hour.": "GitHub 收到来自此网络的请求过多。请在一小时后重试。",
   "Downloading update… {percent}%": "正在下载更新… {percent}%",
   "The compiler will restart when the update is ready.": "更新就绪后编译器会重新启动。",
   "Age of Decomp {version} is available": "Age of Decomp {version} 已可用",

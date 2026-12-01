@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -14,8 +16,8 @@ import hwaoi_icon  # noqa: E402
 from test_formats import make_nup, refresh_toc_hash  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n"
-CLANG = Path(os.environ.get("HWAOI_TEST_CLANG", os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe"))
-NINJA = Path(os.environ.get("HWAOI_TEST_NINJA", "F:/HWAoI-Compiler/dev/bin/ninja.exe"))
+CLANG = Path(os.environ.get("HWAOI_TEST_CLANG", str(aod_toolchain.CLANG)))
+NINJA = aod_toolchain.NINJA
 
 
 def with_metadata(raw, tlvs, package=0):

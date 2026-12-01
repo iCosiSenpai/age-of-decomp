@@ -145,9 +145,9 @@ game build requirements. Setup reuses your existing build folder, settings, and 
 
 Diagnostics are optional and off until you opt in. See [what is collected](docs/DIAGNOSTICS.md).
 
-This repository and its release downloads are public. Update checks and downloads work without a GitHub account.
-An existing GitHub CLI login or `GH_TOKEN`/`GITHUB_TOKEN` can also be used. Credentials are never included in the
-release or saved in launcher settings. Linux automatic installation is not available yet.
+This repository and its release downloads are public. Update checks and downloads need no GitHub account, and the
+launcher neither looks for nor sends a GitHub login (`GH_TOKEN`, `GITHUB_TOKEN` or the GitHub CLI's). Linux automatic
+installation is not available yet.
 
 ## Building from source
 

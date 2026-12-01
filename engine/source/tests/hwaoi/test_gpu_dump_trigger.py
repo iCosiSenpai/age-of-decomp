@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 def _compiler():
@@ -13,7 +15,7 @@ def _compiler():
     if named:
         return Path(named)
     own = ROOT.parent.parent / ".cache/toolchain/windows/llvm/bin/clang.exe"
-    return own if own.is_file() else Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+    return own if own.is_file() else aod_toolchain.CLANG
 
 
 CC = _compiler()

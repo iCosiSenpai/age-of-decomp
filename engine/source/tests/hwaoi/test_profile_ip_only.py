@@ -8,9 +8,12 @@ import os
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+CC = aod_toolchain.CLANG
 
 HEAD = r'''
 #include <windows.h>
@@ -168,7 +171,7 @@ def fixture_source():
     return HEAD + declarations + STUBS + loop + start + frame + TAIL
 
 
-@unittest.skipUnless(CC.is_file(), "native fixture requires F:/llvm-mingw")
+@unittest.skipUnless(CC.is_file(), "native fixture requires the Windows Clang (aod_toolchain.CLANG)")
 class ProfileIpOnlyTests(unittest.TestCase):
     def test_real_sampler_ip_only_and_legacy_modes(self):
         env = dict(os.environ)

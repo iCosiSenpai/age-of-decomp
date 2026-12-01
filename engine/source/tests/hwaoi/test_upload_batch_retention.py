@@ -1,9 +1,11 @@
 """Retire production upload batches only after completion; bound spare objects."""
 import os,re,subprocess,sys,tempfile,unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
-CC=Path(os.environ.get("HWAOI_TOOLS", "F:") + '/llvm-mingw/bin/clang.exe')
-DEPS=Path(os.environ.get('HWAOI_TEST_DEPS') or 'F:/TotKDependencies/runtime/deps')/'include'   # HWAOI_TEST_DEPS: a deps tree with include/
+CC=aod_toolchain.CLANG
+DEPS=aod_toolchain.DEPS/'include'   # HWAOI_TEST_DEPS: a deps tree with include/
 sys.path.insert(0,str(ROOT/'tests'))
 from nvn2_compute_c0_test import function
 

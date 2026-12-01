@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -200,7 +202,7 @@ class RomfsTests(unittest.TestCase):
             romfs_index.build_index({"romfs_size": 10, "files": [{"path": "a/../b", "offset": 0, "size": 1}]})
 
     def test_native_storage_boundary_and_overflow(self):
-        compiler = Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")
+        compiler = aod_toolchain.CLANG
         if not compiler.is_file():
             self.skipTest("test Clang not installed")
         source = '''#include "romfs_storage.h"

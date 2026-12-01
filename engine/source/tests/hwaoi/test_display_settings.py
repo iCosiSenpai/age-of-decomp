@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -23,7 +25,7 @@ def compiler():
     if named:
         return named
     for own in (ROOT.parent.parent / ".cache/toolchain/windows/llvm/bin/clang.exe",        # the project's (Windows)
-                Path(os.environ.get("HWAOI_TOOLS", "F:") + "/llvm-mingw/bin/clang.exe")):  # the upstream layout
+                aod_toolchain.CLANG):  # the upstream layout
         if os.name == "nt" and own.is_file():
             return str(own)
     return shutil.which("clang")

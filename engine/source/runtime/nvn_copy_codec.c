@@ -8,8 +8,53 @@
 #include "nvn_api.h"
 #include "platform/platform.h"
 
+#ifdef __linux__
+#include <stdio.h>
+
+#include "host.h"
+
+// Age of Decomp: Linux allows a process vm.max_map_count mappings (65530 on many distributions, far more on SteamOS),
+// and a process at that limit fails its next mmap or mprotect, whoever makes it: the graphics driver, the C library,
+// the game's own memory. A copy in its own pages is one mapping, and two once packed (its first page and the rest have
+// different protections), so these copies may take at most an eighth of the limit; the others stay in the heap, whole.
+static int64_t pages_budget = -1, pages_live;
+
+static int64_t pages_budget_get(void) {
+    int64_t budget = __atomic_load_n(&pages_budget, __ATOMIC_ACQUIRE);
+    if (budget >= 0) return budget;
+    long limit = 65530;   // the kernel's default
+    FILE *f = fopen("/proc/sys/vm/max_map_count", "r");
+    if (f) {
+        if (fscanf(f, "%ld", &limit) != 1 || limit < 0) limit = 65530;
+        fclose(f);
+    }
+    budget = limit / 16;
+    int64_t unset = -1;
+    if (__atomic_compare_exchange_n(&pages_budget, &unset, budget, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        rt_log("nvn: at most %lld recording copies in pages of their own (vm.max_map_count %ld)", (long long)budget, limit);
+    return __atomic_load_n(&pages_budget, __ATOMIC_ACQUIRE);
+}
+
+void *nvn_pack_pages(size_t n) {
+    int64_t budget = pages_budget_get();
+    if (__atomic_add_fetch(&pages_live, 1, __ATOMIC_ACQ_REL) > budget) {
+        __atomic_sub_fetch(&pages_live, 1, __ATOMIC_ACQ_REL);
+        return NULL;
+    }
+    void *p = plat_mem_alloc(n);
+    if (!p) __atomic_sub_fetch(&pages_live, 1, __ATOMIC_ACQ_REL);
+    return p;
+}
+
+void nvn_pack_pages_free(void *p, size_t n) {
+    if (!p) return;
+    plat_mem_free(p, n);
+    __atomic_sub_fetch(&pages_live, 1, __ATOMIC_ACQ_REL);
+}
+#else
 void *nvn_pack_pages(size_t n) { return plat_mem_alloc(n); }
 void nvn_pack_pages_free(void *p, size_t n) { plat_mem_free(p, n); }
+#endif
 int nvn_pack_pages_drop(void *p, size_t n) { return plat_mem_decommit((uintptr_t)p, n); }
 int nvn_pack_pages_restore(void *p, size_t n) { return plat_mem_commit((uintptr_t)p, n); }
 
