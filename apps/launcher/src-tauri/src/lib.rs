@@ -51,7 +51,8 @@ struct LauncherState {
     /// rest each time the window comes back, so turning HDR on in the system's settings shows at once.
     hdr_screen: Option<bool>,
     /// The controllers are read here, through SDL 3 (gamepad.rs), and reach the window as `pad-nav` events: the
-    /// window's own WebView gamepad reading then stays off, or one press would count twice.
+    /// window's own WebView gamepad reading then stays off, or one press would count twice. False until SDL has
+    /// started on its thread, and when SDL_Init fails; each change comes as a `pads-reading` event too.
     controllers: bool,
 }
 
@@ -75,7 +76,7 @@ fn state_of(app: &App) -> LauncherState {
         diagnostics_available: diagnostics::available(),
         diagnostics: diagnostics::choice(&app.paths),
         hdr_screen: system::hdr_screen(),
-        controllers: app.pads.lock().unwrap().is_some(),
+        controllers: app.pads.lock().unwrap().as_ref().is_some_and(|p| p.reading()),
     }
 }
 
@@ -455,7 +456,7 @@ pub fn run() {
         })
         .setup(move |tauri_app| {
             let handle = tauri_app.handle().clone();
-            let (h1, h2, h3) = (handle.clone(), handle.clone(), handle.clone());
+            let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
             let pads = gamepad::Gamepads::start(
                 gamepad::sdl_candidates(paths.engine.as_deref(), &paths.exe_dir),
                 paths.engine.clone(),
@@ -475,6 +476,9 @@ pub fn run() {
                     if focused {
                         let _ = h3.emit("pad-active", id);
                     }
+                },
+                move |reading| {
+                    let _ = h4.emit("pads-reading", reading);
                 },
             );
             *tauri_app.state::<App>().pads.lock().unwrap() = pads;

@@ -55,7 +55,15 @@ class AppState {
   private dlssLoading = false;
 
   async init() {
+    // SDL starts on the backend's own thread, so `controllers` can turn true just after the state below was read:
+    // the listener comes first, and an answer that crossed its event takes the event's value.
+    let reading: boolean | null = null;
+    await api.onPadsReading((on) => {
+      reading = on;
+      if (this.launcher) this.launcher.controllers = on;
+    });
     this.launcher = await api.state();
+    if (reading !== null) this.launcher.controllers = reading;
     setLocale(resolveLocale(this.launcher.ui.language, this.launcher.system_locale));
     api.onUpdateProgress((fraction) => (this.update.progress = fraction));
     api.onDlssProgress((fraction) => (this.dlss.progress = fraction));
