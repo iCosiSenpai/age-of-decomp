@@ -335,6 +335,13 @@ static void vk_down(void) {
     g_font_scale = 0;
 }
 
+// A failed Vulkan call of ImGui's (an allocation when video memory is short) is logged, the first eight times; the
+// frame's menu is then not drawn (imgui_impl_vulkan.cpp CreateOrResizeBuffer, GitHub #71). Before, nothing was checked.
+static void vk_result(VkResult r) {
+    static std::atomic<int> failures{0};
+    if (r < 0 && failures.fetch_add(1) < 8) rt_log("menu: a Vulkan call of the menu's drawing failed (%d): its frame is not drawn", (int)r);
+}
+
 static int vk_up(const MenuTarget *t) {
     if (g_vk_ok && g_vk_fmt == t->format) return 1;
     if (g_vk_ok) {   // the swapchain changed format: pipelines for the new one
@@ -355,6 +362,7 @@ static int vk_up(const MenuTarget *t) {
     ii.ImageCount = 4;   // vertex buffers rotate per recorded frame: more than gfx_present.c's 2 frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.UseDynamicRendering = true;
+    ii.CheckVkResultFn = vk_result;
     g_vk_fmt = t->format;
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;

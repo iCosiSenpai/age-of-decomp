@@ -29,6 +29,12 @@ saves.
   the Radeon crashes (code 70) is not known yet: please report how it goes. The game's shaders are translated again
   once after this update.
 
+### In-game menu
+- Opening the game's menu could end the game in the graphics driver when the menu needed larger buffers for what it
+  draws and the card could not give them: the menu then went on with memory it had already given back. Now that frame's
+  menu is left out and the game's log says why. The log @ApArtGirlBrock sent (#71, RX 6750 XT at 1440p, its video
+  memory full) ends at that place: thank you. Not tested on a Radeon here.
+
 ### Linux and Steam Deck
 - *Memory on demand* set to *On* no longer stops the game at its start with code 70. Linux already gives the game its
   memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the
