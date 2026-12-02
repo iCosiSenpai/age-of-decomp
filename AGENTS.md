@@ -40,8 +40,9 @@ release: the user asked for it to be done always): read the issues and pull requ
 (Alano6678/hwaoi-recomp), RecompLauncher's own (elripalda/RecompLauncher: launcher fixes and changes that concern this
 project land there, like its #374 / #385), and the player reports on https://recomplauncher.com/game/age-of-decomp
 (tab "Player reports" / "Segnalazioni dei giocatori", read with the built-in browser); record what is new in `TASKS.md`.
-Reading only: replying, commenting, labelling, closing or merging needs the user's OK in chat (hard rule 6), and
-attachments (saves, logs, dumps) are not downloaded without it. Answers to RecompLauncher reports and the page's own
+Reading only (and listing the issues a release has solved, to close: *Writing*): replying, commenting, labelling,
+closing or merging needs the user's OK in chat (hard rule 6), and attachments (saves, logs, dumps) are not downloaded
+without it. Answers to RecompLauncher reports and the page's own
 text (description, what's inside, what players need, tags, setup steps) are written in the developer hub,
 https://recomplauncher.com/dev (Reports tab and "Edit its page"), once the user has signed in there in the built-in
 browser. The page's "Setup Required" flag is not in the hub: only the RecompLauncher team changes it. The public page
@@ -386,6 +387,15 @@ helps until then may follow. Every statement in a reply is checked before it is 
 the code, the logs, the tests or a run: what a version contains, what a setting does, where a file is, what a log
 shows. Nothing is guessed or written from memory; what is not known or not verified is said plainly as such, or left
 out (the maintainer's rule since 2026-11-26).
+
+**A solved report is closed** (the maintainer's rule since 2026-12-01). When the fix or the feature an issue asks for is
+in a published release, or the reporter confirms it works, the issue is closed on GitHub with a comment, in the
+reporter's own language, that says what changed and in which version, and that if the problem is still there they can
+reopen the issue or write in it and it will be reopened (a reporter cannot always reopen an issue a maintainer
+closed). An issue fixed only in part stays open and the comment says what is left. Closing is outside the repository,
+so it needs the maintainer's OK like any reply (hard rule 6); every report session lists the issues that are now
+solved and asks for that OK, so none stays open by oversight. A RecompLauncher report that is solved gets the same
+answer in the developer hub.
 
 ## Changelog and credits
 
