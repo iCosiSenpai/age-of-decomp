@@ -32,6 +32,12 @@ def iaddr(dst, a, b, cc=False, carry=False):
             (int(cc) << 47) | (int(carry) << 43))
 
 
+def isetp_ne(pred, a, bank, word):
+    # ISETP.NE.U32.AND P<pred>, PT, R<a>, c[bank][word], PT (the fields of Ryujinx's InstIsetpC).
+    return (0x4B60000000000000 | (5 << 49) | (7 << 39) | (bank << 34) | (word << 20) | PT | (a << 8) |
+            (pred << 3) | 7)
+
+
 def global_memory(store, value, address):
     # B32 (size4), E=1: the address occupies address/address+1.
     opcode = 0xEED8000000000000 if store else 0xEED0000000000000
@@ -50,6 +56,23 @@ def instructions(inline):
 
 def shader_bytes(inline):
     ops = instructions(inline)
+    words = []
+    for i in range(0, len(ops), 3):
+        batch = ops[i:i + 3]
+        words += [SCHED] + batch + [0] * (3 - len(batch))
+    return struct.pack('<' + 'Q' * len(words), *words)
+
+
+def two_base_bytes():
+    """The load's address is one of two c0 pointer pairs (words 4/5 or, when c0 word 10 is not zero, 6/7), the store's
+    the pair at words 8/9. No unique base reaches the load, so Ryujinx's legacy path tries both in a helper (its
+    multi-target path) instead of addressing one buffer inline."""
+    at_p0 = ~PT   # predicate field 0: @P0
+    return pack([movc(0, 0, 4), movc(1, 0, 5), isetp_ne(0, 255, 0, 10), movc(0, 0, 6) & at_p0, movc(1, 0, 7) & at_p0,
+                 global_memory(False, 2, 0), movc(4, 0, 8), movc(5, 0, 9), global_memory(True, 2, 4), EXIT])
+
+
+def pack(ops):
     words = []
     for i in range(0, len(ops), 3):
         batch = ops[i:i + 3]

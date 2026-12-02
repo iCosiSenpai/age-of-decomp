@@ -268,11 +268,15 @@ class CandidateTest(unittest.TestCase):
         # Without storage candidates Ryujinx's own paths run, and its multi-target path rounds the base down by the
         # accessor's alignment for every draw: without sbuf_align the host binds the exact base (lead 0), so nothing may
         # round it (a 16 there read 4 to 12 bytes past a base that is not 16-aligned on AMD's drivers and RADV).
-        exact = packet('legacy_exact', original.shader_bytes(True))
+        # two_base_bytes reaches that path (a load from one of two pointers); the translator before this check rounded
+        # the exact job by 16 there. A unique base (shader_bytes) takes the single-target path, which never rounded it.
+        exact = packet('legacy_exact', original.two_base_bytes())
         del exact['sbuf_align']
-        rounded = packet('legacy_16', original.shader_bytes(True), sbuf_align=16)
+        rounded = packet('legacy_16', original.two_base_bytes(), sbuf_align=16)
         self.translate([exact, rounded])
         for job in (exact, rounded):
+            pairs = sorted(x['cb_offset'] for x in self.reflection(job['key'])['sbufs'])
+            self.assertEqual(pairs, [4, 6, 8], "both of the load's pointers and the store's are storage buffers")
             constants = {o[2] for op, o in instructions((args.out / (job['key'] + '.spv')).read_bytes())
                          if op == 43 and len(o) == 3}
             if job is exact:
