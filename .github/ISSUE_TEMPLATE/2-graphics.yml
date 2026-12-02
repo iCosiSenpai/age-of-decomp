@@ -23,4 +23,4 @@ body:
     validations: { required: true }
   - type: textarea
     id: logs
-    attributes: { label: Game log, description: "The game-*.log of that session.", render: text }
+    attributes: { label: Game log, description: "The game-*.log of that session. Drag the file into this box." }

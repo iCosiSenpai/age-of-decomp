@@ -45,7 +45,8 @@ function sections(body) {
     const nl = part.indexOf('\n');
     const label = (nl < 0 ? part : part.slice(0, nl)).trim();
     const value = (nl < 0 ? '' : part.slice(nl + 1)).trim();
-    out[label] = value === NO_RESPONSE ? '' : value;
+    // An empty code block is what a form field with `render` gave when nothing was written in it.
+    out[label] = value === NO_RESPONSE || /^```[\w-]*\s*```$/.test(value) ? '' : value;
   }
   return out;
 }

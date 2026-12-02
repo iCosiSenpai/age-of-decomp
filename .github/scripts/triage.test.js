@@ -14,6 +14,23 @@ test('issue form sections, "No response" as empty', () => {
   assert.deepStrictEqual(s, { 'Age of Decomp version': 'v0.1.1', Logs: '' });
 });
 
+test('an empty code block counts as no answer', () => {
+  const s = sections(crash({ 'Age of Decomp version': 'v0.3.8', Logs: '```text\n\n```' }));
+  assert.deepStrictEqual(s, { 'Age of Decomp version': 'v0.3.8', Logs: '' });
+});
+
+// GitHub takes no file in a form field with `render` (it becomes a code block), and the forms ask for the log file.
+test('the forms\' log fields take files', () => {
+  const dir = path.join(__dirname, '..', 'ISSUE_TEMPLATE');
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.yml') && n !== 'config.yml')) {
+    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+    for (const block of text.split(/^  - type: /m).filter((b) => /^textarea\b/.test(b) && /\bid: logs\b/.test(b))) {
+      assert.ok(!/\brender:/.test(block), `${name}: the log field has render, so no file can be dropped into it`);
+      assert.ok(/Drag the file/.test(block), `${name}: the log field says to drag the file`);
+    }
+  }
+});
+
 test('RecompLauncher and Windows from the form', () => {
   const r = readIssue(crash({
     'Age of Decomp version': 'v0.1.1', 'Started from': 'RecompLauncher',

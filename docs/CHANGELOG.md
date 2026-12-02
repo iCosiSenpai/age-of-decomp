@@ -36,6 +36,8 @@ saves.
   first finishing work the card never did. The log no longer shows "GPU QUADS indirect conversion not written" lines
   then: they came from the crash, not before it. Found in the logs of @benkra66 (#16) and @LeePoseidon (#64). The
   crashes themselves are still being worked on.
+- GitHub's report forms take the log file in their *Logs* box: drag the `game-*.log` into it. The box turned what was
+  written into a code block, and GitHub takes no files there. Thanks to @ApArtGirlBrock, who said so (#71).
 
 ## 0.3.8 (2026-12-01)
 

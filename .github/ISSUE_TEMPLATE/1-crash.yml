@@ -33,4 +33,4 @@ body:
     validations: { required: true }
   - type: textarea
     id: logs
-    attributes: { label: Logs, description: "The newest prepare-*.log (setup) or game-*.log (game). Drag the file here.", render: text }
+    attributes: { label: Logs, description: "The newest prepare-*.log (setup) or game-*.log (game). Drag the file into this box." }
