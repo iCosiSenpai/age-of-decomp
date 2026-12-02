@@ -61,11 +61,19 @@ static RtGuestLayout L;
 // it is used only where the commit would not fit: free commit below the pool plus LAZY_AUTO_REST_MB.
 // TOTK_LAZY_HEAP_AUTO_FREE_MB pretends that much free commit (testing the decision).
 #define LAZY_AUTO_REST_MB 8192.0
+// Linux has no commit charge to save: plat_mem_commit only opens MAP_NORESERVE pages, which the kernel backs at their
+// first touch anyway, so 1 there is what 0 and auto already do. It stopped the game with code 70 instead, from a choice
+// the launcher and RecompLauncher offer on every system.
 static int lazy_heap_wanted(uint64_t pool) {
     const char *v = cfg_value("TOTK_LAZY_HEAP");
     if (!strcmp(v, "0")) return 0;
+#ifndef _WIN32
+    if (strcmp(v, "auto"))
+        rt_log("memory: LAZY_HEAP=%s: this system already backs heap pages at their first touch", v);
+    (void)pool;
+    return 0;
+#else
     if (strcmp(v, "auto")) return 1;
-#ifdef _WIN32
     double proc = 0, used = 0, limit = 0;
     plat_commit_info(&proc, &used, &limit);
     const char *pretend = cfg_get("TOTK_LAZY_HEAP_AUTO_FREE_MB");
@@ -81,9 +89,6 @@ static int lazy_heap_wanted(uint64_t pool) {
            "committed as the game asks", free_mb, pretend && *pretend ? " (TOTK_LAZY_HEAP_AUTO_FREE_MB)" : "",
            need_mb, (double)pool / 1048576.0, LAZY_AUTO_REST_MB);
     return on;
-#else
-    (void)pool;
-    return 0;
 #endif
 }
 static uint64_t mods_lo, mods_hi;   // fixed module window
@@ -91,7 +96,9 @@ static PlatMutex lock = PLAT_MUTEX_INIT;
 static uint64_t heap_size, alias_bytes;
 static uint64_t heap_live;
 static int lazy_heap;
+#ifdef _WIN32
 static uint64_t lazy_granule;
+#endif
 static volatile uint64_t *heap_backed; // one bit per 4 KiB page; allocated only in demand mode
 static uint8_t *alias_pages;        // 1 per mapped 4 KiB page of the alias region
 typedef struct { uint64_t dst, src, size; } StackMap;
@@ -385,8 +392,6 @@ void mem_init(void) {
         plat_mem_demand_hooks(demand_heap_fault, mem_prepare_range, forget_heap_backing);
         rt_log("memory: EXPERIMENTAL demand-commit heap (%llu KiB faults); guest capacity unchanged, GPU imports prepared eagerly",
                (unsigned long long)(lazy_granule >> 10));
-#else
-        rt_fatal("memory: LAZY_HEAP is currently Windows-only");
 #endif
     }
 }

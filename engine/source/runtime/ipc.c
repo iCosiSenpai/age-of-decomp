@@ -603,7 +603,7 @@ static uint32_t get_service(Cpu *c, uint32_t sm, const char *name, int tipc) {
     char n[8] = {0};
     memcpy(n, name, strlen(name));
     Msg q = {.type = tipc ? T_TIPC_BASE + 1 : T_REQUEST, .cmd = 1, .data = n, .size = 8};
-    Reply r;
+    Reply r = {0};   // the --probe-ipc checks read it even when the call failed
     uint32_t k = call(c, sm, &q, &r);
     CHECK(!k && !r.result && r.nmove == 1, "%s GetServiceHandle(%s): kernel %#x result %#x move %u",
           tipc ? "TIPC" : "CMIF", name, k, r.result, r.nmove);
@@ -666,7 +666,7 @@ static uint32_t request_update(Cpu *c, uint32_t ren, Update *u, uint64_t *frames
     q.a[0] = (IpcBuffer){(uint64_t)(uintptr_t)u->in, u->in_size, 0};
     q.b[0] = (IpcBuffer){(uint64_t)(uintptr_t)u->out, 0x8000, 0};
     q.b[1] = (IpcBuffer){(uint64_t)(uintptr_t)u->perf, 0x100, 1};
-    Reply r;
+    Reply r = {0};
     uint32_t k = call(c, ren, &q, &r);
     if (k || r.result) return k ? k : r.result;
     AudrenHeader o;
@@ -678,7 +678,7 @@ static uint32_t request_update(Cpu *c, uint32_t ren, Update *u, uint64_t *frames
 }
 
 static void probe_renderer(Cpu *c, uint32_t audren) {
-    Reply r;
+    Reply r = {0};
     // GetWorkBufferSize(AudioRendererParameterInternal) -> u64
     uint32_t res = cmd(c, audren, 1, &g_param, sizeof g_param, &r);
     uint64_t work = 0;
@@ -774,7 +774,7 @@ static void probe_renderer(Cpu *c, uint32_t audren) {
 }
 
 static void probe_main(Cpu *c) {
-    Reply r;
+    Reply r = {0};
     uint32_t sm = connect_sm(c);
     Msg reg = {.type = T_REQUEST, .cmd = 0, .pid = 1, .data = (const uint64_t[]){0}, .size = 8};
     uint32_t k = call(c, sm, &reg, &r);
