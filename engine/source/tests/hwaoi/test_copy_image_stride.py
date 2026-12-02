@@ -1,5 +1,4 @@
 """Original copy-pitch fixtures run the actual transfer layout calculation."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
-DEPS=aod_toolchain.DEPS / "include"
+CC=aod_toolchain.GPU_CC
+DEPS=aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0,str(ROOT/"tests"))
 from nvn2_compute_c0_test import function
 
@@ -67,7 +66,7 @@ int main(int argc,char **argv) {
 '''
 
 
-@unittest.skipUnless(os.name=="nt" and CC.is_file() and DEPS.is_dir(),"Windows Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),"C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class CopyImageStrideTests(unittest.TestCase):
     def test_pitch_regions_and_rejected_layouts(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-image-pitch-") as temp:

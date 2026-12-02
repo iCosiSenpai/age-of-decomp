@@ -1,5 +1,4 @@
 """Real texture-layout reads, exact UNORM conversion, immutable Vulkan upload/view versions, and bind integration."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS / "include"
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 from tests.hwaoi.test_srgb_image_view import source as view_source
@@ -322,7 +321,7 @@ int main(int argc,char **argv) {
             function(draw,"static void tex_info(") + main)
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang and Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(), "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class Rgba8CompareTests(unittest.TestCase):
     def test_sampler_snapshot_lock_contract(self):
         tex = (ROOT / "runtime/vk_texture.c").read_text()

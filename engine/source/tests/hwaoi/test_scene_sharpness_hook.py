@@ -3,7 +3,6 @@
 No game payload, ROM or active process is used. Real GPU byte-preservation is
 covered separately by test_scene_sharpness_gpu.py.
 """
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -14,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -156,7 +155,7 @@ int main(int argc,char **argv) {
 '''
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "existing Windows toolchain required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(), "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class SceneSharpnessHook(unittest.TestCase):
     def test_policy_profile_scope_and_gpu_copy_commands(self):
         base = ROOT / "build/test/scene-sharpness-hook"

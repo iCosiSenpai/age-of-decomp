@@ -1,11 +1,11 @@
 """Retire production upload batches only after completion; bound spare objects."""
-import os,re,subprocess,sys,tempfile,unittest
+import re,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
 import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
-DEPS=aod_toolchain.DEPS/'include'   # HWAOI_TEST_DEPS: a deps tree with include/
+CC=aod_toolchain.GPU_CC
+DEPS=aod_toolchain.GPU_DEPS/'include'   # HWAOI_TEST_DEPS: a deps tree with include/
 sys.path.insert(0,str(ROOT/'tests'))
 from nvn2_compute_c0_test import function
 
@@ -70,7 +70,7 @@ int main(void){
 '''
     return head+functions+tail
 
-@unittest.skipUnless(os.name=='nt' and CC.is_file(),'Windows Clang required')
+@unittest.skipUnless(CC.is_file(),'C compiler required (aod_toolchain.GPU_CC)')
 class UploadBatchRetentionTests(unittest.TestCase):
     def test_completed_batch_spares_are_bounded_and_timestamps_recycled(self):
         with tempfile.TemporaryDirectory(prefix='hwaoi-upload-retention-') as temp:

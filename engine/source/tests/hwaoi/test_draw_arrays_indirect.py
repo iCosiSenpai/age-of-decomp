@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
-DEPS=aod_toolchain.DEPS / "include"
+CC=aod_toolchain.GPU_CC
+DEPS=aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0,str(ROOT/"tests"))
 from nvn2_compute_c0_test import function
 
@@ -142,7 +142,7 @@ int main(int argc,char **argv) {
 '''
     return before+api+code+after
 
-@unittest.skipUnless(os.name=="nt" and CC.is_file() and DEPS.is_dir(),"Windows Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),"C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class DrawArraysIndirectTests(unittest.TestCase):
     def test_production_recording_replay_and_failure_paths(self):
         out=ROOT/"work/build";out.mkdir(parents=True,exist_ok=True)

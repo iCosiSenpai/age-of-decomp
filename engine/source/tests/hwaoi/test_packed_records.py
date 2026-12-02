@@ -1,11 +1,11 @@
 """Lossless host record semantics, legacy compatibility and malformed bounds."""
-import os,subprocess,tempfile,unittest
+import subprocess,tempfile,unittest
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
 import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
+CC=aod_toolchain.GPU_CC
 CODE=r'''
 #include <stdint.h>
 #include <stdio.h>
@@ -164,7 +164,7 @@ static void indexed_cases(void){
 int main(void){rt_cases();array_cases();handle_cases();buffer_cases();indexed_cases();independent_wire_cases();printf("packed records: %u semantic/bounds checks passed\n",checks);return 0;}
 '''
 
-@unittest.skipUnless(os.name=='nt' and CC.is_file(),'Windows Clang required')
+@unittest.skipUnless(CC.is_file(),'C compiler required (aod_toolchain.GPU_CC)')
 class PackedRecordTests(unittest.TestCase):
     def test_semantics_legacy_and_malformed_records(self):
         with tempfile.TemporaryDirectory(prefix='hwaoi-packed-records-') as temp:

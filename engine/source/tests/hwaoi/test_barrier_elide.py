@@ -10,9 +10,7 @@ import aod_toolchain  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
-CC = aod_toolchain.CLANG
-
-
+CC = aod_toolchain.GPU_CC
 def source():
     text = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     return r'''

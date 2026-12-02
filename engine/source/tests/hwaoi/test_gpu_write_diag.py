@@ -3,7 +3,6 @@
 The real diagnostic helpers and public mirror-mark function are extracted from
 production source. Vulkan handles remain inert tokens; no GPU or game is run.
 """
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS / "include"
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -130,7 +129,7 @@ int main(int argc,char **argv) {
 '''
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(), "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class GpuWriteDiagnosticTests(unittest.TestCase):
     def test_passive_helpers_and_mirror_marking(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-gpu-write-diag-") as folder:

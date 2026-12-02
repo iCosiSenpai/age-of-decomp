@@ -1,5 +1,4 @@
 """NVN2-only GPU QUADS admission, batched conversion and restoration of guest graphics binding state."""
-import os
 import re
 from pathlib import Path
 import subprocess
@@ -12,9 +11,9 @@ import aod_toolchain  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
-CC = aod_toolchain.CLANG
+CC = aod_toolchain.GPU_CC
 # Vulkan/VMA headers: HWAOI_TEST_DEPS (a deps tree with include/), e.g. a compiled game's work/toolchain/deps.
-DEPS = aod_toolchain.DEPS / "include"
+DEPS = aod_toolchain.GPU_DEPS / "include"
 
 
 def between(text, start, end):
@@ -145,7 +144,7 @@ int main(int argc,char **argv){
             + main)
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class GpuQuadScopeTests(unittest.TestCase):
     def test_abi_fallback_and_cache_restore(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-quad-scope-") as tmp:
