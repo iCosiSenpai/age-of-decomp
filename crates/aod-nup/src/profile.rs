@@ -57,6 +57,18 @@ pub struct Report {
     pub steps: Vec<Step>,
 }
 
+/// How many add-ons of `application_id` with their own files the packages hold: add-on title ids are the
+/// application's id with its low 12 bits cleared, plus 0x1000 and the add-on's index 1..=2047 (the engine's
+/// `aoc_index` in tools/hwaoi_aoc.py, which installs them; it stays the final check).
+pub fn game_addons(packages: &[Package], application_id: u64) -> usize {
+    let first = (application_id & !0xFFF) + 0x1000;
+    packages
+        .iter()
+        .filter(|p| p.kind == Kind::Addon && p.romfs_dir.is_some())
+        .filter(|p| p.title_id.checked_sub(first).is_some_and(|i| (1..=2047).contains(&i)))
+        .count()
+}
+
 type Pick<'a> = Option<(&'a Nup, &'a Package)>;
 
 /// Packages chosen from one or two NUPs: (nup, package) for the base (if any) and the newest matching update.
@@ -212,4 +224,42 @@ pub fn check(nup: &Nup, update_nup: Option<&Nup>, profile: &GameProfile) -> Resu
         romfs_bytes,
         steps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Meta;
+
+    fn package(title_id: u64, kind: Kind, romfs: bool) -> Package {
+        Package {
+            index: 0,
+            title_id,
+            version: 0,
+            kind,
+            standalone_update: false,
+            root_dir: 0,
+            exefs_dir: None,
+            romfs_dir: romfs.then_some(1),
+            meta: Meta::default(),
+        }
+    }
+
+    #[test]
+    fn only_the_games_own_addons_with_files_count() {
+        let game = GameProfile::hwaoi().title_id();
+        assert_eq!(game, 0x0400_3F40_232D_E000);
+        let packages = [
+            package(game, Kind::Base, true),
+            package(game | 0x800, Kind::Update, true),
+            package(game + 0x1001, Kind::Addon, true),          // add-on 1
+            package(game + 0x1002, Kind::Addon, false),         // no RomFS: nothing to install
+            package(game + 0x1003, Kind::AddonUpdate, true),    // a data patch is not an add-on by itself
+            package(game + 0x1000, Kind::Addon, true),          // index 0 is not an add-on
+            package(game + 0x1000 + 2048, Kind::Addon, true),   // past the last index
+            package(0x0100_0000_0000_1001, Kind::Addon, true),  // another game's
+        ];
+        assert_eq!(game_addons(&packages, game), 1);
+        assert_eq!(game_addons(&packages[..2], game), 0);
+    }
 }

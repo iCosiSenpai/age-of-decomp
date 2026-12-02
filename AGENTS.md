@@ -244,7 +244,7 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   [--resolution WxH] [--fetch-frame-gen --accept-nvidia-license]` (the last two together: NVIDIA's
   `nvngx_dlssg.dll` from NVIDIA into `<data>/ngx` before the build; a failed download does not stop it) → stdout `progress <0..1> <text>` (RecompLauncher protocol), engine output on
   stderr; on success writes the versioned `<dir>/aod-ready-v<prepare.version>.json` and the launcher config. Exit: 0 ok, 2 arguments, 3 wrong game
-  file, 4 build failed, 5 cancelled. The GUI runs the same code (`src-tauri/src/prepare.rs`, Tauri event `prepare`).
+  or DLC file (named first on stdout as `wrong-input nup|dlc <reason>`), 4 build failed, 5 cancelled. The GUI runs the same code (`src-tauri/src/prepare.rs`, Tauri event `prepare`).
   `AgeOfDecomp.exe` has no console: PowerShell neither pipes nor waits for it (`$LASTEXITCODE` stays the last
   command's), so test `AgeOfDecomp.exe cli …` from bash or with Python's subprocess and pipes, as RecompLauncher's
   `run_prepare` starts it (stdout and stderr piped, CREATE_NO_WINDOW), or run `aod-cli.exe` in a console.
@@ -277,7 +277,11 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
 input `nup` (no `game` section: RecompLauncher 0.90 beta 68 deprecates it, and the Easy Setup of beta 65/66 refuses
 `game` + named inputs when the copy is picked in its window = player report RL-1; `tools/test_release_guards.py` keeps
 it so); the setup step checks the file itself, modules and resource inventory of build `659cb288…e1ba` (exit 3 +
-reason); `prepare` = `AgeOfDecomp cli prepare --game {input:nup} --out
+reason), and a DLC file before the build (the game's own .nup, no .nup, no add-on of the game: exit 3), and names a
+wrong one with `wrong-input <id> <reason>` before the lines that say why (RecompLauncher's SETUP-INPUTS.md, after beta
+70: Easy Setup sends that row back to the player with the reason; older launchers show the line among the last ones);
+an update or DLC inside the player's .nup is shown by RecompLauncher as included and `--dlc=` is then left out: the
+engine installs the game .nup's own add-ons (`backend.py install_game_dlc`); `prepare` = `AgeOfDecomp cli prepare --game {input:nup} --out
 {install}/game --dlc={input:dlc}` (the program players start: RecompLauncher's guide asks for one program), done marker `{install}/game/aod-ready-v<prepare.version>.json`, and one
 `prepare.options` tick, "NVIDIA frame generation" (NVIDIA cards on Windows, off until the player accepts NVIDIA's
 licence), which adds `--fetch-frame-gen --accept-nvidia-license`: RecompLauncher's shared `nvidia.dlss` input is the

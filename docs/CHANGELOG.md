@@ -21,6 +21,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the
   game's log says so. Checked by building the engine on Linux; not played on Linux here.
 
+### Setup
+- A wrong file picked in RecompLauncher's setup is now named: the setup says which one (your game's .nup or the DLC
+  .nup) and why, so RecompLauncher can send you back to that file with the reason (on the file's row, in versions of
+  RecompLauncher after 0.90 Beta 70). A DLC file that is the game's own .nup, is no .nup or holds no DLC of the game
+  is now refused by that check, before the build starts.
+
 ### Diagnostics
 - When the graphics card stops answering (code 70), the game now stops at once with the card's report, instead of
   first finishing work the card never did. The log no longer shows "GPU QUADS indirect conversion not written" lines
