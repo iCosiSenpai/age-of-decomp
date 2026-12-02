@@ -61,10 +61,10 @@ static struct {
 // HWAoI: what OUTPUT_RES=auto gives on this PC: the preset of the screen's size, held back by the graphics card's
 // memory, since the render targets and the texture pool grow with the picture (2560x1440 with DLAA used about
 // 8.4 GiB of video memory on a 16 GiB card). 2560x1440 wants a discrete card with 12 GiB, 3840x2160 one with
-// 16 GiB; a 21:9 screen of a preset's size gets that preset with the memory of the next 16:9 size above its pixel
-// count (2560x1080 as 2560x1440, 3440x1440 and 3840x1600 as 3840x2160), else what a 16:9 screen of its height gets;
-// a screen smaller than 1920x1080 gets 1280x720; everything else 1920x1080, the game's own. Found once: the
-// allocations are made at start.
+// 16 GiB; a 21:9 or 32:9 screen of a preset's size gets that preset with the memory of the next 16:9 size above its
+// pixel count (2560x1080 as 2560x1440, 3440x1440, 3840x1600 and 5120x1440 as 3840x2160), else what a 16:9 screen of
+// its height gets; a screen smaller than 1920x1080 gets 1280x720; everything else 1920x1080, the game's own. Found
+// once: the allocations are made at start.
 static const char *auto_output(void) {
     static char pick[16];
     if (pick[0]) return pick;
@@ -73,10 +73,12 @@ static const char *auto_output(void) {
     int card = vk_probe_memory(&mib, &discrete);
     const char *p = "1920x1080";
     int wide21 = screen && ((w == 2560 && h == 1080) || (w == 3440 && h == 1440) || (w == 3840 && h == 1600));
+    int wide32 = screen && w == 5120 && h == 1440;
     if (screen && (w < 1920 || h < 1080)) p = "1280x720";
     else if (wide21 && w == 2560 && card && discrete && mib >= 11000) p = "2560x1080";
     else if (wide21 && w == 3440 && card && discrete && mib >= 15000) p = "3440x1440";
     else if (wide21 && w == 3840 && card && discrete && mib >= 15000) p = "3840x1600";
+    else if (wide32 && card && discrete && mib >= 15000) p = "5120x1440";
     else if (screen && w >= 3840 && h >= 2160 && card && discrete && mib >= 15000) p = "3840x2160";
     else if (screen && w >= 2560 && h >= 1440 && card && discrete && mib >= 11000) p = "2560x1440";
     snprintf(pick, sizeof pick, "%s", p);
@@ -150,10 +152,11 @@ uint64_t res_heap_extra_bytes(void) {
         // HeapDef paths or heap-size formula (res_heap_extra_kib remains zero).
         const char *on = cfg_get("TOTK_NATIVE_1080");
         if (rt_patch_set("hwaoi_display") < 0 || !hwaoi_native_wanted(on, cfg_value("TOTK_RENDER_SCALE"))) return 0;
-        unsigned out[2], scene[2]; uint64_t child, parent, extra;
+        unsigned out[2], scene[2], window[2]; uint64_t child, parent, extra;
         if (!hwaoi_display_dimensions(output_setting(), cfg_get("TOTK_SCENE_RES"), out, scene))
             rt_fatal("resolution: invalid HWAoI native output/diagnostic scene preset");
-        if (!hwaoi_display_pool_plan(scene, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
+        hwaoi_display_window(out, window);
+        if (!hwaoi_display_pool_plan(scene, window, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
             rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
         return extra;
     }
@@ -275,7 +278,7 @@ void res_init(void) {
             const char *value = output_setting();
             if (!hwaoi_display_dimensions(value, cfg_get("TOTK_SCENE_RES"), size, scene))
                 rt_fatal("resolution: HWAoI OUTPUT_RES=%s unsupported; choose auto, 1280x720, 1920x1080, 2560x1440, "
-                         "3840x2160, 2560x1080, 3440x1440 or 3840x1600", value);
+                         "3840x2160, 2560x1080, 3440x1440, 3840x1600 or 5120x1440", value);
             // Temporal upscaling: the scene below the output by HWAOI_FSR_QUALITY, scaled back by FSR in place of the
             // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The pool plan stays the output's
             // (res_heap_extra_bytes), which a smaller scene never exceeds.
@@ -323,9 +326,14 @@ void res_init(void) {
             if (!page) rt_fatal("resolution: HWAoI display patch page unavailable");
             memcpy(page + 0x80, &scene_dimensions, sizeof scene_dimensions);
             memcpy(page + 0x88, &dimensions, sizeof dimensions);
+            // The presented window's textures: the game's 3840x2160 unless the output is wider or higher (32:9)
+            unsigned window[2];
+            hwaoi_display_window(size, window);
+            uint64_t window_dimensions = pack(window[0], window[1]);
+            memcpy(page + 0x90, &window_dimensions, sizeof window_dimensions);
             uint64_t texture_pool, texture_parent, application_extra;
             const char *pool_test = cfg_get("TOTK_DISPLAY_POOL_TEST");
-            if (!hwaoi_display_pool_plan(scene, pool_test, &texture_pool, &texture_parent, &application_extra))
+            if (!hwaoi_display_pool_plan(scene, window, pool_test, &texture_pool, &texture_parent, &application_extra))
                 rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
             if (application_extra && mem_layout()->pool < (UINT64_C(9) << 30) + application_extra)
                 rt_fatal("resolution: enlarged native scene requires a larger application pool; remove the APP_POOL override");
@@ -349,8 +357,9 @@ void res_init(void) {
             if (application_extra)
                 rt_log("resolution: experimental texture pool %llu MiB, matching parent %llu MiB plus bookkeeping",
                        (unsigned long long)(texture_pool >> 20), (unsigned long long)(texture_parent >> 20));
-            rt_log("resolution: HWAoI native output %ux%u, scene %ux%u, 2D canvas %ux%u, 2D quads +%.0f px; restart "
-                   "required to change allocations", R.ow, R.oh, R.sw, R.sh, canvas_size[0], canvas_size[1], dx);
+            rt_log("resolution: HWAoI native output %ux%u, scene %ux%u, window %ux%u, 2D canvas %ux%u, 2D quads "
+                   "+%.0f px; restart required to change allocations", R.ow, R.oh, R.sw, R.sh, window[0], window[1],
+                   canvas_size[0], canvas_size[1], dx);
             return;
         }
         // Set hwaoi_ui_canvas reads the canvas and its scale from the page whatever the 3D resolution is: at the game's

@@ -9,6 +9,13 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.3.9 (not released yet)
 
+### Game
+- A game resolution for 32:9 screens: 5120 × 1440. The game shows more of the world at the sides, not stretched; the
+  HUD and the menus keep their shape and stay in the 16:9 middle, and movies have black bars at the sides, as at 21:9.
+  The game drew its picture into a 3840 × 2160 image of its own, too narrow for 5120 pixels; that image is now made as
+  wide as the screen. Automatic picks 5120 × 1440 on a screen of that size when a dedicated graphics card has 16 GB.
+  It needs the game built again by this version. Thanks to @ahmadsultan1990 for the request (#8).
+
 ### Linux and Steam Deck
 - *Memory on demand* set to *On* no longer stops the game at its start with code 70. Linux already gives the game its
   memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the

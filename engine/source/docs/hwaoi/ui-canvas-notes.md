@@ -173,8 +173,37 @@ Checked on 2026-11-26 (RTX 5070 Ti, a copy of a save each run, 23 runs, no fatal
 Not checked: rectangles and lines (`hwaoi_ui_shapes`, the zoomed minimap's dots), which the training field does not
 draw. If the game places them for 1920 as well, they need the same dx.
 
-Not done: 32:9 (5120x1440 and wider). The window shows the output's crop of the game's 3840x2160 texture, so an output
-wider than 3840 needs that texture made wider first: where the game makes it was not looked for.
+## 32:9 output (2026-12-02)
+
+`OUTPUT_RES=5120x1440` (hwaoi_display.h). Everything above holds for it: canvas 3840x1080, scale 1.333, quads +1280 px.
+What a 21:9 size did not need: the game presents the output's crop of its window's textures, and it makes them
+3840x2160 whatever the output, so a 5120-wide crop does not fit.
+
+Where the size comes from. A temporary probe on the texture builder's sizes and on nvnWindowBuilderSetTextures, with
+the guest's frame chain, at 1080p: two windows of three textures each. The first, the one presented (format 0x38,
+32 MiB each), is made by main+714460 from 6ff294, in 6feed0, which the start-up calls at 1af337c; its textures are
+3840x2160. The second is the window context's, already output-sized by the sites at 1af4170 /
+1e62d68 / 1e62d8c. 6feed0 takes a copy of the window part of the graphics system's descriptor (1af3314 copies 0xa0
+bytes from the system's +0x42b0; with no copy it reads the system's own part) and reads the size at 6ff118 (`ldp w9,
+w8, [x8, #0x94]`: +0x94 the width, +0x98 the height). That part is the 0x1c8-byte descriptor's +0x118, so the size is
+the descriptor's +0x1ac. A scan of main for MOVZ #0xf00 next to MOVK #0x870 finds exactly three writers, each a
+packed {3840, 2160} stored at the part's +0x94: 6fd060's default descriptor (6fd25c), the system's own default
+(6fd974, x26 = system +0x42b0) and this game's descriptor (19eb054, sp+0x70, the one 19eb1c4 passes to 6fd060, whose
++0x98 is the texture pool of site 19eb098).
+
+The fix: each writer takes page +0x90 (`hwaoi_display_window`): {3840, 2160} while the output fits in it, the game's
+own value at every 16:9 and 21:9 size, else as wide or as high as the output (5120x2160 at 5120x1440). The pool plan
+adds the three textures' extra pixels (32 MiB at 5120x2160; which pool they come from was not looked for). The log
+line names it: `window 5120x2160`.
+
+Checked on 2026-12-02 (RTX 5070 Ti, a scratch profile with no save, a new game; build of the worktree uw-329 with the
+probe still in):
+- The log: `texture=5120x2160 crop=0,0,5120,1440` at every progress line; no fatal; the game closed by its window.
+- The probe: the presented window's three textures 5120x2160, the window context's three 5120x1440.
+- The first-start settings screen, the autosave notice and the pause are in the 16:9 middle with black sides; the
+  new game's opening is pillarboxed.
+- The first walk with Zelda, Raul and Sonia: the whole 5120x1440 is the 3D view, not stretched; the objective
+  label and the subtitles stay in the 16:9 middle.
 
 ## Method
 

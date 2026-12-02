@@ -72,7 +72,9 @@ class DisplaySettingsTests(unittest.TestCase):
                     0x1af4174: ("w4", 0x8c), 0x1e62d68: ("w1", 0x88),
                     0x1e62d6c: ("w2", 0x8c), 0x1e62d8c: ("w1", 0x88),
                     0x1e62d90: ("w2", 0x8c), 0x1e63780: ("x8", 0x88), 0x19eb098: ("x12", 0x98),
-                    0x1af1af8: ("x9", 0xa0)}
+                    0x1af1af8: ("x9", 0xa0),
+                    # the presented window's size (GitHub #8, 32:9): the three writers of descriptor +0x1ac
+                    0x6fd25c: ("x13", 0x90), 0x6fd974: ("x10", 0x90), 0x19eb054: ("x11", 0x90)}
         for off, (register, offset) in expected.items():
             first, load, *_ = instructions(off)
             self.assertEqual(first.mnemonic, "adrp")
@@ -85,7 +87,7 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual((shift.mnemonic, shift.operands[2].imm), ("lsl", 32))
         self.assertNotIn(0x1af3348, table.sites["main"])  # retain depth=1, not packed height
         for off in (0x1af1d00, 0x1af34b0, 0x1af1b28, 0x1af1cfc, 0x1af3324, 0x1e6378c, 0x19eb09c,
-                    0x1af1afc, 0x1af1b00):
+                    0x1af1afc, 0x1af1b00, 0x6fd260, 0x6fd978, 0x19eb060):
             self.assertEqual(instructions(off)[0].mnemonic, "nop")
 
     def test_ui_canvas_sites_load_the_canvas_size(self):
@@ -357,11 +359,13 @@ class DisplaySettingsTests(unittest.TestCase):
 #include <assert.h>
 #include "hwaoi_display.h"
 int main(void) {
- const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600"};
- unsigned widths[]={1280,1920,2560,3840,2560,3440,3840}, heights[]={720,1080,1440,2160,1080,1440,1600};
- unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592};   // 1080 high, the output's shape
- unsigned size[2], canvas[2]; float scale;
- for(unsigned i=0;i<7;i++) { assert(hwaoi_display_size(names[i],size));
+ const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600","5120x1440"};
+ unsigned widths[]={1280,1920,2560,3840,2560,3440,3840,5120}, heights[]={720,1080,1440,2160,1080,1440,1600,1440};
+ unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592,3840};   // 1080 high, the output's shape
+ unsigned size[2], canvas[2], window[2]; float scale;
+ for(unsigned i=0;i<8;i++) { assert(hwaoi_display_size(names[i],size));
+  hwaoi_display_window(size,window);   // the game's own 3840x2160 while the output fits in it, else as wide as the output
+  assert(window[0]==(i<7?3840:5120) && window[1]==2160 && window[0]>=size[0] && window[1]>=size[1]);
   assert(size[0]==widths[i] && size[1]==heights[i]);
   hwaoi_display_canvas(size,canvas,&scale);
   assert(canvas[0]==canvas_widths[i] && canvas[1]==1080);
@@ -369,35 +373,45 @@ int main(void) {
   assert(canvas[0]*scale>size[0]-1.0f && canvas[0]*scale<size[0]+1.0f);
   float dx=hwaoi_display_quad_offset(size,scale), want=i<4?0.0f:(size[0]-1920.0f*scale)/2;   // quads placed for 1920
   assert(dx>want-0.01f && dx<want+0.01f); }
- { unsigned uw[2]={2560,1080},uw3[2]={3440,1440}; assert(hwaoi_display_quad_offset(uw,1.0f)==320.0f);
-   float d3=hwaoi_display_quad_offset(uw3,1440.0f/1080.0f); assert(d3>439.9f&&d3<440.1f); }
+ { unsigned uw[2]={2560,1080},uw3[2]={3440,1440},uw32[2]={5120,1440}; assert(hwaoi_display_quad_offset(uw,1.0f)==320.0f);
+   float d3=hwaoi_display_quad_offset(uw3,1440.0f/1080.0f); assert(d3>439.9f&&d3<440.1f);
+   float d32=hwaoi_display_quad_offset(uw32,1440.0f/1080.0f); assert(d32>1279.9f&&d32<1280.1f); }
+ { unsigned tall[2]={3840,2400},w2[2]; hwaoi_display_window(tall,w2); assert(w2[0]==3840&&w2[1]==2400); }
  unsigned odd[2]={2561,1080}; hwaoi_display_canvas(odd,canvas,&scale); assert(canvas[0]==2562);   // even widths
  unsigned none[2]={0,0}; hwaoi_display_canvas(none,canvas,&scale); assert(canvas[0]==1920&&canvas[1]==1080&&scale==1.0f);
- const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x1440","-1920x1080"," 1920x1080"};
+ const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x2160","-1920x1080"," 1920x1080"};
  for(unsigned i=0;i<sizeof bad/sizeof *bad;i++) {size[0]=111;size[1]=222;
   assert(!hwaoi_display_size(bad[i],size));assert(size[0]==111&&size[1]==222);}
  unsigned output[2],scene[2];uint64_t child,parent,extra;
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
- assert(hwaoi_display_pool_plan(scene,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
  assert(child==0x1c0100000ull&&parent==0x1d8c05008ull&&extra==0x9d200000ull);
  assert(hwaoi_display_dimensions("3840x2160","1920x1080",output,scene));
- assert(hwaoi_display_pool_plan(scene,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
  assert(child==0x122f00000ull&&parent==0x13ba05008ull&&!extra);
  assert(!hwaoi_display_dimensions("1920x1080","3840x2160",output,scene));
  for(unsigned i=0;i<2;i++) {
   assert(hwaoi_display_dimensions(names[i],NULL,output,scene));
-  assert(hwaoi_display_pool_plan(scene,NULL,&child,&parent,&extra));assert(!extra&&child==0x122f00000ull);
+  assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));assert(!extra&&child==0x122f00000ull);
  }
  assert(hwaoi_display_dimensions(names[2],NULL,output,scene));   // 1440p: 838 MiB per extra 1080p of pixels
- assert(hwaoi_display_pool_plan(scene,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
  assert(child==0x14ba00000ull&&parent==0x164505008ull&&extra==0x28c00000ull);
- assert(hwaoi_display_pool_plan(scene,"1",&child,&parent,&extra)&&extra==0x5d200000ull);
+ assert(hwaoi_display_pool_plan(scene,NULL,"1",&child,&parent,&extra)&&extra==0x5d200000ull);
  scene[0]=3840;scene[1]=2160;
- assert(hwaoi_display_pool_plan(scene,"0",&child,&parent,&extra)&&!extra);
- assert(hwaoi_display_pool_plan(scene,"5120",&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(scene,NULL,"0",&child,&parent,&extra)&&!extra);
+ assert(hwaoi_display_pool_plan(scene,NULL,"5120",&child,&parent,&extra));
  assert(child==0x140000000ull&&parent==0x158b05008ull&&extra==0x1d200000ull);
+ // 32:9: the scene's 2141 MiB and the 5120x2160 window's 32 MiB (three textures, 4 bytes a pixel) above the base
+ assert(hwaoi_display_dimensions("5120x1440",NULL,output,scene));
+ hwaoi_display_window(output,window);
+ assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
+ assert(child==0x1aac00000ull&&parent==0x1c3705008ull&&extra==0x87e00000ull);
+ unsigned game_window[2]={3840,2160};   // the game's own window adds nothing
+ assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
+ assert(hwaoi_display_pool_plan(scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);
  const char *invalid[]={"","2","yes","+1"};
- for(unsigned i=0;i<4;i++){child=1;parent=2;extra=3;assert(!hwaoi_display_pool_plan(scene,invalid[i],&child,&parent,&extra));
+ for(unsigned i=0;i<4;i++){child=1;parent=2;extra=3;assert(!hwaoi_display_pool_plan(scene,NULL,invalid[i],&child,&parent,&extra));
   assert(child==1&&parent==2&&extra==3);}
 }
 '''
@@ -443,6 +457,8 @@ int main(int argc,char **argv){
  assert(argc==2);if(!strcmp(argv[1],"bad")){resolution="3840x2161";res_heap_extra_bytes();return 1;}
  assert(!res_heap_extra_bytes());resolution="2560x1440";assert(res_heap_extra_bytes()==0x28c00000ull);
  resolution="3840x2160";assert(res_heap_extra_bytes()==0x9d200000ull);
+ resolution="5120x1440";assert(res_heap_extra_bytes()==0x87e00000ull);   /* 32:9: the scene's and the window's */
+ resolution="3840x2160";
  resolution="auto";assert(!res_heap_extra_bytes());                /* auto: the growth of the size it picked */
  auto_pick="2560x1440";assert(res_heap_extra_bytes()==0x28c00000ull);resolution="3840x2160";
  scene_override="1920x1080";assert(!res_heap_extra_bytes());scene_override=NULL;
@@ -483,6 +499,12 @@ int main(int argc,char **argv){
         self.assertEqual(child, 4655 * 1024 * 1024)
         self.assertEqual(parent, (4655 + 45 + 350) * 1024 * 1024 + 0x5008)
         self.assertEqual(parent - child, 395 * 1024 * 1024 + 0x5008)
+        # The presented window (GitHub #8, 32:9): each writer of the descriptor's largest window packs {3840, 2160}, and
+        # res_init writes page +0x90 for them
+        for pair in ((0x6fd25c, 0x6fd260), (0x6fd974, 0x6fd978), (0x19eb054, 0x19eb060)):
+            self.assertEqual(wide_constant(pair), 2160 << 32 | 3840)
+        text = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        self.assertIn("memcpy(page + 0x90, &window_dimensions, sizeof window_dimensions);", text)
 
 
 if __name__ == "__main__":
