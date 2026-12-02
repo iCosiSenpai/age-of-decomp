@@ -21,13 +21,12 @@ saves.
   It needs the game built again by this version. Thanks to @ahmadsultan1990 for the request (#8).
 
 ### Graphics
-- AMD Radeon cards and the Steam Deck: a shader that reads a buffer through one of several possible addresses read it
-  4 to 12 bytes too far when the buffer did not start at a multiple of 16 bytes. Age of Decomp hands those cards each
-  buffer at its exact address, and that part of the shader translator still counted from the address rounded down to
-  16, as NVIDIA's cards need. NVIDIA and Intel cards were not affected. Found while following a lead from Kirby Air
-  Riders Recomp's 0.2.4, which fixed the same kind of mismatch on NVIDIA. Not tested on a Radeon here, so whether it changes
-  the Radeon crashes (code 70) is not known yet: please report how it goes. The game's shaders are translated again
-  once after this update.
+- The shader translator no longer counts a storage buffer's address from a multiple of 16 bytes on AMD Radeon cards
+  and the Steam Deck, which take each buffer at its exact address; only a shader reaching a buffer through one of
+  several possible addresses did so. A check of all 95,655 of the game's shaders found none that takes that path, so
+  the game draws the same as before: it keeps a future one right. Found while following a lead from Kirby Air Riders
+  Recomp's 0.2.4, which fixed the same kind of mismatch on NVIDIA. The game's shaders are translated again once after
+  this update (a few seconds at the first start on the maintainer's PC).
 
 ### In-game menu
 - Opening the game's menu could end the game in the graphics driver when the menu needed larger buffers for what it
