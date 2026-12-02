@@ -1,5 +1,4 @@
 """Run the actual NVN queue/command wait code against a latched native backend."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,9 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CLANG = aod_toolchain.CLANG
-
-
+CLANG = aod_toolchain.GPU_CC
 @unittest.skipUnless(CLANG.is_file(), "project Clang is not installed")
 class QueueWaitSyncTests(unittest.TestCase):
     def test_native_fence_ordering_and_failure_paths(self):

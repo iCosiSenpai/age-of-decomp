@@ -1,5 +1,4 @@
 """Real Vulkan execution of the private UBO clone, with original synthetic bytes."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -96,7 +95,7 @@ int main(void){
 '''
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "local Vulkan toolchain required")
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(), "local Vulkan toolchain required")
 class SceneSharpnessGpuTests(unittest.TestCase):
     def test_gpu_written_source_tail_and_guards_are_preserved(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-scene-copy-gpu-") as folder:
@@ -105,10 +104,10 @@ class SceneSharpnessGpuTests(unittest.TestCase):
             path.write_text(source(), encoding="utf-8")
             built = subprocess.run([str(CC), "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                 "-I", str(ROOT / "runtime"), "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma"),
-                str(path), "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", str(folder / "fixture.exe")],
+                str(path), "-L", str(DEPS / "lib"), *aod_toolchain.VULKAN_LIBS, "-o", str(folder / ("fixture" + aod_toolchain.EXE))],
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            run = subprocess.run([str(folder / "fixture.exe")], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(folder / ("fixture" + aod_toolchain.EXE))], capture_output=True, text=True, timeout=30)
             aod_toolchain.skip_without_vulkan(self, run)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("399360 byte checks", run.stdout)

@@ -1,5 +1,4 @@
 """DLC (add-on content) installation from NUPs and folders, plus the native aoc.c mount/read path."""
-import os
 import hashlib
 from pathlib import Path
 import shutil

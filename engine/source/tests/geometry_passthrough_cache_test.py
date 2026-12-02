@@ -13,7 +13,6 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-import sys
 import unittest
 
 import geometry_passthrough_fixture as original

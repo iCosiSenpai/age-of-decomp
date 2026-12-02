@@ -1,6 +1,7 @@
 # HWAoI NCM 196608, exact main SHA256 checked by tools/hwaoi.py.
-# Configurable native output (16:9 and 21:9) and scene. Patch page +0x80: scene {u32 w,h},
-# +0x88: output {u32 w,h}, +0xa8: the 2D canvas {u32 w,1080} of the output's shape, +0xb8: f32 output_h/1080
+# Configurable native output (16:9, 21:9 and 32:9) and scene. Patch page +0x80: scene {u32 w,h},
+# +0x88: output {u32 w,h}, +0x90: the presented window's textures {u32 w,h} (3840x2160, or larger to hold a wider
+# output), +0xa8: the 2D canvas {u32 w,1080} of the output's shape, +0xb8: f32 output_h/1080
 # (set hwaoi_ui_canvas; +0xb0 is hwaoi_rate's u32), +0x3c: f32 the field-of-view factor (set fov), +0xc0: f32
 # {dx, 0, dx, 0} (set hwaoi_ui_quads), +0xd0: u64 the return address that marks the scene view's projection and
 # +0xe0: f32 {factor, 1.0} (set fov, the units' labels).
@@ -45,6 +46,20 @@ site hwaoi_display main 01e62d90 52808702 @page:x2 b9408c42
 # The window-context readback/copy region must follow its output texture too.
 site hwaoi_display main 01e63780 d280f008 @page:x8 f9404508
 site hwaoi_display main 01e6378c f2c08708 d503201f
+# The presented window. Its three textures (format 0x38, 32 MiB each) have the largest window size of the graphics
+# system's descriptor (0x1c8 bytes): {3840, 2160} packed at +0x1ac, the window part's +0x94 (the part is descriptor
+# +0x118, 0xa0 bytes, kept at the system's +0x42b0). main+6feed0 takes the part's copy, 6ff118 reads w = +0x94 and
+# h = +0x98, and the window (714460, nvnWindowBuilderSetTextures from main+b3c0) is made at that size; the game
+# presents the output's crop of it. Three places write the value: 6fd060's default descriptor (6fd25c), the system's
+# own default (6fd974, x26 = system +0x42b0) and this game's descriptor (19eb054, sp+0x70, the one 19eb1c4 passes to
+# 6fd060). Each takes page +0x90 instead: {3840, 2160} while the output fits in it (every 16:9 and 21:9 size: the
+# game's own value), as wide or as high as the output otherwise (5120x2160 at 5120x1440).
+site hwaoi_display main 006fd25c d281e00d @page:x13 f94049ad
+site hwaoi_display main 006fd260 f2c10e0d d503201f
+site hwaoi_display main 006fd974 d281e00a @page:x10 f940494a
+site hwaoi_display main 006fd978 f2c10e0a d503201f
+site hwaoi_display main 019eb054 d281e00b @page:x11 f940496b
+site hwaoi_display main 019eb060 f2c10e0b d503201f
 # Texture-storage pool: main+19eb098/09c -> descriptor+0x98 -> 6fd060's
 # stack+0x118 -> 7127c0, flags 0xa2, observed NVN size 0x122f00000.
 # Page +0x98 keeps that capacity for 720p..1440p; native 4K uses its measured

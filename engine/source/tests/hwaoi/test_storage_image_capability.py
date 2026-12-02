@@ -16,8 +16,8 @@ from xlate_smoke import EXIT, SCHED, fragment_code, mov32i
 
 EXE = Path(os.environ.get("HWAOI_TEST_XLATE", str(ROOT / "work/build/hwaoi196608/xlate-managed-irbanks/totk_xlate.exe")))
 VAL = Path("F:/GCC/ucrt64/bin/spirv-val.exe")
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS / "include"
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS / "include"
 
 
 def instructions(data):
@@ -157,7 +157,7 @@ int main(void) {
 '''
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang and Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(), "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class StorageImageDeviceTests(unittest.TestCase):
     def test_actual_device_rejection_branch(self):
         with tempfile.TemporaryDirectory(prefix="image-feature-") as tmp:

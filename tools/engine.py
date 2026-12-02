@@ -188,17 +188,16 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def fetch(name: str) -> Path:
-    """Pinned download into .cache/downloads (resumable), verified against its SHA-256."""
-    url, want, *named = PINS[name]
-    DL.mkdir(parents=True, exist_ok=True)
-    path = DL / (named[0] if named else urllib.parse.unquote(url.rsplit("/", 1)[1]))
-    if path.is_file() and sha256(path) == want:
-        return path
-    if path.is_file():
-        log(f"{path.name}: not the pinned file, downloading again")
-        path.unlink()
-    part = path.with_name(path.name + ".part")
+# A download that fails, or ends in a file that is not the pinned one, is tried again from a fresh request: GitHub's
+# release CDN answered HTTP 618 "jwt:expired" for ninja-win.zip in two CI runs on 2026-12-01, and the same address
+# worked when the job ran again (a new request gets a newly signed address). A .part file left by a cut transfer is
+# resumed.
+FETCH_ATTEMPTS = 4
+FETCH_WAIT_S = 3.0
+
+
+def download(url: str, part: Path) -> None:
+    """One request for url into part, resuming what part already holds when the server takes a range."""
     have = part.stat().st_size if part.is_file() else 0
     log(f"download {url}" + (f" (resuming at {have} bytes)" if have else ""))
     req = urllib.request.Request(url, headers={"User-Agent": "age-of-decomp-engine-tool",
@@ -210,14 +209,39 @@ def fetch(name: str) -> Path:
             with open(part, "ab" if have else "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
     except urllib.error.HTTPError as e:
-        if e.code != 416:
+        if e.code != 416:   # 416: the range starts at the end, so the .part file is whole already
             raise
-    part.replace(path)
-    got = sha256(path)
-    if got != want:
+
+
+def fetch(name: str) -> Path:
+    """Pinned download into .cache/downloads (resumable, tried again on failure), verified against its SHA-256."""
+    url, want, *named = PINS[name]
+    DL.mkdir(parents=True, exist_ok=True)
+    path = DL / (named[0] if named else urllib.parse.unquote(url.rsplit("/", 1)[1]))
+    if path.is_file() and sha256(path) == want:
+        return path
+    if path.is_file():
+        log(f"{path.name}: not the pinned file, downloading again")
         path.unlink()
-        die(f"{path.name}: sha256 {got}, pinned {want}; deleted, run again")
-    return path
+    part = path.with_name(path.name + ".part")
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        try:
+            download(url, part)
+        except (urllib.error.URLError, OSError) as e:   # HTTPError, a refused or cut connection, a timeout
+            if attempt == FETCH_ATTEMPTS or getattr(e, "code", None) == 404:
+                die(f"{path.name}: download failed ({e})" + (f" after {attempt} attempts" if attempt > 1 else ""))
+            log(f"{path.name}: download failed ({e}); trying again ({attempt + 1} of {FETCH_ATTEMPTS})")
+            time.sleep(FETCH_WAIT_S * attempt)
+            continue
+        part.replace(path)
+        got = sha256(path)
+        if got == want:
+            return path
+        path.unlink()
+        if attempt == FETCH_ATTEMPTS:
+            die(f"{path.name}: sha256 {got}, pinned {want}; deleted, run again")
+        log(f"{path.name}: sha256 {got}, pinned {want}; downloading it again from the start")
+    raise AssertionError("unreachable")
 
 
 def unpack(name: str) -> Path:
@@ -1028,7 +1052,7 @@ def main() -> None:
     g.add_argument("--out", default=str(ROOT / "work" / ("game" if WIN else "game-linux")))
     g.add_argument("--jobs", type=int, default=0)
     g.add_argument("--resolution", default="auto", choices=("auto", "1280x720", "1920x1080", "2560x1440", "3840x2160",
-                                                          "2560x1080", "3440x1440", "3840x1600"))
+                                                          "2560x1080", "3440x1440", "3840x1600", "5120x1440"))
     sub.add_parser("status")
     args = ap.parse_args()
     {"toolchain": cmd_toolchain, "translator": cmd_translator, "stage": cmd_stage, "game": cmd_game,

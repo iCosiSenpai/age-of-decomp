@@ -264,6 +264,26 @@ class CandidateTest(unittest.TestCase):
             else:
                 self.assertIn((-job['sbuf_align']) & 0xffffffff, constants)
 
+    def test_legacy_paths_round_only_for_an_aligning_host(self):
+        # Without storage candidates Ryujinx's own paths run, and its multi-target path rounds the base down by the
+        # accessor's alignment for every draw: without sbuf_align the host binds the exact base (lead 0), so nothing may
+        # round it (a 16 there read 4 to 12 bytes past a base that is not 16-aligned on AMD's drivers and RADV).
+        # two_base_bytes reaches that path (a load from one of two pointers); the translator before this check rounded
+        # the exact job by 16 there. A unique base (shader_bytes) takes the single-target path, which never rounded it.
+        exact = packet('legacy_exact', original.two_base_bytes())
+        del exact['sbuf_align']
+        rounded = packet('legacy_16', original.two_base_bytes(), sbuf_align=16)
+        self.translate([exact, rounded])
+        for job in (exact, rounded):
+            pairs = sorted(x['cb_offset'] for x in self.reflection(job['key'])['sbufs'])
+            self.assertEqual(pairs, [4, 6, 8], "both of the load's pointers and the store's are storage buffers")
+            constants = {o[2] for op, o in instructions((args.out / (job['key'] + '.spv')).read_bytes())
+                         if op == 43 and len(o) == 3}
+            if job is exact:
+                self.assertNotIn((-16) & 0xffffffff, constants, 'an exact descriptor base is never rounded down')
+            else:
+                self.assertIn((-16) & 0xffffffff, constants)
+
     def test_unknown_versions_and_non_nvn2_compute_fail_closed(self):
         jobs = [packet('invalid_version_' + str(i), original.shader_bytes(True), storage_candidates_version=value)
                 for i, value in enumerate((-1, 2, 1.0, True, '1', None))]

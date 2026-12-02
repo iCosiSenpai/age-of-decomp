@@ -1,5 +1,4 @@
 """Expiring live diagnostic controls: original values and malformed/stale updates."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
+CC=aod_toolchain.GPU_CC
 sys.path.insert(0,str(ROOT/"tests"))
 from nvn2_compute_c0_test import function
 
@@ -43,7 +42,7 @@ int main(void) {
 '''
 
 
-@unittest.skipUnless(os.name=="nt" and CC.is_file(),"Windows Clang required")
+@unittest.skipUnless(CC.is_file(),"C compiler required (aod_toolchain.GPU_CC)")
 class InputFeedTests(unittest.TestCase):
     def test_actual_file_polling_baseline_expiry_and_bad_updates(self):
         body=function((ROOT/"runtime/input.c").read_text(encoding="utf-8"),"static void feed_apply(")

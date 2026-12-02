@@ -335,6 +335,13 @@ static void vk_down(void) {
     g_font_scale = 0;
 }
 
+// A failed Vulkan call of ImGui's (an allocation when video memory is short) is logged, the first eight times; the
+// frame's menu is then not drawn (imgui_impl_vulkan.cpp CreateOrResizeBuffer, GitHub #71). Before, nothing was checked.
+static void vk_result(VkResult r) {
+    static std::atomic<int> failures{0};
+    if (r < 0 && failures.fetch_add(1) < 8) rt_log("menu: a Vulkan call of the menu's drawing failed (%d): its frame is not drawn", (int)r);
+}
+
 static int vk_up(const MenuTarget *t) {
     if (g_vk_ok && g_vk_fmt == t->format) return 1;
     if (g_vk_ok) {   // the swapchain changed format: pipelines for the new one
@@ -355,6 +362,7 @@ static int vk_up(const MenuTarget *t) {
     ii.ImageCount = 4;   // vertex buffers rotate per recorded frame: more than gfx_present.c's 2 frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.UseDynamicRendering = true;
+    ii.CheckVkResultFn = vk_result;
     g_vk_fmt = t->format;
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -646,17 +654,19 @@ static void tip_next(UiTextId tip) {
 static void row_output_res(void) {
     if (RT_TARGET_HWAOI) {
         // auto: the screen's size as far as the graphics card's memory allows (resolution.c); the row names what it is
-        // and the 21:9 monitor sizes (hwaoi_display.h): the camera shows more at the sides, the interface keeps its shape
+        // and the 21:9 and 32:9 monitor sizes (hwaoi_display.h): the camera shows more at the sides, the interface
+        // keeps its shape
         static const char *const vals[] = {"auto", "1280x720", "1920x1080", "2560x1440", "3840x2160",
-                                           "2560x1080", "3440x1440", "3840x1600"};
+                                           "2560x1080", "3440x1440", "3840x1600", "5120x1440"};
         static char automatic[64];
         unsigned a[2];
         res_auto_size(a);
         snprintf(automatic, sizeof automatic, menu_text(UI_MENU_OUTPUT_RES_AUTO), a[0], a[1]);
         const char *names[] = {automatic, "1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160",
-                               "2560 × 1080 (21:9)", "3440 × 1440 (21:9)", "3840 × 1600 (21:9)"};
+                               "2560 × 1080 (21:9)", "3440 × 1440 (21:9)", "3840 × 1600 (21:9)",
+                               "5120 × 1440 (32:9)"};
         tip_next(UI_MENU_OUTPUT_RES_TIP);
-        opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 8, UI_MENU_OUTPUT_RES_DESC);
+        opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 9, UI_MENU_OUTPUT_RES_DESC);
         return;
     }
     static const char *const vals[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",

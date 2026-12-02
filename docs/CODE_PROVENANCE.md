@@ -98,7 +98,7 @@ could not settle).
 ### 1.5 Vendored by the menu (identical copies)
 | Local | Source | Method | Licence | Attribution |
 |---|---|---|---|---|
-| `runtime/third_party/imgui/` (13 files incl. `backends/imgui_impl_vulkan.*`) | ocornut/imgui `v1.91.9`, via LAS Recomp `third_party/imgui/` | git blob SHA-1 equal to the tag for every file; SHA-256 equal to LAS's copy | MIT, Copyright (c) 2014-2025 Omar Cornut | `LICENSE.txt` kept; engine notices row; our notices row |
+| `runtime/third_party/imgui/` (13 files incl. `backends/imgui_impl_vulkan.*`) | ocornut/imgui `v1.91.9`, via LAS Recomp `third_party/imgui/` | git blob SHA-1 equal to the tag for every file but `backends/imgui_impl_vulkan.cpp`, changed in 0.3.9 for GitHub #71 (`CreateOrResizeBuffer` fails without keeping freed handles, `RenderDrawData` then draws nothing; marked "Age of Decomp"); SHA-256 of the others equal to LAS's copy | MIT, Copyright (c) 2014-2025 Omar Cornut | `LICENSE.txt` kept; engine notices row; our notices row |
 | `runtime/ui/fonts/Roboto-Medium.ttf` | imgui `v1.91.9` `misc/fonts/` (Google Roboto), via LAS Recomp | blob SHA-1 equal | Apache-2.0 | `fonts/LICENSE-Roboto.txt`; engine notices row |
 All are in the Windows bundle and zip (`engine/source/runtime/...`, licence files included).
 

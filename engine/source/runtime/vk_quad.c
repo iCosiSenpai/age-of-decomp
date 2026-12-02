@@ -54,6 +54,8 @@ static void block_done(void *arg) {
     // Age of Decomp: a record the conversion refused (status) or never wrote (marker) has drawn nothing, since its
     // header slot was zeroed before the dispatch: logged, not fatal. A player's RX 9070 XT stopped with code 70 on one
     // such record (marker 0) while fighting Beta Elite Constructs (GitHub #16); one missing draw beats a lost battle.
+    // In every later log with such lines (#16, #64) they came right before a lost device: callbacks had run for work the
+    // GPU never did, which vk_sync.c completion_main now stops before.
     static volatile int64_t failures;
     for (uint32_t i = 0; i < b->used; i++) {
         if (!b->submitted[i]) continue;

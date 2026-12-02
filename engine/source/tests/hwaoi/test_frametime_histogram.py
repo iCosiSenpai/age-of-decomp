@@ -13,8 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-
+CC = aod_toolchain.GPU_CC
 HEAD = r'''
 #include <stdint.h>
 #include <stdio.h>
@@ -134,7 +133,7 @@ def fixture_source():
     return HEAD + source[begin:end] + TAIL
 
 
-@unittest.skipUnless(CC.is_file(), "native clang fixture requires the Windows Clang (aod_toolchain.CLANG)")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class FrameTimeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

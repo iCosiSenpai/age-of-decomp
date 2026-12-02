@@ -13,15 +13,16 @@ static inline int hwaoi_native_wanted(const char *native_1080, const char *rende
     return !render_scale || strcmp(render_scale, "game") != 0;
 }
 
-// The game resolutions: 16:9 from 1280x720 to 3840x2160, and the 21:9 monitor sizes (GitHub #8). Every one fits in the
-// 3840x2160 texture the game presents from (its window crop is the output), and the camera takes the scene's own shape
-// (the renderer's +0x664 / +0x668), so a wider output shows more of the world at the sides; the 2D canvas follows the
-// output's shape at a height of 1080 (hwaoi_display_canvas), so the interface keeps its proportions.
+// The game resolutions: 16:9 from 1280x720 to 3840x2160, and the 21:9 and 32:9 monitor sizes (GitHub #8). The game
+// presents the output's crop of its window's textures (hwaoi_display_window), and the camera takes the scene's own
+// shape (the renderer's +0x664 / +0x668), so a wider output shows more of the world at the sides; the 2D canvas follows
+// the output's shape at a height of 1080 (hwaoi_display_canvas), so the interface keeps its proportions.
 static inline int hwaoi_display_size(const char *value, unsigned size[2]) {
     static const struct { const char *name; unsigned w, h; } presets[] = {
         {"1280x720", 1280, 720}, {"1920x1080", 1920, 1080},
         {"2560x1440", 2560, 1440}, {"3840x2160", 3840, 2160},
         {"2560x1080", 2560, 1080}, {"3440x1440", 3440, 1440}, {"3840x1600", 3840, 1600},
+        {"5120x1440", 5120, 1440},
     };
     for (unsigned i = 0; i < sizeof presets / sizeof *presets; i++) {
         if (value && !strcmp(value, presets[i].name)) {
@@ -40,6 +41,14 @@ static inline int hwaoi_display_dimensions(const char *output, const char *scene
     if (scene_override && (!hwaoi_display_size(scene_override, s) || s[0] > o[0] || s[1] > o[1])) return 0;
     out[0] = o[0]; out[1] = o[1]; scene[0] = s[0]; scene[1] = s[1];
     return 1;
+}
+
+// The size of the presented window's textures (set hwaoi_display, page +0x90): the game makes them 3840x2160, its
+// largest window, whatever the output, and presents the output's crop of them, so an output wider or higher than that
+// gets textures as wide or as high as itself (5120x2160 at 5120x1440); every 16:9 and 21:9 size keeps the game's own.
+static inline void hwaoi_display_window(const unsigned out[2], unsigned window[2]) {
+    window[0] = out[0] > 3840 ? out[0] : 3840;
+    window[1] = out[1] > 2160 ? out[1] : 2160;
 }
 
 // The 2D canvas the game lays its interface out on (set hwaoi_ui_canvas, page +0xa8) and the factor from canvas units to
@@ -74,15 +83,20 @@ static inline int hwaoi_display_fsr_scene(const unsigned out[2], const char *qua
 // Keep the original pool through 1080p and grow it for larger presets.
 // Reserve matching application memory for any increase in pool capacity.
 // The diagnostic override can set the capacity without changing game files.
-static inline int hwaoi_display_pool_plan(const unsigned scene[2], const char *override,
+static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigned window[2], const char *override,
                                           uint64_t *child, uint64_t *parent, uint64_t *application_extra) {
     // The render targets scale with the scene's pixel count: 838 MiB more per extra 1080p worth of pixels (3840x2160 is
     // 3 extra: 7169 MiB; 5632 MiB failed loading a stage and 6144 MiB was full after 15-20 minutes, when a movie's
     // 2 MiB surface found 1 MiB free in 27 blocks). The pool is address space until used (resident memory does not
     // grow); the ceiling is the guest heap window (memory.c HEAP_CAP 12 GiB, 9 GiB of it the base application pool).
+    // A window larger than the game's 3840x2160 (hwaoi_display_window) adds its three textures' extra pixels, 4 bytes
+    // each (format 0x38): 32 MiB at 5120x2160. Which pool they come from was not looked for; reserving them here only
+    // costs address space.
     uint64_t px = (uint64_t)scene[0] * scene[1], base_px = UINT64_C(1920) * 1080;
     uint64_t bytes = HWAOI_TEXTURE_POOL_BASE;
     if (px > base_px) bytes += ((UINT64_C(838) * (px - base_px)) / base_px) << 20;
+    uint64_t window_px = window ? (uint64_t)window[0] * window[1] : 0, game_window_px = UINT64_C(3840) * 2160;
+    if (window_px > game_window_px) bytes += ((window_px - game_window_px) * 3 * 4 + 0xfffff) & ~UINT64_C(0xfffff);
     if (bytes > (UINT64_C(7680) << 20)) bytes = UINT64_C(7680) << 20;
     if (override) {
         if (!strcmp(override, "1")) bytes = UINT64_C(6) << 30;

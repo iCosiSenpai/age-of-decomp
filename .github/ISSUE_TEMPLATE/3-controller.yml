@@ -32,4 +32,4 @@ body:
     validations: { required: true }
   - type: textarea
     id: logs
-    attributes: { label: Game log, description: "Lines starting with `input:` and `hid:` from the game-*.log.", render: text }
+    attributes: { label: Game log, description: "The game-*.log of that session (its `input:` and `hid:` lines matter here). Drag the file into this box." }

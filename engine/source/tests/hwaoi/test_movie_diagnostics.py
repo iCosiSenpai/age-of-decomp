@@ -1,5 +1,4 @@
 """Original native fixtures for bounded, behavior-preserving media diagnostics."""
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,9 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-
-
+CC = aod_toolchain.GPU_CC
 def function(text, signature):
     begin = text.index(signature)
     end = text.index("{", begin) + 1
@@ -22,7 +19,7 @@ def function(text, signature):
     return text[begin:end]
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Existing Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class MovieDiagnosticTests(unittest.TestCase):
     def test_romfs_results_and_demux_observers_preserve_behavior(self):
         rom = (ROOT / "runtime/romfs.c").read_text(encoding="utf-8")

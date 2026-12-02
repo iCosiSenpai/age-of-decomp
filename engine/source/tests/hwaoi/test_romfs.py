@@ -1,5 +1,4 @@
 """Synthetic NUP/cache/index tests, with a native storage-routing check."""
-import os
 import hashlib
 import json
 from dataclasses import replace

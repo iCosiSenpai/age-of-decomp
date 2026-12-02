@@ -1,5 +1,4 @@
 """Production metadata/attachment guards for optional indirect pass batching."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
-DEPS=aod_toolchain.DEPS / "include"
+CC=aod_toolchain.GPU_CC
+DEPS=aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0,str(ROOT/"tests"))
 from nvn2_compute_c0_test import function
 
@@ -53,7 +52,7 @@ int main(void){
 '''
 
 
-@unittest.skipUnless(os.name=="nt" and CC.is_file() and DEPS.is_dir(),"local Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),"C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class IndirectBatchScope(unittest.TestCase):
     def test_storage_writers_and_attachment_aliases_retain_barriers(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-indirect-scope-") as folder:

@@ -7,6 +7,52 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.3.9 (2026-12-02)
+
+The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
+does it by itself at the first start); the changes to the game itself below need that build. Setup keeps your settings and
+saves.
+
+### Game
+- A game resolution for 32:9 screens: 5120 × 1440. The game shows more of the world at the sides, not stretched; the
+  HUD and the menus keep their shape and stay in the 16:9 middle, and movies have black bars at the sides, as at 21:9.
+  The game drew its picture into a 3840 × 2160 image of its own, too narrow for 5120 pixels; that image is now made as
+  wide as the screen. Automatic picks 5120 × 1440 on a screen of that size when a dedicated graphics card has 16 GB.
+  It needs the game built again by this version. Thanks to @ahmadsultan1990 for the request (#8).
+
+### Graphics
+- The shader translator no longer counts a storage buffer's address from a multiple of 16 bytes on AMD Radeon cards
+  and the Steam Deck, which take each buffer at its exact address; only a shader reaching a buffer through one of
+  several possible addresses did so. A check of all 95,655 of the game's shaders found none that takes that path, so
+  the game draws the same as before: it keeps a future one right. Found while following a lead from Kirby Air Riders
+  Recomp's 0.2.4, which fixed the same kind of mismatch on NVIDIA. The game's shaders are translated again once after
+  this update (a few seconds at the first start on the maintainer's PC).
+
+### In-game menu
+- Opening the game's menu could end the game in the graphics driver when the menu needed larger buffers for what it
+  draws and the card could not give them: the menu then went on with memory it had already given back. Now that frame's
+  menu is left out and the game's log says why. The log @ApArtGirlBrock sent (#71, RX 6750 XT at 1440p, its video
+  memory full) ends at that place: thank you. Not tested on a Radeon here.
+
+### Linux and Steam Deck
+- *Memory on demand* set to *On* no longer stops the game at its start with code 70. Linux already gives the game its
+  memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the
+  game's log says so. Checked by building the engine on Linux; not played on Linux here.
+
+### Setup
+- A wrong file picked in RecompLauncher's setup is now named: the setup says which one (your game's .nup or the DLC
+  .nup) and why, so RecompLauncher can send you back to that file with the reason (on the file's row, in versions of
+  RecompLauncher after 0.90 Beta 70). A DLC file that is the game's own .nup, is no .nup or holds no DLC of the game
+  is now refused by that check, before the build starts.
+
+### Diagnostics
+- When the graphics card stops answering (code 70), the game now stops at once with the card's report, instead of
+  first finishing work the card never did. The log no longer shows "GPU QUADS indirect conversion not written" lines
+  then: they came from the crash, not before it. Found in the logs of @benkra66 (#16) and @LeePoseidon (#64). The
+  crashes themselves are still being worked on.
+- GitHub's report forms take the log file in their *Logs* box: drag the `game-*.log` into it. The box turned what was
+  written into a code block, and GitHub takes no files there. Thanks to @ApArtGirlBrock, who said so (#71).
+
 ## 0.3.8 (2026-12-01)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher

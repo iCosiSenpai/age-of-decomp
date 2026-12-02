@@ -2,7 +2,6 @@
 
 No shader translator, GPU, guest module or firmware is used.
 """
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,10 +12,8 @@ import aod_toolchain  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-
-
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
+CC = aod_toolchain.GPU_CC
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class ProgramBindTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

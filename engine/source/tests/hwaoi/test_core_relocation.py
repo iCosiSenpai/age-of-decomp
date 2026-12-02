@@ -15,9 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-
-
+CC = aod_toolchain.GPU_CC
 def function(source, signature):
     begin = source.index(signature)
     while ";" in source[begin:source.index("{", begin)]:
@@ -210,7 +208,7 @@ int main(void) {
 '''
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Existing Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class CoreRelocationTests(unittest.TestCase):
     def test_affinity_priority_stale_requests_and_safe_point_progress(self):
         kernel = (ROOT / "runtime/kernel.c").read_text(encoding="utf-8")

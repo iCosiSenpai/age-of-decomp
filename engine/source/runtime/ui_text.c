@@ -66,9 +66,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 #if RT_TARGET_HWAOI
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Automatic takes your screen's "
                                 "size when the graphics card has the memory for it. Higher sizes use more GPU time and "
-                                "video memory; Upscaling (below) is the lighter way to a sharp 4K picture. A 21:9 size "
-                                "shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. "
-                                "The window's size is a separate setting.",
+                                "video memory; Upscaling (below) is the lighter way to a sharp 4K picture. A 21:9 or "
+                                "32:9 size shows more of the world at the sides, while the HUD and menus stay in the "
+                                "16:9 middle. The window's size is a separate setting.",
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatic (%u × %u)",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Above 1920 x 1080 the game needs "
@@ -464,9 +464,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 #if RT_TARGET_HWAOI
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. «Автоматически» берёт размер вашего "
                                 "экрана, если у видеокарты хватает памяти. Большие размеры требуют больше времени GPU и "
-                                "видеопамяти; «Апскейлинг» (ниже) — более лёгкий путь к чёткой картинке 4K. Размер 21:9 "
-                                "показывает больше мира по бокам, а HUD и меню остаются в центральной части 16:9. "
-                                "Размер окна задаётся отдельно.",
+                                "видеопамяти; «Апскейлинг» (ниже) — более лёгкий путь к чёткой картинке 4K. Размер "
+                                "21:9 или 32:9 показывает больше мира по бокам, а HUD и меню остаются в центральной "
+                                "части 16:9. Размер окна задаётся отдельно.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
                                 "видеопамяти и времени GPU. Более широкий размер (21:9) расширяет обзор камеры и "
@@ -872,8 +872,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES] = "游戏分辨率",
 #if RT_TARGET_HWAOI
     [UI_MENU_OUTPUT_RES_DESC] = "游戏绘制画面与界面的尺寸。“自动”会在显卡显存足够时采用屏幕的尺寸。更高的尺寸会占用更多 "
-                                "GPU 时间和显存；下方的“超分辨率”是获得清晰 4K 画面更省资源的方式。21:9 尺寸会在两侧显示"
-                                "更多场景，HUD 与菜单保持在中间的 16:9 区域。窗口大小可单独设置。",
+                                "GPU 时间和显存；下方的“超分辨率”是获得清晰 4K 画面更省资源的方式。21:9 或 32:9 "
+                                "尺寸会在两侧显示更多场景，HUD 与菜单保持在中间的 16:9 区域。窗口大小可单独设置。",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "设置游戏画面与界面的绘制尺寸。高于 1920 x 1080 会增加显存与 GPU 开销。21:9 等宽屏比例会扩大视野并将 HUD 移到屏幕角落，16:10 等较高比例会将 HUD 移向上下边缘。",
 #endif
@@ -1388,8 +1388,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Automatica usa quella del tuo "
                                 "schermo se la scheda video ha la memoria che serve. Dimensioni maggiori usano più tempo "
                                 "GPU e memoria video; Upscaling (sotto) è il modo più leggero per un'immagine 4K nitida. "
-                                "Una dimensione 21:9 mostra più mondo ai lati, mentre HUD e menu restano nella parte "
-                                "centrale 16:9. La dimensione della finestra è un'impostazione a parte.",
+                                "Una dimensione 21:9 o 32:9 mostra più mondo ai lati, mentre HUD e menu restano nella "
+                                "parte centrale 16:9. La dimensione della finestra è un'impostazione a parte.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Oltre 1920 x 1080 serve più "
                                 "memoria video e tempo GPU. Un formato più largo (21:9) amplia la visuale e sposta "

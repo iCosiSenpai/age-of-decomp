@@ -9,7 +9,8 @@
 //!   cli info
 //!
 //! `prepare` prints `progress <0..1> <text>` lines on stdout (RecompLauncher protocol) and the engine's own output on
-//! stderr; exit 0 = built. Exit codes: 2 bad arguments, 3 wrong game file, 4 build failed, 5 cancelled.
+//! stderr; exit 0 = built. Exit codes: 2 bad arguments, 3 wrong game or DLC file, 4 build failed, 5 cancelled. A wrong
+//! file is also named on stdout as `wrong-input nup|dlc <reason>` (RecompLauncher's Easy Setup sends that row back).
 //! `--fetch-frame-gen` (RecompLauncher's setup option "NVIDIA frame generation") also downloads NVIDIA's
 //! `nvngx_dlssg.dll` from NVIDIA's DLSS repository into `<data>/ngx`, and only together with
 //! `--accept-nvidia-license`: ticking the option is the player accepting NVIDIA's licence. A download that fails does
@@ -46,6 +47,43 @@ fn verify(game: &str, update: Option<&str>) -> Result<aod_nup::profile::Report, 
     let nup = aod_nup::Nup::open(game).map_err(|e| e.to_string())?;
     let upd = update.map(aod_nup::Nup::open).transpose().map_err(|e| e.to_string())?;
     aod_nup::profile::check(&nup, upd.as_ref(), &aod_nup::profile::GameProfile::hwaoi()).map_err(|e| e.to_string())
+}
+
+/// RecompLauncher's Easy Setup sends a file the player picked back to them, marked wrong with the reason, when the
+/// setup step prints `wrong-input <id> <reason>` and then fails (its docs/SETUP-INPUTS.md, "Saying which file is
+/// wrong"; `<id>` is the manifest input's). Printed before the lines that say why, so that the reason stays the last
+/// line launchers without it show.
+fn say_wrong_input(id: &str, reason: &str) {
+    println!("wrong-input {id} {reason}");
+    let _ = std::io::stdout().flush();
+}
+
+/// The reason Easy Setup shows on the copy's row, from the first check the player's NUP failed.
+fn nup_problem(report: &aod_nup::profile::Report) -> &'static str {
+    match report.steps.iter().find(|s| !s.ok).map(|s| s.id) {
+        Some("title") => "This .nup holds another game, not Hyrule Warriors: Age of Imprisonment.",
+        Some("version") => "This .nup does not have update 1.0.3 (NCM 196608), which Age of Decomp needs.",
+        Some("base") => "This .nup has no base game.",
+        Some("exefs") => "The game code in this .nup is not that of update 1.0.3.",
+        Some("romfs") => "The game files in this .nup are incomplete or not those of update 1.0.3.",
+        _ => "This is not the supported build: the base game and update 1.0.3 (NCM 196608) are needed.",
+    }
+}
+
+/// Why the file picked as DLC cannot be used, before the build starts (the engine's own `inspect_dlc_nup` checks
+/// the same again): the game's own .nup, a file that is no .nup, or a .nup without the game's add-ons.
+fn dlc_problem(dlc: &str, game: &str) -> Option<String> {
+    let same = matches!((std::fs::canonicalize(dlc), std::fs::canonicalize(game)), (Ok(a), Ok(b)) if a == b);
+    if same {
+        return Some("This is the game's .nup: choose your DLC dump, or leave DLC empty (DLC inside the game's .nup is read from it).".into());
+    }
+    let nup = match aod_nup::Nup::open(dlc) {
+        Ok(nup) => nup,
+        Err(e) => return Some(format!("Age of Decomp cannot read this file as a .nup ({e}).")),
+    };
+    let game_id = aod_nup::profile::GameProfile::hwaoi().title_id();
+    (aod_nup::profile::game_addons(nup.packages(), game_id) == 0)
+        .then(|| "This .nup holds no DLC of Hyrule Warriors: Age of Imprisonment.".into())
 }
 
 /// Runs one command (`args` without the program's name; a leading `cli` is skipped) and returns the exit code.
@@ -136,6 +174,7 @@ fn prepare_cmd(args: &[String]) -> i32 {
     match verify(&game, update.as_deref()) {
         Ok(r) if r.ok => {}
         Ok(r) => {
+            say_wrong_input("nup", nup_problem(&r));
             for s in r.steps.iter().filter(|s| !s.ok) {
                 eprintln!("check {}: {}", s.id, s.detail);
             }
@@ -143,9 +182,15 @@ fn prepare_cmd(args: &[String]) -> i32 {
             return 3;
         }
         Err(e) => {
+            say_wrong_input("nup", &format!("Age of Decomp cannot read this file as a .nup ({e})."));
             eprintln!("{e}");
             return 3;
         }
+    }
+    if let Some(reason) = dlc.as_deref().and_then(|d| dlc_problem(d, &game)) {
+        say_wrong_input("dlc", &reason);
+        eprintln!("DLC: {reason}");
+        return 3;
     }
     let job = prepare::Job {
         nup: PathBuf::from(&game),
@@ -225,6 +270,47 @@ mod tests {
         assert_eq!(catalogue, engine);
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(prepare_cmd(&args(&["prepare", "--game", "a.nup", "--out", "out", "--resolution", "1366x768"])), 2);
+    }
+
+    #[test]
+    fn a_wrong_copy_gets_the_reason_of_its_first_failed_check() {
+        let report = |failed: &[&'static str]| aod_nup::profile::Report {
+            ok: failed.is_empty(),
+            title_id: String::new(),
+            versions: vec![],
+            has_base: true,
+            has_update: true,
+            addons: 0,
+            build_id: None,
+            romfs_files: 0,
+            romfs_bytes: 0,
+            steps: ["title", "version", "base", "exefs", "romfs"]
+                .iter()
+                .map(|id| aod_nup::profile::Step { id, ok: !failed.contains(id), detail: String::new() })
+                .collect(),
+        };
+        assert!(nup_problem(&report(&["title", "version"])).contains("another game"));
+        assert!(nup_problem(&report(&["version", "exefs"])).contains("update 1.0.3"));
+        assert!(nup_problem(&report(&["base"])).contains("no base game"));
+        assert!(nup_problem(&report(&["exefs"])).contains("game code"));
+        assert!(nup_problem(&report(&["romfs"])).contains("game files"));
+        for id in ["title", "version", "base", "exefs", "romfs"] {
+            assert!(!nup_problem(&report(&[id])).contains('\n'), "one line for Easy Setup's row");
+        }
+    }
+
+    #[test]
+    fn a_wrong_dlc_file_is_refused_before_the_build() {
+        let dir = std::env::temp_dir().join(format!("aod-cli-dlc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let game = dir.join("game.nup");
+        let other = dir.join("notes.nup");
+        std::fs::write(&game, b"not read here").unwrap();
+        std::fs::write(&other, b"this is no NUP").unwrap();
+        let (game, other) = (game.to_string_lossy().into_owned(), other.to_string_lossy().into_owned());
+        assert!(dlc_problem(&game, &game).is_some_and(|r| r.contains("the game's .nup")));
+        assert!(dlc_problem(&other, &game).is_some_and(|r| r.contains("cannot read this file")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

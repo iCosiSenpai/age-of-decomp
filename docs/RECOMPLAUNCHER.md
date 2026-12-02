@@ -40,7 +40,12 @@ In a console, run `aod-cli.exe`, which takes the same commands. The profile asks
 input `nup` (`{input:nup}`): named inputs are RecompLauncher's one way to ask for a file from 0.90 beta 68 on, and its
 top-level `game` section is deprecated there (beta 65 and 66 refused a `game` section next to named inputs: "That
 copy didn't work: Choose your copy of the game first"). The setup step checks the file itself first (modules and
-resource inventory) and stops with exit 3 and the reason, which RecompLauncher shows as the setup's error. The game
+resource inventory) and stops with exit 3 and the reason, which RecompLauncher shows as the setup's error; a DLC
+file that is the game's own .nup, no .nup or a .nup without the game's add-ons stops it the same way before the build.
+The wrong file is also named on stdout as `wrong-input nup <reason>` or `wrong-input dlc <reason>` before those lines:
+RecompLauncher's Easy Setup after beta 70 then sends that row back to the player with the reason (its SETUP-INPUTS.md,
+"Saying which file is wrong"). DLC inside the player's .nup needs no DLC file: RecompLauncher shows it as included and
+leaves `--dlc=` out, and the build installs the add-ons of the game's .nup. The game
 reads the player's NUP while it plays, so `start` passes it too. `--game` may point to the copy's new place; it must be
 the copy of the build (same header, TOC and size), and the game then reads it there. Exit 64 means the build is
 absent/incomplete; exit 65 means the player's NUP is missing or is another file. Updates preserve player settings and

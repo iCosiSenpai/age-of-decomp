@@ -1,5 +1,4 @@
 """The picture's colour adjustment follows a named profile even when only its name is in hwaoi.ini."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
+CC = aod_toolchain.GPU_CC
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class ColorPresetTests(unittest.TestCase):
     def test_named_profiles_set_the_four_values(self):
         adjusting = function((ROOT / "runtime/vk_color.c").read_text(encoding="utf-8"), "static int adjusting(")
