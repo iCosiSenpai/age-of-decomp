@@ -20,6 +20,15 @@ saves.
   wide as the screen. Automatic picks 5120 × 1440 on a screen of that size when a dedicated graphics card has 16 GB.
   It needs the game built again by this version. Thanks to @ahmadsultan1990 for the request (#8).
 
+### Graphics
+- AMD Radeon cards and the Steam Deck: a shader that reads a buffer through one of several possible addresses read it
+  4 to 12 bytes too far when the buffer did not start at a multiple of 16 bytes. Age of Decomp hands those cards each
+  buffer at its exact address, and that part of the shader translator still counted from the address rounded down to
+  16, as NVIDIA's cards need. NVIDIA and Intel cards were not affected. Found while following a lead from Kirby Air
+  Riders Recomp's 0.2.4, which fixed the same kind of mismatch on NVIDIA. Not tested on a Radeon here, so whether it changes
+  the Radeon crashes (code 70) is not known yet: please report how it goes. The game's shaders are translated again
+  once after this update.
+
 ### Linux and Steam Deck
 - *Memory on demand* set to *On* no longer stops the game at its start with code 70. Linux already gives the game its
   memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the

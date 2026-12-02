@@ -248,10 +248,14 @@ static class SwshXlate
         // Host answers for GPUs other than the RX 9070 (runtime/vk_caps.c); absent from the job they keep Ryujinx's defaults.
         // "sbuf_align": n: the host binds each storage buffer at its guest address rounded down to n (minStorageBufferOffsetAlignment
         // above 4), so storage offsets count from there (Ryujinx's unaligned path; the multi-target path uses n too).
+        // Without it the host binds each buffer at its exact guest address (runtime/vk_exec_draw.c ssbo_info, lead 0), so the
+        // alignment is 1: Ryujinx's multi-target path rounds the base down by this value whether or not the draw is unaligned,
+        // and Ryujinx's own default of 16 made it address a buffer whose base is not 16-aligned 4 to 12 bytes too far on a
+        // host that reports 4 (AMD, Steam Deck), while the inline and guarded paths read the exact base there.
         public bool QueryHasUnalignedStorageBuffer() => _job["sbuf_align"] is JsonNode;
         public bool QueryStorageBufferRuntimeCandidates() => StorageCandidatesVersion == 1;
         public bool QueryHostSupportsStorageBufferArrayLength() => true;
-        public int QueryHostStorageBufferOffsetAlignment() => _job["sbuf_align"] is JsonNode n ? (int)n : 16;
+        public int QueryHostStorageBufferOffsetAlignment() => _job["sbuf_align"] is JsonNode n ? (int)n : 1;
         // "subgroup": n: lanes per subgroup when the host cannot pin 32 (AMD GCN/Vega run 64): ballots and votes span n lanes.
         public int QueryHostSubgroupSize() => _job["subgroup"] is JsonNode n ? (int)n : 32;
         // The translator's own warnings (a global access with no storage buffer found, ...), with DMSH_STACK set.
