@@ -4,7 +4,6 @@ The consumer is held until the helper returns. A raw vkCmdUpdateBuffer bypass
 then runs before queued CopyBuffer and its data is overwritten deterministically.
 No game, ROM or active process is used.
 """
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_scene_sharpness_gpu as direct
 
@@ -24,12 +23,10 @@ def source():
     text = direct.source()
     for call in ("CopyBuffer", "PipelineBarrier2", "UpdateBuffer"):
         text = text.replace("#undef vkCmd" + call + "\n", "")
-    text = text.replace('#include "vk_exec.h"', '#include <windows.h>\n#include "platform/platform.h"\n#include "vk_exec.h"')
+    text = text.replace('#include "vk_exec.h"', aod_toolchain.GPU_SHIM_HEAD + '#include "platform/platform.h"\n#include "vk_exec.h"')
     support = r'''
-// Minimal real Windows thread/event providers for the original recorder TU.
+// Real thread and event providers (aod_toolchain.GPU_SHIM_THREADS) for the original recorder TU.
 // Only its first consumer start is held; no thread or API of a game is touched.
-struct PlatThread {HANDLE handle;PlatThreadFn fn;void *argument;};
-static HANDLE consumer_gate;
 unsigned rt_trace;
 VkCaps vk_caps;
 const char *cfg_get(const char *key){(void)key;return NULL;}
@@ -44,25 +41,7 @@ void rt_log(const char *format,...){(void)format;}
 void vk_crumb(VkCommandBuffer cb,int kind,uint64_t value){(void)cb;(void)kind;(void)value;}
 void plat_thread_priority(int priority){(void)priority;}
 int plat_thread_priority_get(void){return 0;}
-void plat_yield(void){SwitchToThread();}
-uint64_t plat_now_ns(void){return GetTickCount64()*1000000ull;}
-void plat_event_init(PlatEvent *e,int manual,int initial){
-    memset(e,0,sizeof *e);e->m.p=CreateEvent(NULL,manual,initial,NULL);CHECK(e->m.p);
-}
-void plat_event_set(PlatEvent *e){CHECK(SetEvent((HANDLE)e->m.p));}
-int plat_event_wait_ns(PlatEvent *e,uint64_t ns){
-    DWORD result=WaitForSingleObject((HANDLE)e->m.p,(DWORD)((ns+999999)/1000000));
-    CHECK(result==WAIT_OBJECT_0 || result==WAIT_TIMEOUT);return result==WAIT_OBJECT_0;
-}
-static DWORD WINAPI begin_consumer(void *raw){
-    PlatThread *t=raw;CHECK(WaitForSingleObject(consumer_gate,10000)==WAIT_OBJECT_0);t->fn(t->argument);return 0;
-}
-PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){
-    (void)name;CHECK(!consumer_gate);consumer_gate=CreateEvent(NULL,TRUE,FALSE,NULL);CHECK(consumer_gate);
-    PlatThread *t=calloc(1,sizeof *t);CHECK(t);t->fn=fn;t->argument=arg;
-    t->handle=CreateThread(NULL,0,begin_consumer,t,0,NULL);CHECK(t->handle);return t;
-}
-'''
+''' + aod_toolchain.GPU_SHIM_THREADS
     text = text.replace('int main(void){', support + '\nint main(void){')
     text = text.replace('const uint32_t params[]={0x3ecccccd,0x36663666};',
                         'uint32_t params[]={0x3ecccccd,0x36663666};const uint32_t expected_params[]={0x3ecccccd,0x36663666};')
@@ -72,7 +51,7 @@ PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){
                         '''  CHECK(copy.buffer==destination&&copy.offset==OFF&&copy.range==ranges[test]);
   // The packet must own params after returning, including while consumption is held.
   params[0]=0xdeadbeef;params[1]=0x12345678;
-  CHECK(SetEvent(consumer_gate));''')
+  open_consumer_gate();''')
     text = text.replace('vkCmdPipelineBarrier2(ex.cb,&dep);VK(vkEndCommandBuffer(ex.cb));',
                         'vkCmdPipelineBarrier2(ex.cb,&dep);if(!rec_end_cb(ex.cb,0,0))VK(vkEndCommandBuffer(ex.cb));')
     text = text.replace('((const unsigned char*)params)[k-OFF]',
@@ -80,7 +59,7 @@ PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){
     return text
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "local Vulkan toolchain required")
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(), "local Vulkan toolchain required")
 class SceneSharpnessRecorderGpu(unittest.TestCase):
     def test_real_recorder_orders_clone_and_freezes_update_payload(self):
         base = ROOT / "build/test/scene-sharpness-recorder-gpu"
@@ -89,19 +68,19 @@ class SceneSharpnessRecorderGpu(unittest.TestCase):
             folder=Path(temporary).resolve()
             self.assertTrue(folder.is_relative_to(base.resolve()))
             path=folder/"fixture.c"
-            command=[str(CC),"-O2","-Wall","-Wextra","-Werror","-Wno-missing-field-initializers",
+            command=[str(CC),"-O2","-Wall","-Wextra","-Werror","-Wno-missing-field-initializers","-march=x86-64-v3",
                 "-I",str(ROOT/"runtime"),"-I",str(DEPS/"include"),"-I",str(DEPS/"include/vma"),
-                str(path),str(ROOT/"runtime/vk_rec.c"),"-L",str(DEPS/"lib"),"-lvulkan-1","-o",str(folder/"fixture.exe")]
+                str(path),str(ROOT/"runtime/vk_rec.c"),"-L",str(DEPS/"lib"),*aod_toolchain.VULKAN_LIBS,"-o",str(folder/("fixture"+aod_toolchain.EXE))]
             active = source()
             disabled = active.replace('return 1;}\nint rt_ab', 'return 0;}\nint rt_ab')
-            disabled = disabled.replace('CHECK(SetEvent(consumer_gate));', '(void)consumer_gate;')
+            disabled = disabled.replace('open_consumer_gate();', '(void)consumer_gate;')
             old = active.replace('#include "vk_exec.h"', '#include "vk_exec.h"\n#undef vkCmdUpdateBuffer')
             for mode, fixture in (("queued", active), ("recorder-off", disabled), ("old-raw-update", old)):
                 with self.subTest(mode=mode):
                     path.write_text(fixture,encoding="utf-8")
                     built=subprocess.run(command,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=60)
                     self.assertEqual(built.returncode,0,built.stdout+built.stderr)
-                    run=subprocess.run([str(folder/"fixture.exe")],capture_output=True,text=True,timeout=30)
+                    run=subprocess.run([str(folder/("fixture"+aod_toolchain.EXE))],capture_output=True,text=True,timeout=30)
                     aod_toolchain.skip_without_vulkan(self,run)
                     if mode == "old-raw-update":
                         # The held consumer makes the old overwrite deterministic;

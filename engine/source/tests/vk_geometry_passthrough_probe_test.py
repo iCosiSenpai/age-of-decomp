@@ -8,7 +8,6 @@ the separate --probe-vkgeometry-passthrough GPU check.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess

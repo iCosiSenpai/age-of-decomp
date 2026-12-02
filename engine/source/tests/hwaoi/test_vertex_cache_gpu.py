@@ -1,5 +1,4 @@
 """Actual GPU byte equality, source mutations and bounded read-only snapshot lifetimes."""
-import os
 from pathlib import Path
 import subprocess,sys,tempfile,unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
@@ -7,7 +6,7 @@ import aod_toolchain  # noqa: E402
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/hwaoi'))
 import test_gpu_quads as harness
-CC=aod_toolchain.CLANG;DEPS=aod_toolchain.DEPS   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
+CC=aod_toolchain.GPU_CC;DEPS=aod_toolchain.GPU_DEPS   # HWAOI_TEST_DEPS: a deps tree with include/ and lib/
 
 def real_vma_harness():
     base=harness.source(False)
@@ -228,20 +227,20 @@ static void grow(void **p,int *cap,size_t n){(void)p;(void)cap;(void)n;CHECK(0);
 '''
     return '#include "platform/platform.h"\n#include "vk_exec.h"\n#undef vkCmdCopyBuffer\n#undef vkCmdPipelineBarrier2\n'+support+constants+extra+function(memory,'void *vk_staging(')+setup+main
 
-@unittest.skipUnless(os.name=='nt' and CC.is_file(),'Windows Vulkan required')
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(),'local Vulkan toolchain required')
 class VertexCacheGpuTests(unittest.TestCase):
     def run_fixture(self,code):
         with tempfile.TemporaryDirectory(prefix='hwaoi-vertex-cache-') as temp:
-            folder=Path(temp);path=folder/'fixture.c';path.write_text(code,encoding='utf-8');exe=folder/'fixture.exe'
+            folder=Path(temp);path=folder/'fixture.c';path.write_text(code,encoding='utf-8');exe=folder/('fixture'+aod_toolchain.EXE)
             allocator=folder/'vma.o'
-            result=subprocess.run([str(CC.with_name('clang++.exe')),'-O2','-DNDEBUG','-I',str(DEPS/'include'),
+            result=subprocess.run([str(aod_toolchain.GPU_CXX),'-O2','-DNDEBUG','-I',str(DEPS/'include'),
                 '-I',str(DEPS/'include/vma'),'-c',str(ROOT/'runtime/vk_vma.cpp'),'-o',str(allocator)],
                 capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             result=subprocess.run([str(CC),'-O2','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers',
                 '-I',str(ROOT/'runtime'),'-I',str(DEPS/'include'),'-I',str(DEPS/'include/vma'),str(path),
                 str(allocator),'-static-libgcc','-Wl,-Bstatic','-lstdc++','-Wl,-Bdynamic',
-                '-L',str(DEPS/'lib'),'-lvulkan-1','-o',str(exe)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=60)
+                '-L',str(DEPS/'lib'),*aod_toolchain.VULKAN_LIBS,'-o',str(exe)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             result=subprocess.run([str(exe),'good'],cwd=folder,env=aod_toolchain.vulkan_env(),capture_output=True,text=True,
                 encoding='utf-8',errors='replace',timeout=30)
@@ -284,7 +283,7 @@ int main(void){
 }
 '''
         with tempfile.TemporaryDirectory(prefix='hwaoi-headroom-') as temp:
-            path=Path(temp)/'fixture.c';path.write_text(code,encoding='utf-8');exe=Path(temp)/'fixture.exe'
+            path=Path(temp)/'fixture.c';path.write_text(code,encoding='utf-8');exe=Path(temp)/('fixture'+aod_toolchain.EXE)
             built=subprocess.run([str(CC),'-O2','-Wall','-Wextra','-Werror','-I',str(ROOT/'runtime'),
                 '-I',str(DEPS/'include'),'-I',str(DEPS/'include/vma'),str(path),'-o',str(exe)],
                 capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30)

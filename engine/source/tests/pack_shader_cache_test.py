@@ -82,7 +82,7 @@ class PackTest(unittest.TestCase):
         self.assertEqual(got[(1, b)], b'\x03\x02\x23\x07spirvb')
 
     def test_malformed_files_are_skipped_or_replaced_by_the_packed_copy(self):
-        a = self.shader('a')
+        self.shader('a')
         psc.pack(self.cache)
         (self.cache / f'{name("usea")}.use').write_bytes(b'short')   # bad loose copy: the packed one stays
         (self.cache / f'{name("bad")}.use').write_bytes(b'short')    # bad and nowhere else: skipped

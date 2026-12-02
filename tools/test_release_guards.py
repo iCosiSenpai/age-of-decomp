@@ -1,4 +1,7 @@
+import hashlib
+import io
 import json
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -73,6 +76,82 @@ class StageGuardTests(unittest.TestCase):
         for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/x.py"):
             self.assertNotEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertNotEqual(engine.engine_revision({**base, "source/recomp/new.py": "8"}), rev)
+
+
+class FetchTests(unittest.TestCase):
+    """engine.fetch: a failed download, or a file that is not the pinned one, is tried again (CI on 2026-12-01)."""
+
+    GOOD = b"pinned bytes"
+
+    def pins(self, root: Path):
+        pin = ("https://example.invalid/x.zip", hashlib.sha256(self.GOOD).hexdigest())
+        return patch.multiple(engine, DL=root, PINS={"x": pin}, FETCH_WAIT_S=0)
+
+    def writes(self, data: bytes):
+        def download(url, part):
+            part.write_bytes(data)
+        return download
+
+    @staticmethod
+    def fails(code=None):
+        def download(url, part):
+            if code is None:
+                raise urllib.error.URLError("connection reset")
+            raise urllib.error.HTTPError(url, code, "jwt:expired", {}, None)
+        return download
+
+    def run_fetch(self, *steps):
+        calls = iter(steps)
+        with tempfile.TemporaryDirectory() as tmp, self.pins(Path(tmp)), \
+                patch.object(engine, "download", side_effect=lambda url, part: next(calls)(url, part)) as dl, \
+                patch.object(engine, "log"):
+            try:
+                path = engine.fetch("x")
+                return path.read_bytes(), dl.call_count, sorted(f.name for f in Path(tmp).iterdir())
+            except SystemExit:
+                return None, dl.call_count, sorted(f.name for f in Path(tmp).iterdir())
+
+    def test_a_failed_download_is_tried_again(self):
+        data, calls, files = self.run_fetch(self.fails(), self.fails(618), self.writes(self.GOOD))
+        self.assertEqual((data, calls, files), (self.GOOD, 3, ["x.zip"]))
+
+    def test_a_file_that_is_not_the_pinned_one_is_downloaded_again(self):
+        data, calls, files = self.run_fetch(self.writes(b"cut"), self.writes(self.GOOD))
+        self.assertEqual((data, calls, files), (self.GOOD, 2, ["x.zip"]))
+
+    def test_a_missing_file_is_not_asked_for_again(self):
+        data, calls, _ = self.run_fetch(self.fails(404), self.writes(self.GOOD))
+        self.assertEqual((data, calls), (None, 1))
+
+    def test_it_stops_after_the_last_attempt_and_keeps_no_wrong_file(self):
+        data, calls, files = self.run_fetch(*[self.writes(b"wrong")] * engine.FETCH_ATTEMPTS)
+        self.assertEqual((data, calls, files), (None, engine.FETCH_ATTEMPTS, []))
+        data, calls, _ = self.run_fetch(*[self.fails(618)] * engine.FETCH_ATTEMPTS)
+        self.assertEqual((data, calls), (None, engine.FETCH_ATTEMPTS))
+
+    def test_download_resumes_a_part_file_when_the_server_takes_the_range(self):
+        class Answer(io.BytesIO):
+            def __init__(self, status, data):
+                super().__init__(data)
+                self.status = status
+
+        for status, body, want in ((206, b" bytes", b"pinned bytes"), (200, b"pinned bytes", b"pinned bytes")):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(engine, "log"):
+                part = Path(tmp) / "x.zip.part"
+                part.write_bytes(b"pinned")
+                with patch.object(engine.urllib.request, "urlopen", return_value=Answer(status, body)) as urlopen:
+                    engine.download("https://example.invalid/x.zip", part)
+                self.assertEqual(urlopen.call_args.args[0].get_header("Range"), "bytes=6-")
+                self.assertEqual(part.read_bytes(), want, status)
+
+    def test_download_keeps_a_whole_part_file_on_416(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine, "log"):
+            part = Path(tmp) / "x.zip.part"
+            part.write_bytes(self.GOOD)
+            err = urllib.error.HTTPError("u", 416, "range", {}, None)
+            with patch.object(engine.urllib.request, "urlopen", side_effect=err):
+                engine.download("https://example.invalid/x.zip", part)
+            self.assertEqual(part.read_bytes(), self.GOOD)
 
 
 class ReleaseGuardTests(unittest.TestCase):

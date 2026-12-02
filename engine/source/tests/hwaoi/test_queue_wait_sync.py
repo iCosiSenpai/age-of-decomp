@@ -1,5 +1,4 @@
 """Run the actual NVN queue/command wait code against a latched native backend."""
-import os
 from pathlib import Path
 import subprocess
 import sys

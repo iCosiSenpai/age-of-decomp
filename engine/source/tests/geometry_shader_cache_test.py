@@ -16,7 +16,6 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-import sys
 import unittest
 
 import geometry_shader_fixture as original

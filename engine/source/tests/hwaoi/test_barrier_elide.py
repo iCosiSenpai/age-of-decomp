@@ -1,5 +1,4 @@
 """Which guest nvnCommandBufferBarrier masks still record a Vulkan barrier (runtime/vk_exec.c)."""
-import os
 from pathlib import Path
 import subprocess
 import sys

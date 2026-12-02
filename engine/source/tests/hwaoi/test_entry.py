@@ -1,7 +1,6 @@
 """Synthetic fork-entry tests; no game payloads required."""
 import contextlib
 import io
-import json
 from pathlib import Path
 import struct
 import sys

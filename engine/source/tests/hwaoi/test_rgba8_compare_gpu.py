@@ -1,5 +1,4 @@
 """Actual small RGBA8 conversion, immutable Vulkan images and comparison sampling."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,9 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-GLSL = Path("F:/GCC/ucrt64/bin/glslangValidator.exe")
-DEPS = aod_toolchain.DEPS
+CC = aod_toolchain.GPU_CC
+GLSL = aod_toolchain.GLSLANG
+DEPS = aod_toolchain.GPU_DEPS
+EXE = "fixture" + aod_toolchain.EXE
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 from tests.hwaoi.test_sampled_format_gpu import source as sampled_source
@@ -201,7 +201,7 @@ int main(int argc,char **argv){
     return (head + types + support + function(tex, "int vk_texture_compare_rgba8_pixels_locked(") + conversion + main)
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and GLSL.is_file() and DEPS.is_dir(), "local Vulkan GPU and tools required")
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(glsl=True), "local Vulkan GPU and tools required")
 class SmallCompareGpuTests(unittest.TestCase):
     def test_nonuniform_nearest_pcf_all_operators_and_immutable_versions(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-small-compare-gpu-") as tmp:
@@ -212,11 +212,11 @@ class SmallCompareGpuTests(unittest.TestCase):
                         [str(CC), "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                          "-march=x86-64-v3", "-I", str(ROOT / "runtime"), "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma"),
                          "fixture.c", str(ROOT / "runtime/vk_formats.c"), str(ROOT / "runtime/nvn_tex.c"),
-                         str(ROOT / "runtime/tex_deswizzle.c"), "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", "fixture.exe"])
+                         str(ROOT / "runtime/tex_deswizzle.c"), "-L", str(DEPS / "lib"), *aod_toolchain.VULKAN_LIBS, "-o", EXE])
             for command in commands:
                 result = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            result = subprocess.run([str(folder / "fixture.exe"), "compare.spv"], cwd=folder,
+            result = subprocess.run([str(folder / EXE), "compare.spv"], cwd=folder,
                                     capture_output=True, text=True, timeout=30)
             aod_toolchain.skip_without_vulkan(self, result)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

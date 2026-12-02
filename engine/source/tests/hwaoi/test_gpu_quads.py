@@ -1,5 +1,4 @@
 """Actual GPU-written QUADS arguments, bounded conversion and immutable per-draw headers."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS   # Vulkan/VMA headers, libvulkan-1
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS   # Vulkan/VMA headers and loader
+EXE = aod_toolchain.EXE
 
 
 def source(recorded=False):
@@ -35,7 +35,7 @@ def source(recorded=False):
 #define VK(x) CHECK((x)==VK_SUCCESS)
 static VkCtx context;
 VkCtx *vk_ctx(void){return &context;}
-void rt_fatal(const char *fmt,...){va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);fputc('\n',stderr);fflush(stderr);TerminateProcess(GetCurrentProcess(),73);_Exit(73);}
+void rt_fatal(const char *fmt,...){va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);fputc('\n',stderr);fflush(stderr);fixture_exit(73);}
 void rt_log(const char *fmt,...){va_list a;va_start(a,fmt);vprintf(fmt,a);va_end(a);putchar('\n');fflush(stdout);}
 void plat_mutex_lock(PlatMutex *m){(void)m;}
 void plat_mutex_unlock(PlatMutex *m){(void)m;}
@@ -80,8 +80,6 @@ void rec_crumb(VkCommandBuffer cb,int kind,uint64_t n){(void)cb;(void)kind;(void
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn,VkCommandBuffer cb,VkPipelineBindPoint bp,VkPipelineLayout l,
  uint32_t set,uint32_t n,const VkWriteDescriptorSet *w){fn(cb,bp,l,set,n,w);}
 #else
-struct PlatThread {HANDLE handle;PlatThreadFn fn;void *argument;};
-static HANDLE consumer_gate;
 unsigned rt_trace;
 VkCaps vk_caps;
 const char *cfg_get(const char *key){(void)key;return NULL;}
@@ -95,19 +93,11 @@ int rt_ab(void){return 1;}
 void vk_crumb(VkCommandBuffer cb,int kind,uint64_t value){(void)cb;(void)kind;(void)value;}
 void plat_thread_priority(int p){(void)p;}
 int plat_thread_priority_get(void){return 0;}
-void plat_yield(void){SwitchToThread();}
-uint64_t plat_now_ns(void){return GetTickCount64()*1000000ull;}
-void plat_event_init(PlatEvent *e,int manual,int initial){memset(e,0,sizeof *e);e->m.p=CreateEvent(NULL,manual,initial,NULL);CHECK(e->m.p);}
-void plat_event_set(PlatEvent *e){CHECK(SetEvent((HANDLE)e->m.p));}
-int plat_event_wait_ns(PlatEvent *e,uint64_t ns){DWORD r=WaitForSingleObject((HANDLE)e->m.p,(DWORD)((ns+999999)/1000000));
- CHECK(r==WAIT_OBJECT_0 || r==WAIT_TIMEOUT);return r==WAIT_OBJECT_0;}
-static DWORD WINAPI start_consumer(void *raw){PlatThread *t=raw;CHECK(WaitForSingleObject(consumer_gate,10000)==WAIT_OBJECT_0);
- t->fn(t->argument);return 0;}
-PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){(void)name;CHECK(!consumer_gate);
- consumer_gate=CreateEvent(NULL,TRUE,FALSE,NULL);CHECK(consumer_gate);PlatThread *t=calloc(1,sizeof *t);CHECK(t);
- t->fn=fn;t->argument=arg;t->handle=CreateThread(NULL,0,start_consumer,t,0,NULL);CHECK(t->handle);return t;}
+@GPU_SHIM_THREADS@
 #endif
 '''
+    support = support.replace("#include <windows.h>\n", aod_toolchain.GPU_SHIM_HEAD)
+    support = support.replace("@GPU_SHIM_THREADS@\n", aod_toolchain.GPU_SHIM_THREADS)
     main = r'''
 static unsigned validation_errors;
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -167,6 +157,11 @@ int main(int argc,char **argv){
    memcpy(args[i],cases[test+i],16);if(invalid && !test && !i)args[i][0]=1048580;
    // This transfer is the producer: the CPU-visible source bytes are not the arguments.
    uint32_t transferred[4];memcpy(transferred,args[i],16);uint32_t argument_offset=36+i*4;
+   // The second arguments overlap the first ones (36+4): the first conversion has to have read them before they
+   // change (a write after read; Mesa's lavapipe with the synchronization validation reports it).
+   if(i){VkMemoryBarrier2 war={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,.srcStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+    .dstStageMask=VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT};
+    VkDependencyInfo wd={.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO,.memoryBarrierCount=1,.pMemoryBarriers=&war};vkCmdPipelineBarrier2(cb,&wd);}
    vkCmdUpdateBuffer(cb,source,argument_offset,16,transferred);memset(transferred,0xdd,sizeof transferred);
    VkMemSpan span={.buffer=source,.offset=argument_offset,.avail=16};CHECK(vk_quad_indirect_prepare(&ex,&span,0x12340000+i*16,&output[i]));
    blocks[i]=current;slots[i]=current->used-1;
@@ -182,7 +177,7 @@ int main(int argc,char **argv){
    .srcAccessMask=VK_ACCESS_2_MEMORY_WRITE_BIT,.dstStageMask=VK_PIPELINE_STAGE_2_HOST_BIT,.dstAccessMask=VK_ACCESS_2_HOST_READ_BIT};
   VkDependencyInfo dependency={.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO,.memoryBarrierCount=1,.pMemoryBarriers=&host};vkCmdPipelineBarrier2(cb,&dependency);
 #ifdef QUAD_RECORDER_TEST
-  CHECK(SetEvent(consumer_gate));if(!rec_end_cb(cb,0,0))VK(vkEndCommandBuffer(cb));
+  open_consumer_gate();if(!rec_end_cb(cb,0,0))VK(vkEndCommandBuffer(cb));
 #else
   VK(vkEndCommandBuffer(cb));
 #endif
@@ -215,14 +210,14 @@ int main(int argc,char **argv){
     return module + support + main
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "local Vulkan GPU and compiler required")
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(), "local Vulkan GPU and compiler required")
 class GpuQuadTests(unittest.TestCase):
     def test_gpu_producer_shared_index_reuse_bounds_and_retained_headers(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-gpu-quads-") as tmp:
-            folder = Path(tmp); path = folder / "test.c"; path.write_text(source(), encoding="utf-8"); exe = folder / "test.exe"
+            folder = Path(tmp); path = folder / "test.c"; path.write_text(source(), encoding="utf-8"); exe = folder / ("test" + EXE)
             command = [str(CC), "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-march=x86-64-v3",
                        "-I", str(ROOT / "runtime"), "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma"),
-                       str(path), "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", str(exe)]
+                       str(path), "-L", str(DEPS / "lib"), *aod_toolchain.VULKAN_LIBS, "-o", str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             env = aod_toolchain.vulkan_env()
@@ -239,11 +234,11 @@ class GpuQuadTests(unittest.TestCase):
 
     def test_production_recorder_owns_push_and_transfer_payloads(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-quad-recorder-") as tmp:
-            folder = Path(tmp); path = folder / "test.c"; path.write_text(source(True), encoding="utf-8"); exe = folder / "test.exe"
+            folder = Path(tmp); path = folder / "test.c"; path.write_text(source(True), encoding="utf-8"); exe = folder / ("test" + EXE)
             result = subprocess.run([str(CC), "-O2", "-DQUAD_RECORDER_TEST", "-Wall", "-Wextra", "-Werror",
                 "-Wno-missing-field-initializers", "-march=x86-64-v3", "-I", str(ROOT / "runtime"),
                 "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma"), str(path), str(ROOT / "runtime/vk_rec.c"),
-                "-L", str(DEPS / "lib"), "-lvulkan-1", "-o", str(exe)], capture_output=True, text=True,
+                "-L", str(DEPS / "lib"), *aod_toolchain.VULKAN_LIBS, "-o", str(exe)], capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(exe), "good"], cwd=folder, env=aod_toolchain.vulkan_env(), capture_output=True,

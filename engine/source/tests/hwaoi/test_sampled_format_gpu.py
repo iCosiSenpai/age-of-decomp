@@ -1,5 +1,4 @@
 """Original texels sampled through the actual view policy on a local Vulkan GPU."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,9 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-GLSL = Path("F:/GCC/ucrt64/bin/glslangValidator.exe")
-DEPS = aod_toolchain.DEPS
+CC = aod_toolchain.GPU_CC
+GLSL = aod_toolchain.GLSLANG
+DEPS = aod_toolchain.GPU_DEPS
+EXE = "fixture" + aod_toolchain.EXE
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -189,8 +189,7 @@ int main(int argc,char **argv) {
             function(draw, "static VkImageView get_view(") + tail)
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and GLSL.is_file() and DEPS.is_dir(),
-                     "local Windows Vulkan GPU/compiler/shader tools required")
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(glsl=True), "local Vulkan GPU/compiler/shader tools required")
 class SampledFormatGpuTests(unittest.TestCase):
     def test_original_texels_keep_bytes_and_select_transfer_by_view(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-sampled-gpu-") as tmp:
@@ -201,12 +200,12 @@ class SampledFormatGpuTests(unittest.TestCase):
                             [str(CC), "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                              "-I", str(ROOT / "runtime"), "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma"),
                              "fixture.c", str(ROOT / "runtime/vk_formats.c"), "-L", str(DEPS / "lib"),
-                             "-lvulkan-1", "-o", "fixture.exe"]):
+                             *aod_toolchain.VULKAN_LIBS, "-o", EXE]):
                 p = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             for base in ("0", "1"):
                 with self.subTest(srgb_base=base):
-                    p = subprocess.run([str(folder / "fixture.exe"), base, "sample.spv"], cwd=folder,
+                    p = subprocess.run([str(folder / EXE), base, "sample.spv"], cwd=folder,
                                        capture_output=True, text=True, timeout=30)
                     aod_toolchain.skip_without_vulkan(self, p)
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -220,7 +219,7 @@ class SampledFormatGpuTests(unittest.TestCase):
             p = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             for base in ("0", "1"):
-                p = subprocess.run([str(folder / "fixture.exe"), base, "sample.spv"], cwd=folder,
+                p = subprocess.run([str(folder / EXE), base, "sample.spv"], cwd=folder,
                                    capture_output=True, text=True, timeout=30)
                 self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
                 self.assertIn("expected", p.stderr)

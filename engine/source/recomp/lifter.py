@@ -6,7 +6,6 @@ either re-emitted as inline assembly (simd='asm', AArch64 hosts), with guest V r
 loaded from / stored to the Cpu struct around each batch, so their semantics are
 bit-exact by construction, or lowered to portable C (simd='c', tools/simd_c.py + runtime/simd.h).
 """
-import struct
 
 # Cpu struct offsets (must match runtime/cpu.h)
 OFF_X = 0
