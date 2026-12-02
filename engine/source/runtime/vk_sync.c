@@ -315,8 +315,20 @@ static void completion_main(void *arg) {
                 vk_device_fault_report(r);
                 rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
             }
-            vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
+            VkResult rc = vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
             plat_mutex_lock(&st_lock);
+            // Age of Decomp: only vk_sync_submit_record signals the timeline, with issued + 1, so a working device never
+            // reads past that. After a lost device the spec lets vkWaitSemaphores return VK_SUCCESS, and in the logs of
+            // GitHub #16 (RX 9070 XT) and #64 (RTX 5060 Ti) callbacks ran for work the GPU never did: nine "GPU QUADS
+            // indirect conversion not written" lines right before each lost device, never in play. Stop here instead,
+            // before a callback writes unwritten GPU results into guest memory, and log what the timeline read.
+            uint64_t newest = (issued > reserved ? issued : reserved) + 1;
+            if (rc != VK_SUCCESS || reached > newest) {
+                plat_mutex_unlock(&st_lock);
+                vk_device_fault_report(VK_ERROR_DEVICE_LOST);
+                rt_fatal("vk: the GPU's timeline read %llu (result %d), the newest value submitted is %llu: device lost",
+                         (unsigned long long)reached, (int)rc, (unsigned long long)newest - 1);
+            }
             if (reached > issued) reached = issued;
         }
         while (qn && queue[qhead].fence <= reached) {

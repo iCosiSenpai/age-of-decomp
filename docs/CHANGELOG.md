@@ -14,6 +14,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   memory as it is first used, so the setting changes nothing there (its description says it is for Windows) and the
   game's log says so. Checked by building the engine on Linux; not played on Linux here.
 
+### Diagnostics
+- When the graphics card stops answering (code 70), the game now stops at once with the card's report, instead of
+  first finishing work the card never did. The log no longer shows "GPU QUADS indirect conversion not written" lines
+  then: they came from the crash, not before it. Found in the logs of @benkra66 (#16) and @LeePoseidon (#64). The
+  crashes themselves are still being worked on.
+
 ## 0.3.8 (2026-12-01)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
