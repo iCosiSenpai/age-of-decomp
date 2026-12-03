@@ -64,9 +64,19 @@ test('feature requests are never asked for logs', () => {
 });
 
 test('game files, keys and save archives are noticed', () => {
-  const r = readIssue('Here: [game.nsp](https://x/game.nsp), my prod.keys and ' +
+  const r = readIssue('Here: [game.nsp](https://x/game.nsp), [keys](https://x/prod.keys) and ' +
     '[Hyrule.save.zip](https://github.com/user-attachments/files/35083954/Hyrule.Warriors.Age.of.Calamity.save.zip)', ['enhancement']);
   assert.deepStrictEqual(r.files, ['game files', 'keys', 'saves']);
+});
+
+test('a pasted key is noticed', () => {
+  const r = readIssue('header_key = ' + '0'.repeat(32), ['bug']);
+  assert.deepStrictEqual(r.files, ['keys']);
+});
+
+test('naming the .nup or prod.keys is not posting them', () => {
+  const r = readIssue('Built locally from my own .nup (update NCM 196608); I never needed prod.keys or a .xci.', ['bug']);
+  assert.deepStrictEqual(r.files, []);
 });
 
 test('a log file name is not a game file', () => {

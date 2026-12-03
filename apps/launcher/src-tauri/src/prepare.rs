@@ -180,6 +180,7 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
     let ini = paths::game_ini(output);
     let saves = output.join("work").join("saves");
     let logs = paths::game_logs_dir(output);
+    let mods = paths::game_mods_dir(output);
     let (mut early_ini, mut has_saves, mut has_logs) = (false, false, false);
     let mut others = Vec::new();
     let mut stack = vec![output.to_path_buf()];
@@ -191,8 +192,8 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
             if kind.is_symlink() {
                 others.push(p); // a link is the player's own arrangement: never followed, never moved
             } else if kind.is_dir() {
-                if p == saves {
-                    has_saves = true; // the whole folder is the player's: it moves as it is
+                if p == saves || p == mods {
+                    has_saves = true; // the whole folder is the player's (saves, mods): it moves as it is
                 } else if p == logs {
                     has_logs = true;
                 } else {
@@ -226,7 +227,7 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
     if has_saves || has_logs {
         let kept = kept_dir(output);
         fs::create_dir_all(&kept).map_err(io)?;
-        for (from, name) in [(&saves, "saves"), (&logs, "logs")] {
+        for (from, name) in [(&saves, "saves"), (&mods, "mods"), (&logs, "logs")] {
             if !from.is_dir() {
                 continue;
             }
@@ -239,8 +240,8 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
             fs::rename(from, &to).map_err(io)?;
         }
         eprintln!(
-            "Age of Decomp: the game folder had saves or logs before its first build; they wait in {} and go back \
-             when the build is over",
+            "Age of Decomp: the game folder had saves, mods or logs before its first build; they wait in {} and go \
+             back when the build is over",
             kept.display()
         );
     }
@@ -303,6 +304,22 @@ pub fn put_back_kept_files(output: &Path) -> Vec<String> {
             });
         }
     }
+    let (from, to) = (kept.join("mods"), paths::game_mods_dir(output));
+    if from.is_dir() {
+        if holds_files(&to) {
+            told.push(format!(
+                "the mods that were in the game folder before its first build stay in {}: the folder has mods of its \
+                 own now",
+                from.display()
+            ));
+        } else {
+            let _ = crate::saves::remove_empty_tree(&to);
+            told.push(match fs::rename(&from, &to) {
+                Ok(()) => format!("the mods that were in the game folder before its first build are back in {}", to.display()),
+                Err(e) => format!("the mods put aside for the build could not go back ({e}): they are in {}", from.display()),
+            });
+        }
+    }
     let (from, to) = (kept.join("logs"), paths::game_logs_dir(output));
     if from.is_dir() {
         if !to.exists() && fs::rename(&from, &to).is_ok() {
@@ -321,7 +338,7 @@ pub fn put_back_kept_files(output: &Path) -> Vec<String> {
     told
 }
 
-/// Puts the saves and logs back when `run` is over, on every way out of it.
+/// Puts the saves, mods and logs back when `run` is over, on every way out of it.
 struct PutBack<'a>(&'a Path);
 
 impl Drop for PutBack<'_> {
@@ -400,6 +417,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     let log = Arc::new(Mutex::new(std::fs::File::create(&log_path).map_err(|e| e.to_string())?));
 
     let mut cmd = Command::new(&python);
+    paths::pc_env(&mut cmd);
     // -X utf8: -E leaves PYTHONUTF8 out, and the engine's output is read as UTF-8
     cmd.arg("-E").arg("-s").arg("-X").arg("utf8").arg(engine.join("source/compiler/backend.py")).arg("build");
     cmd.arg("--bundle").arg(&engine).arg("--nup").arg(absolute(&job.nup)?).arg("--output").arg(absolute(&job.output)?);

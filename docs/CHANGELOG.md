@@ -9,6 +9,15 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.0 (not released yet)
 
+### Game
+- Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
+  folder as `mods/<mod name>/romfs/…` (with RecompLauncher, the install folder's `game/mods`), the layout emulators
+  use, and its files are played in place of the game's own, or added. A mod copied from an emulator together with its
+  title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
+  game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
+  on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
+  request (#67).
+
 ### Graphics
 - AMD Radeon cards on Windows no longer freeze the game a few minutes into play (code 70, "device lost", the whole
   PC stalling for a moment). The cause was found in the shader translator. The game's lighting shader sends a pixel
@@ -19,8 +28,21 @@ logs to find and fix problems: please report what you see, with the newest `game
   the same way for RX 7000, RX 9000 and Radeon 890M graphics. It was not played on a Radeon here. NVIDIA cards and
   Linux (RADV) draw the same as before. Thank you @xdrew760x: your step-by-step search through the light types in
   #55 led straight to it. Thanks also to @hellknight0000, @copy1857 and @maioro (#10), @benkra66 (#16),
-  @spankyjnco (#49), @whiterise93 (#50) and the players on RecompLauncher who sent logs from their RX 7900, RX 9070
-  and RX 9060 cards. The game's shaders are translated again once after this update.
+  @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
+  sent logs from their RX 7900, RX 9070 and RX 9060 cards. The game's shaders are translated again once after this
+  update.
+- Opening the in-game menu no longer stalls the game and can no longer crash it in AMD's driver. With a game
+  resolution chosen in the settings (not Automatic), the menu worked out what Automatic would pick, for its Display
+  page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
+  log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
+  run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
+
+### Linux and Steam Deck
+- The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
+  WebKitGTK 4.1 and GTK 3, taken from Ubuntu 22.04, and uses only the graphics driver, X11 or Wayland and the fonts of
+  the PC. The download is about 60 MB larger. Checked here on a Linux without GTK and WebKitGTK: the window opens and
+  the file chooser works; not tried on a Steam Deck here. Thanks to @zetto32-hash, who reported it (#51), and to
+  @pyromancer5, who confirmed it on 0.3.9.
 
 ## 0.3.9 (2026-12-02)
 

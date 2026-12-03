@@ -109,7 +109,8 @@ crates/aod-nup/    NUP reader crate (+ `aod-nup info|check|build-id` CLI)
 engine/            source/ (the engine: compiler/ recomp/ runtime/ tools/ tests/ docs/ config/games/ = the game profile),
                    ORIGIN.md (where it came from, whose work, licence), tests/ (our own C tests)
 packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` and `--play …` → aod-cli, else the launcher's
-                   window after a WebKitGTK check; .desktop; build-launcher.sh: the two programs on Ubuntu 22.04),
+                   window with its own WebKitGTK 4.1 + GTK 3 in usr/; .desktop; build-launcher.sh: the two programs
+                   on Ubuntu 22.04; bundle-window.sh: the window's libraries from there as window.tar, GitHub #51),
                    licenses/ (licence texts of bundled parts whose package has none, libvpx and Ninja: `engine.py
                    toolchain` adds them to the bundle's licences and stops when one is missing)
 tools/             engine.py, release.py, fetch_refs.py, check_content.py, catalog_fmt.py, menu_texts.py,

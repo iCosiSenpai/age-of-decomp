@@ -87,7 +87,8 @@ stopping the game.
 On Linux RecompLauncher never runs an AppImage: it unpacks it and starts `AppRun` from a plain folder, with `APPDIR`
 set and `APPIMAGE` unset. Our `AppRun` finds its files from its own path, so it works the same both ways, and it hands
 `cli …` (the setup step) and `--play …` (Play) to aod-cli, which needs no GTK and no WebKitGTK: a Steam Deck sets up
-and plays with nothing installed, in RecompLauncher's Flatpak too. Only the launcher's own window needs WebKitGTK 4.1;
-`AppRun` says so when the PC lacks it.
+and plays with nothing installed, in RecompLauncher's Flatpak too. The launcher's own window brings its WebKitGTK 4.1
+and GTK 3 in `usr/` (`packaging/linux/bundle-window.sh`, GitHub #51) and takes only the graphics driver, the display
+server's libraries and the fonts from the PC; `AppRun` says so when one of those is missing.
 `python3 tools/release.py linux --appimage` packs the same AppDir as `AgeOfDecomp-v<ver>-Linux-x64.AppImage` and
 `AgeOfDecomp-v<ver>-Linux-x64.tar.xz` (installed when an AppImage will not unpack); publish both together.

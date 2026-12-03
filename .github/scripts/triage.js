@@ -70,10 +70,14 @@ function readIssue(body, labels) {
   if (/linux|steam ?deck|steamos|ubuntu|fedora|arch|mint|bazzite|nobara/i.test(system)) add.add('linux');
   if (/windows|win ?1[01]/i.test(system)) add.add('windows');
 
-  // Links or attachments of game files, keys or saves (never needed; the templates ask not to post them).
+  // Links or attachments of game files, keys or saves (never needed; the templates ask not to post them). Only a link
+  // or a pasted key counts: players name their .nup and prod.keys when they describe what they did (GitHub #74).
   const files = [];
-  if (/\.(nup|nsp|nsz|xci|xcz|nca|nso|nro)\b/i.test(text)) files.push('game files');
-  if (/\b(prod|title|dev)\.keys\b/i.test(text)) files.push('keys');
+  const link = (ext) => new RegExp(`https?://[^\\s)\\]>"']*\\.(${ext})\\b`, 'i');
+  if (link('nup|nsp|nsz|xci|xcz|nca|nso|nro').test(text)) files.push('game files');
+  if (link('keys').test(text) || /\b(header_key|master_key_[0-9a-f]{2}|titlekek_[0-9a-f]{2})\s*=\s*[0-9a-f]{32}/i.test(text)) {
+    files.push('keys');
+  }
   if (/user-attachments\/files\/[^\s)]*sav[^\s)]*\.(zip|7z|rar)/i.test(text) || /\bsave[^\s)]*\.(zip|7z|rar)\b/i.test(text)) {
     files.push('saves');
   }

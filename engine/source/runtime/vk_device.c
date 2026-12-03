@@ -184,10 +184,24 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
-// Before the device exists (the automatic game resolution, resolution.c): the device-local memory of the card the
-// runtime would take, by pick_device's preference (TOTK_GPU_INDEX, TOTK_GPU_NAME, a discrete card first), through a
-// short-lived instance without extensions. 0 when Vulkan lists no usable device.
+// The device-local memory of the card the game uses, for the automatic game resolution (resolution.c). Once the device
+// exists it is that card's, read from what pick_device queried. Before it (the start), the card the runtime would take,
+// by pick_device's preference (TOTK_GPU_INDEX, TOTK_GPU_NAME, a discrete card first), through a short-lived instance
+// without extensions. Never that instance beside the game's device: the in-game menu asks while the game runs (its
+// Display page names what Automatic picks), and a second instance made and destroyed on the present thread then ended
+// the game inside AMD's driver, amdvlk64.dll on 'vk present' right after "menu: open" (GitHub #71), after a 1.4 s
+// stall. 0 when Vulkan lists no usable device.
 int vk_probe_memory(uint64_t *mib, int *discrete) {
+    if (g_vk.phys && g_vk.mem_props.memoryHeapCount) {
+        uint64_t local = 0;
+        for (uint32_t h = 0; h < g_vk.mem_props.memoryHeapCount; h++)
+            if ((g_vk.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                g_vk.mem_props.memoryHeaps[h].size > local)
+                local = g_vk.mem_props.memoryHeaps[h].size;
+        *mib = local >> 20;
+        *discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        return 1;
+    }
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = RT_GAME_TITLE,
                              .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};

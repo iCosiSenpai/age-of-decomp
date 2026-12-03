@@ -92,12 +92,17 @@ jobs:
         env:
           AOD_DIAGNOSTICS_URL: ${{ vars.AOD_DIAGNOSTICS_URL }}
         run: sh packaging/linux/build-launcher.sh
+      # WebKitGTK 4.1, GTK 3 and what they load, for the window on a PC without them such as SteamOS (GitHub #51):
+      # window.tar beside the program, which gets its RUNPATH; release.py linux unpacks it as the AppDir's usr/
+      - name: The window's libraries
+        run: sh packaging/linux/bundle-window.sh apps/launcher/src-tauri/target/release/age-of-decomp
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-programs
           path: |
             apps/launcher/src-tauri/target/release/age-of-decomp
             apps/launcher/src-tauri/target/release/aod-cli
+            apps/launcher/src-tauri/target/release/window.tar
           if-no-files-found: error
 
   linux:

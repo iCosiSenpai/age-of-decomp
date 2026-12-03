@@ -22,6 +22,7 @@ AppDir is checked: no glibc newer than LINUX_GLIBC, and no library that is neith
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -54,6 +55,16 @@ LINUX_SYSTEM_LIBS = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", 
 LINUX_WINDOW_LIBS = {"libgtk-3.so.0", "libgdk-3.so.0", "libgdk_pixbuf-2.0.so.0", "libcairo.so.2", "libgobject-2.0.so.0",
                      "libglib-2.0.so.0", "libgio-2.0.so.0", "libdbus-1.so.3", "libwebkit2gtk-4.1.so.0",
                      "libjavascriptcoregtk-4.1.so.0", "libsoup-3.0.so.0"}
+# With the window's own WebKitGTK and GTK in usr/ (packaging/linux/bundle-window.sh, GitHub #51), what the window and
+# those libraries still take from the PC: the graphics driver's OpenGL/EGL, the display server's client libraries and
+# the font stack, as in that script's keep_system (the AppImage project's excludelist).
+LINUX_DESKTOP_LIBS = ("libGL.so.*", "libEGL.so.*", "libGLX.so.*", "libGLdispatch.so.*", "libOpenGL.so.*",
+                      "libGLESv1_CM.so.*", "libGLESv2.so.*", "libglapi.so.*", "libgbm.so.*", "libdrm.so.*", "libdrm_*",
+                      "libX11.so.*", "libX11-xcb.so.*", "libxcb.so.*", "libxcb-*", "libXau.so.*", "libXdmcp.so.*",
+                      "libxshmfence.so.*", "libwayland-client.so.*", "libwayland-server.so.*", "libwayland-egl.so.*",
+                      "libwayland-cursor.so.*", "libfontconfig.so.*", "libfreetype.so.*", "libharfbuzz.so.*",
+                      "libexpat.so.*", "libasound.so.*", "libuuid.so.*", "libcom_err.so.*", "libgpg-error.so.*",
+                      "libudev.so.*", "libsystemd.so.*", "libresolv.so.*", "libmvec.so.*")
 # Extensions that must never be in a release (game content, keys, dumps).
 FORBIDDEN = {".nup", ".nsp", ".nsz", ".xci", ".xcz", ".nca", ".ncz", ".nso", ".nro", ".npdm", ".keys", ".tik", ".bfres",
              ".sarc", ".zs", ".bntx", ".bfsha", ".g1t", ".g1m", ".ktf2", ".ktsl2stbin", ".rdb", ".fdata"}
@@ -367,7 +378,8 @@ def cmd_windows(a) -> None:
 
 def cmd_linux(a) -> None:
     """The AppImage's AppDir: AppRun (a leading `cli` goes to aod-cli, anything else to the launcher), the launcher,
-    aod-cli, engine/ (out/engine/linux), recomplauncher.json, the .desktop file and icon, licences."""
+    aod-cli, usr/ (the window's WebKitGTK and GTK, from window.tar beside the programs: bundle-window.sh), engine/
+    (out/engine/linux), recomplauncher.json, the .desktop file and icon, licences."""
     ver = version()
     name = f"AgeOfDecomp-v{ver}-Linux-x64"
     dest = Path(a.dest).expanduser().resolve() if a.dest else ROOT / "out/release"
@@ -388,6 +400,17 @@ def cmd_linux(a) -> None:
     for src, dst in ((exe, "AgeOfDecomp"), (cli, "aod-cli"), (linux / "AppRun", "AppRun")):
         shutil.copyfile(src, out / dst)
         os.chmod(out / dst, 0o755)
+    # The window's WebKitGTK and GTK (bundle-window.sh, beside the programs as window.tar: a tar keeps the helpers'
+    # modes through the release workflow's artifacts). A release needs them; a developer's AppDir may use the PC's.
+    window = bins / "window.tar"
+    if window.is_file():
+        with tarfile.open(window) as t:
+            t.extractall(out / "usr", filter="tar")
+        print(f"window: {sum(1 for p in (out / 'usr').rglob('*') if p.is_file())} files of WebKitGTK and GTK in usr/")
+    elif a.appimage:
+        sys.exit(f"missing {window}: run packaging/linux/bundle-window.sh after build-launcher.sh (GitHub #51)")
+    else:
+        print(f"window: no {window.name}, so the window needs WebKitGTK 4.1 from the PC")
     shutil.copytree(engine, out / "engine", symlinks=True)
     print(f"engine: {verify_engine(out / 'engine')} files match bundle.json")
     shutil.copyfile(linux / "age-of-decomp.desktop", out / "age-of-decomp.desktop")
@@ -407,9 +430,8 @@ def cmd_linux(a) -> None:
         "no game code or data: the game is built on this PC from your own .nup dump (the game with update 1.0.3).\n\n"
         "Needs a 64-bit Linux with glibc 2.34 or newer (SteamOS 3, Ubuntu 22.04, Debian 12, Fedora 36 or newer) and a\n"
         "Vulkan 1.3 driver (Mesa or NVIDIA); Linux 6.7 or later is faster. Nothing to install: the compiler that\n"
-        "builds the game on this PC is inside. Only the launcher's own window needs WebKitGTK 4.1 from the system\n"
-        "(Debian/Ubuntu libwebkit2gtk-4.1-0, Fedora webkit2gtk4.1, Arch webkit2gtk-4.1). On a Steam Deck, or without\n"
-        "it, set up and play with RecompLauncher, which runs the steps below without that window.\n\n"
+        "builds the game on this PC is inside, and so are WebKitGTK 4.1 and GTK 3 for the launcher's own window\n"
+        "(usr/), so it opens on a Steam Deck too. RecompLauncher can also set up and play the game without it.\n\n"
         "1. Run the AppImage and follow Setup: pick your .nup, check it, choose a folder (25 GB free), Build.\n"
         "2. Press Play. Settings: in the launcher, or in game with Esc. F10 performance overlay, F11 fullscreen.\n\n"
         "Command line: `AgeOfDecomp-…AppImage cli prepare|play|verify …` and `--play` run aod-cli (RecompLauncher\n"
@@ -524,8 +546,9 @@ def elf_info(path: Path) -> tuple[list[str], list[str], tuple[int, ...]]:
 def check_linux_programs(out: Path) -> None:
     """Every ELF file of the AppDir (the sysroot aside: glibc itself, which only the build's link reads) asks for no
     glibc newer than LINUX_GLIBC, and each library it needs is one every PC has or one the loader finds in the folder
-    through the file's own RUNPATH ($ORIGIN), as the loader would; only the launcher's window may need GTK and
-    WebKitGTK. The two programs must be x86-64 Linux executables, and no link may lead outside the folder."""
+    through the file's own RUNPATH ($ORIGIN), as the loader would. The launcher's window and its libraries in usr/ may
+    also need what a PC with a desktop has (LINUX_DESKTOP_LIBS), and GTK and WebKitGTK only when usr/ lacks them. The
+    two programs must be x86-64 Linux executables, and no link may lead outside the folder."""
     if not shutil.which("readelf"):
         sys.exit("readelf not found: install binutils")
     for name in ("AgeOfDecomp", "aod-cli"):
@@ -533,6 +556,13 @@ def check_linux_programs(out: Path) -> None:
         if head[:4] != b"\x7fELF" or head[4] != 2 or int.from_bytes(head[18:20], "little") != 62:
             sys.exit(f"{name} is not an x86-64 Linux program: build it with packaging/linux/build-launcher.sh")
     sysroot = out / "engine" / "llvm" / "sysroot"
+    usr = out / "usr"
+    bundled = (usr / "lib" / "libwebkit2gtk-4.1.so.0").is_file()
+    if bundled:
+        needed, runpath, _ = elf_info(out / "AgeOfDecomp")
+        if "$ORIGIN/usr/lib" not in runpath:
+            problems_head = f"AgeOfDecomp's RUNPATH is {runpath}, not $ORIGIN/usr/lib: bundle-window.sh sets it"
+            sys.exit(problems_head)
     newest, by, problems, count = (0,), [], [], 0
     for p in sorted(out.rglob("*")):
         if p.is_symlink():
@@ -548,12 +578,14 @@ def check_linux_programs(out: Path) -> None:
         count += 1
         needed, runpath, need = elf_info(p)
         dirs = [Path(d.replace("$ORIGIN", str(p.parent)).replace("${ORIGIN}", str(p.parent))) for d in runpath]
-        system = LINUX_SYSTEM_LIBS | (LINUX_WINDOW_LIBS if p.name == "AgeOfDecomp" else set())
+        window = p.name == "AgeOfDecomp" or usr in p.parents
+        system = LINUX_SYSTEM_LIBS | (LINUX_WINDOW_LIBS if window and not bundled else set())
         for lib in needed:
             if "/" in lib:   # a path the loader opens as it is, $ORIGIN expanded
                 found = Path(lib.replace("$ORIGIN", str(p.parent)).replace("${ORIGIN}", str(p.parent))).is_file()
             else:
-                found = lib in system or any((d / lib).is_file() for d in dirs)
+                found = lib in system or any((d / lib).is_file() for d in dirs) or \
+                    (window and any(fnmatch.fnmatch(lib, pat) for pat in LINUX_DESKTOP_LIBS))
             if not found:
                 problems.append(f"{p.relative_to(out)} needs {lib}, neither on every PC nor in its RUNPATH")
         if need > newest:
