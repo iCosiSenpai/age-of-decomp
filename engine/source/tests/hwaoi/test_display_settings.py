@@ -267,6 +267,44 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual([shown(1, 16), shown(0, 62)], [1, 0])                                   # Dodge, Special attack
         self.assertEqual([shown(c, 18) for c in (2, 3, 0x0a, 0x3a, 0xff)], [2, 3, 0x0a, 0x3a, 0xff])
 
+    def test_confirm_swap_turns_the_map_hints(self):
+        """hwaoi_confirm on the world map's cursor hints (GitHub #18: "^00 Enter" beside a place): main+18eaa1c gives
+        main+15621ec(icon, &label) icon 0 (A) through five `mov w0, wzr`; while the set is on they give 1 (B)."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [name for name, _, _ in table.sets].index("hwaoi_confirm")
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at in (0x18eb224, 0x18eb304, 0x18eb4a0, 0x18eb974, 0x18ebc28):
+            with self.subTest(site=hex(at)):
+                self.assertIn(at, table.sites["main"])
+                k, words, original = table.sites["main"][at]
+                self.assertEqual((k, original), (index, 0x2a1f03e0))   # mov w0, wzr
+                text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), at)]
+                self.assertEqual(text, ["mov w0, #1"])
+
+    def test_confirm_swap_moves_the_controls_panel_labels(self):
+        """hwaoi_confirm in the controls panels (GitHub #18: Options > Controls showed "Choose" beside A and "Back"
+        beside B with the menus confirming on B): main+155c6ac(action), the button a label goes beside, answers 9 with
+        the button of 10 and 10 with the button of 9, like the button check; other actions keep theirs."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [name for name, _, _ in table.sets].index("hwaoi_confirm")
+        self.assertIn(0x155c6bc, table.sites["main"])
+        k, words, original = table.sites["main"][0x155c6bc]
+        self.assertEqual((k, original), (index, 0x2a0003f3))   # mov w19, w0: the action, before main+141ea94
+        self.assertEqual(words[-1], original)                  # the original instruction runs last
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0x700155c6bc)]
+        self.assertEqual(text, ["sub w8, w0, #9", "lsr w8, w8, #1", "clz w8, w8", "lsr w8, w8, #5",
+                                "orr w8, w8, w8, lsl #1", "eor w0, w0, w8", "mov w19, w0"])
+
+        def asked(action):   # those instructions on the action in w0 (its callers load it with ldrb)
+            t = ((action - 9) & 0xffffffff) >> 1
+            one = (32 if t == 0 else 32 - t.bit_length()) >> 5
+            return action ^ (one | one << 1)
+        self.assertEqual([asked(a) for a in (9, 10)], [10, 9])
+        self.assertEqual([asked(a) for a in (0, 1, 8, 11, 12, 35, 59, 99, 255)], [0, 1, 8, 11, 12, 35, 59, 99, 255])
+
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
         # factor (res_fov_live: TOTK_FOV / 100, 1.0 from res_init) into a free register through a scratch register and

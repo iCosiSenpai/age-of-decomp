@@ -115,7 +115,7 @@ def display_profile(exefs):
         need(struct.unpack("<I", module.code(address, 4))[0] == original,
              f"display profile: instruction mismatch at main+{address:#x}")
         sites.add(address)
-    need(len(sites) == 66, "display profile must contain the 66 verified sites")
+    need(len(sites) == 72, "display profile must contain the 72 verified sites")
     return patch
 
 

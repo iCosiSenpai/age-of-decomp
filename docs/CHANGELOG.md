@@ -47,6 +47,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
   run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
 
+### Controllers
+- With the menus confirming with the bottom button (Xbox, PlayStation and other controllers, or Confirm button in
+  menus: Bottom button), two places still showed the console's buttons. The Controls panel in the Options put Choose
+  beside the right button and Back beside the bottom one, and the Enter hint beside a place on the map showed the
+  right button. Both now show the button that does it. Thanks to @The-Gaymer for the report (#18). It needs the game
+  built again by this version.
+
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
   WebKitGTK 4.1 and GTK 3, taken from Ubuntu 22.04, and uses only the graphics driver, X11 or Wayland and the fonts of

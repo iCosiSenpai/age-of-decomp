@@ -47,9 +47,12 @@ SDL's own HIDAPI drivers talk to the pads.
   table), apart from the battle's, and only those two change places (engine: the generated patch set
   `hwaoi_confirm`, switched by `runtime/input.c` `input_confirm_bottom`). The menus' button guide follows: its
   confirm and back icons change places (the guide's battle entries, dodge and special attack, keep theirs), and the
-  pictures then show the buttons that do it. Texts that name a battle button (tutorials, the controls list) keep the
-  game's icons, which are the battle buttons. Age of Decomp's own menu confirms with the same button. A guide already
-  on screen when the device changes keeps its icons until the screen is opened again.
+  pictures then show the buttons that do it. The Options' Controls panel puts Choose and Back beside the buttons that
+  do them (the game places each label by the button of its action, `main+155c6ac`, which then answers 9 with the
+  button of 10 and the other way), and the map's Enter hint beside a place shows the confirm button (GitHub #18).
+  Texts that name a battle button (tutorials, the controls list) keep the game's icons, which are the battle buttons.
+  Age of Decomp's own menu confirms with the same button. A guide already on screen when the device changes keeps its
+  icons until the screen is opened again.
 - **Mapping tools** (DS4Windows, DSX, Steam Input, reWASD, JoyToKey): they can send keys or mouse motion while the pad
   is used, for a touchpad, a gyro mouse or a button mapped to a key. Those keys must not make the keyboard the device
   in use, or the menus' confirm and the pictures would flip back to the keyboard's at every press (GitHub #18). The

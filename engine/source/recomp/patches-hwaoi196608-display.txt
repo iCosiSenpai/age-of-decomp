@@ -164,6 +164,23 @@ site hwaoi_confirm main 0141ded4 51000428 12001c28 51002508 53017d08 5ac01108 53
 # (special attack, A): so "Choose^00 Back^01" become "Choose^01 Back^00" and the pictures (hud_prompts.c: the device's
 # buttons bound to A and B) show the bottom button for confirm. Flag-free.
 site hwaoi_confirm main 015d641c 39400108 39400108 53017d09 5ac01129 53057d29 521c038a 5ac0114a 53057d4a 521f138b 5ac0116b 53057d6b 2a0b014a 0a2a0129 4a090108
+# The world map's hints by its cursor ("^00~0~Enter" beside a place, GitHub #18) are not the guide's: main+18eaa1c
+# writes each with main+15621ec(icon, &label), which puts "　^NN" before the label, once with icon 0 (A) and once
+# with 0x27. The five `mov w0, wzr` that give it icon 0 (each followed only by that call, no branch between) give 1
+# (B) instead, so the hint shows the bottom button that confirms while the set is on.
+site hwaoi_confirm main 018eb224 2a1f03e0 52800020
+site hwaoi_confirm main 018eb304 2a1f03e0 52800020
+site hwaoi_confirm main 018eb4a0 2a1f03e0 52800020
+site hwaoi_confirm main 018eb974 2a1f03e0 52800020
+site hwaoi_confirm main 018ebc28 2a1f03e0 52800020
+# The controls panels (Options > Controls, GitHub #18: "^00 Choose ^01 Back" beside the drawn controller's buttons)
+# place each label by its action's button: main+18159bc walks a table of {action, second action, label} rows (the
+# menus' rows: {9, 0, 18 Choose}, {10, 0, 2 Back}) and asks main+155c6ac(action) for the button that action is on
+# (main+141ea94: the bound key code, else table #46's row), whose pane takes the label. main+155c6ac answers 9 with
+# the button of 10 and the other way, like the button check above, so each label goes beside the button that does it.
+# Its other callers (main+15c1b4c, 18c9780, 18ca214) ask it for the same reason. The replacement of `mov w19, w0`
+# (w8 is written next by main+141ea94's first instruction) is the check's flag-free swap, then the original.
+site hwaoi_confirm main 0155c6bc 2a0003f3 51002408 53017d08 5ac01108 53057d08 2a080508 4a080000 2a0003f3
 
 # The Sync Strike close-up (set hwaoi_display; Age of Decomp). The close-up draws two characters' hands into targets of
 # its own whose size comes from the game's data: 1600x900, the console's scene. With a larger scene its post-processing
