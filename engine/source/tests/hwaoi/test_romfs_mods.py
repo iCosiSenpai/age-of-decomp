@@ -67,6 +67,13 @@ class RomfsMods(unittest.TestCase):
             raise RuntimeError("Set AOD_TEST_CC to clang")
         windows = os.name == "nt"
         platform = RUNTIME / "platform" / ("win32.c" if windows else "linux.c")
+        if not windows:
+            # linux.c sets the clipboard through SDL, which the test neither needs nor has (CI's engine-tests): an
+            # inline stand-in in the build folder, which comes first on the include path
+            (cls.build / "SDL3").mkdir()
+            (cls.build / "SDL3" / "SDL_clipboard.h").write_text(
+                "#include <stdbool.h>\n"
+                "static inline bool SDL_SetClipboardText(const char *text) { (void)text; return false; }\n")
         libraries = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-lwinmm"] if windows
                      else ["-ldl", "-pthread"])
         subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections",
