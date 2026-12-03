@@ -3,8 +3,9 @@
 # it unpacks it and starts this file from a plain folder (APPIMAGE unset), so everything is found from here.
 #   AppRun cli <command> …   -> aod-cli cli <command> …  (RecompLauncher's setup step, scripts)
 #   AppRun … --play …        -> aod-cli … --play …       (RecompLauncher's start: the game, no window)
-#   AppRun [arguments]       -> the launcher's window (Setup, Play, settings), which needs WebKitGTK 4.1
-# aod-cli needs no WebKitGTK and no GTK: a Steam Deck sets up and plays through RecompLauncher with nothing installed.
+#   AppRun [arguments]       -> the launcher's window (Setup, Play, settings), with the WebKitGTK 4.1 and GTK 3 that
+#                               come in usr/ (packaging/linux/bundle-window.sh): SteamOS has no WebKitGTK 4.1 (#51)
+# aod-cli needs no WebKitGTK and no GTK, and runs with nothing of this set.
 HERE=$(dirname "$(readlink -f "$0")")
 if [ "$1" = "cli" ]; then
     exec "$HERE/aod-cli" "$@"
@@ -14,10 +15,40 @@ for arg in "$@"; do
         exec "$HERE/aod-cli" "$@"
     fi
 done
-# The window's libraries come from the PC. Without them the loader would only print to a terminal nobody sees.
-missing=$(ldd "$HERE/AgeOfDecomp" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p' | tr '\n' ' ')
+# The window: GTK and GDK read their modules, schemas and icons from usr/, not from the PC (whose are built for its own
+# GLib and GTK), and WebKitGTK starts its helpers from the working folder (bundle-window.sh), so the window runs in
+# usr/. The program finds its libraries there through its own RUNPATH. What the PC had is kept in AOD_PC_<name>, and
+# the launcher gives it back to the programs it starts (the game, the setup, the PC's browser: paths.rs pc_env).
+if [ -f "$HERE/usr/lib/libwebkit2gtk-4.1.so.0" ]; then
+    AOD_WINDOW_ENV="GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR GIO_MODULE_DIR GSETTINGS_SCHEMA_DIR GTK_PATH \
+GTK_EXE_PREFIX GTK_DATA_PREFIX GTK_IM_MODULE XDG_DATA_DIRS GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_SCANNER_1_0 \
+GST_REGISTRY_1_0"
+    export AOD_WINDOW_ENV
+    for name in $AOD_WINDOW_ENV; do
+        eval "was=\${$name+1}"
+        [ -n "$was" ] && eval "export AOD_PC_$name=\"\$$name\""
+    done
+    export GDK_PIXBUF_MODULE_FILE="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+    export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+    export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
+    export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
+    export GTK_PATH="$HERE/usr/lib/gtk-3.0"
+    export GTK_EXE_PREFIX="$HERE/usr"
+    export GTK_DATA_PREFIX="$HERE/usr"
+    export GTK_IM_MODULE=gtk-im-context-simple
+    export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    # GStreamer (WebKit's media; the launcher plays none) gets no plugins: the PC's are built for its own GStreamer
+    export GST_PLUGIN_SYSTEM_PATH_1_0="$HERE/usr/lib/gstreamer-1.0"
+    export GST_PLUGIN_SCANNER_1_0="$HERE/usr/lib/gstreamer-1.0/gst-plugin-scanner"
+    export GST_REGISTRY_1_0="$HERE/usr/lib/gstreamer-1.0/registry.bin"
+    cd "$HERE/usr" || exit 1
+fi
+# What the window still takes from the PC (the graphics driver's OpenGL/EGL, X11 or Wayland, fonts). Without them the
+# loader would only print to a terminal nobody sees.
+missing=$(ldd "$HERE/AgeOfDecomp" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p' | sort -u |
+    tr '\n' ' ')
 if [ -n "$missing" ]; then
-    msg="Age of Decomp's window needs WebKitGTK 4.1, which this PC does not have (missing: $missing). Install it (Debian and Ubuntu: libwebkit2gtk-4.1-0; Fedora: webkit2gtk4.1; Arch: webkit2gtk-4.1), or set up and play the game with RecompLauncher, which needs nothing more."
+    msg="Age of Decomp's window needs libraries this PC does not have (missing: $missing). Set up and play the game with RecompLauncher, which needs nothing more, or install them with your system's packages."
     echo "$msg" >&2
     if command -v zenity >/dev/null 2>&1; then
         zenity --error --title="Age of Decomp" --width=480 --text="$msg" 2>/dev/null

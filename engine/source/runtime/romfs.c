@@ -17,6 +17,13 @@
 // TOTK_ROMFS_MODS; unset or "0" = none. A missing path, a size or hash mismatch or a changed original stops the start.
 // An overlay file is opened when the game opens it; its identity (volume, file id, size, last write) is kept from the
 // start check, and an open that finds another file there stops the game.
+// Mods (GitHub #67): <mods>/<name>/romfs/<RomFS path> serves that file in place of the game's, or adds it, the layout
+// emulators load mods from (a fan translation, other button pictures); <mods>/<folder>/<name>/romfs too (an emulator's
+// <title id>/<mod> copied as it is), and RomFS as some mods spell it. <mods> is MODS_DIR, else the game folder's mods/
+// (three folders above romfs-index.bin, which is in <game>/work/build/hwaoi196608); "0" turns mods off. No manifest:
+// a mod is the player's own choice of files, so only its paths are checked. The mods load in name order; a file that
+// romfs-patches or an earlier mod already replaces stays theirs, and the log says which. A mod's exefs/ (code patches
+// for the Switch's program) is not loaded, and the log says so: the game's code is built here from the .nup.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -429,6 +436,184 @@ bad:
 #undef BAD
 }
 
+// ---- mods
+#define MOD_DEPTH 24           // folders below romfs/: the game's deepest path has far fewer, a link loop stops here
+
+typedef struct {
+    char root[2100];          // <mods>/<name>/romfs
+    char rel[4096];           // the RomFS path walked so far, '/'-separated
+    char file[8200];          // scratch: <root>/<rel> of the file being looked at
+    int depth;
+    size_t files, replaced, added, skipped;
+    uint64_t bytes;
+} ModWalk;
+
+static int overlay_has(uint64_t index, const char *name) {
+    for (size_t k = 0; k < noverlay; k++)
+        if (index != ADDED ? overlays[k].index == index : overlays[k].index == ADDED && !strcmp(overlays[k].name, name))
+            return 1;
+    return 0;
+}
+
+static int mod_entry(void *ctx, const char *name, int is_dir);
+
+// The folder's own path stays alive while it is listed (the Linux listing asks stat about links with it); it is on
+// the heap, not the stack, as the walk goes down one call per folder.
+static void mod_walk(ModWalk *w) {
+    size_t cap = strlen(w->root) + strlen(w->rel) + 2;
+    char *dir = malloc(cap);
+    need(dir != NULL, "mod path");
+    snprintf(dir, cap, "%s%s%s", w->root, *w->rel ? "/" : "", w->rel);
+    w->depth++;
+    plat_dir_list(dir, mod_entry, w);
+    w->depth--;
+    free(dir);
+}
+
+static int mod_entry(void *ctx, const char *name, int is_dir) {
+    ModWalk *w = ctx;
+    size_t at = strlen(w->rel);
+    if (snprintf(w->rel + at, sizeof w->rel - at, "%s%s", at ? "/" : "", name) >= (int)(sizeof w->rel - at)) {
+        rt_log("mods: %s/%s: path too long, left out", w->root, w->rel);
+        w->rel[at] = 0;
+        return 1;
+    }
+    if (is_dir && w->depth >= MOD_DEPTH) {
+        rt_log("mods: %s/%s: more than %d folders deep, left out", w->root, w->rel, MOD_DEPTH);
+        w->skipped++;
+    } else if (is_dir) {
+        mod_walk(w);
+    } else if (!romfs_path_valid_relative(w->rel)) {
+        rt_log("mods: %s/%s: not a path the game can open, left out", w->root, w->rel);
+        w->skipped++;
+    } else {
+        char *file = w->file;
+        need(snprintf(file, sizeof w->file, "%s/%s", w->root, w->rel) < (int)sizeof w->file, "mod file path");
+        uint64_t i = lower(w->rel);
+        int known = i < file_count && !strcmp(entry_name(entry(i)), w->rel);
+        if (!known) i = ADDED;
+        PlatFile *f = open_read(file);
+        if (!f) {
+            rt_log("mods: %s cannot be opened, left out", file);
+            w->skipped++;
+        } else if (overlay_has(i, w->rel)) {
+            plat_file_close(f);
+            rt_log("mods: %s is left out: %s is already replaced (romfs-patches or a mod earlier in name order)", file,
+                   w->rel);
+            w->skipped++;
+        } else {
+            Identity id = identity_of(f);
+            plat_file_close(f);
+            if (noverlay == overlay_cap) {
+                overlay_cap = overlay_cap ? overlay_cap * 2 : 16;
+                overlays = realloc(overlays, overlay_cap * sizeof *overlays);
+                need(overlays != NULL, "overlay table");
+            }
+            char *copy = strdup(file), *relc = strdup(w->rel);
+            need(copy && relc, "mod path copy");
+            overlays[noverlay++] = (Overlay){i, id.size, copy, relc, id};
+            w->files++, w->bytes += id.size;
+            if (known) w->replaced++;
+            else w->added++;
+            if (w->files <= 16) rt_log("mods: %s (%llu bytes) %s", w->rel, (unsigned long long)id.size,
+                                       known ? "replaces the original" : "is added");
+        }
+    }
+    w->rel[at] = 0;
+    return 1;
+}
+
+typedef struct { char **names; size_t n; } NameList;
+
+static int mod_name(void *ctx, const char *name, int is_dir) {
+    NameList *l = ctx;
+    if (!is_dir || name[0] == '.') return 1;
+    char **grown = realloc(l->names, (l->n + 1) * sizeof *grown);
+    need(grown != NULL, "mod list");
+    l->names = grown;
+    l->names[l->n] = strdup(name);
+    need(l->names[l->n] != NULL, "mod name");
+    l->n++;
+    return 1;
+}
+
+static int name_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+// <mods>/<name>/romfs, or RomFS as some mods spell it: the folder's path in out, 1 when there is one.
+static int mod_romfs(char *out, size_t cap, const char *dir, const char *name) {
+    static const char *const spellings[] = {"romfs", "RomFS"};
+    for (int i = 0; i < 2; i++)
+        if (snprintf(out, cap, "%s/%s/%s", dir, name, spellings[i]) < (int)cap && plat_dir_exists(out)) return 1;
+    return 0;
+}
+
+static void mods_load(void) {
+    const char *dir = cfg_get("TOTK_MODS_DIR");
+    char def[2100];
+    if (!dir) {
+        if (snprintf(def, sizeof def, "%s/../../../mods", index_dir) >= (int)sizeof def) return;
+        dir = def;
+    }
+    if (!*dir || !strcmp(dir, "0")) {
+        rt_log("mods: off (MODS_DIR = 0)");
+        return;
+    }
+    NameList top = {0}, l = {0};
+    if (plat_dir_list(dir, mod_name, &top) < 0) {
+        rt_log("mods: none (%s is not there)", dir);
+        return;
+    }
+    // A folder without romfs/ may hold mods one level down, as emulators keep them (<title id>/<mod>/romfs): copied
+    // as they are, they load too, under "<folder>/<mod>".
+    char path[2100];
+    for (size_t k = 0; k < top.n; k++) {
+        if (mod_romfs(path, sizeof path, dir, top.names[k])) {
+            mod_name(&l, top.names[k], 1);
+            free(top.names[k]);
+            continue;
+        }
+        NameList sub = {0};
+        if (snprintf(path, sizeof path, "%s/%s", dir, top.names[k]) < (int)sizeof path)
+            plat_dir_list(path, mod_name, &sub);
+        size_t found = 0;
+        for (size_t j = 0; j < sub.n; j++) {
+            char nested[2100], romfs[2100];
+            if (snprintf(nested, sizeof nested, "%s/%s", top.names[k], sub.names[j]) < (int)sizeof nested &&
+                mod_romfs(romfs, sizeof romfs, dir, nested)) {
+                mod_name(&l, nested, 1);
+                found++;
+            }
+            free(sub.names[j]);
+        }
+        free(sub.names);
+        if (!found)
+            rt_log("mods: \"%s\" has no romfs folder, left out (%s/%s/romfs/<the game's file paths>)", top.names[k], dir,
+                   top.names[k]);
+        free(top.names[k]);
+    }
+    free(top.names);
+    qsort(l.names, l.n, sizeof *l.names, name_order);
+    size_t loaded = 0;
+    for (size_t k = 0; k < l.n; k++) {
+        ModWalk *w = calloc(1, sizeof *w);
+        need(w != NULL, "mod walk");
+        if (mod_romfs(w->root, sizeof w->root, dir, l.names[k])) {
+            mod_walk(w);
+            rt_log("mods: \"%s\": %zu files (%zu replace the game's, %zu added, %.1f MiB), %zu left out", l.names[k],
+                   w->files, w->replaced, w->added, w->bytes / 1048576.0, w->skipped);
+            loaded += w->files != 0;
+        }
+        char exefs[2200];
+        if (snprintf(exefs, sizeof exefs, "%s/%s/exefs", dir, l.names[k]) < (int)sizeof exefs && plat_dir_exists(exefs))
+            rt_log("mods: \"%s\" also has an exefs folder, which is not loaded: the game's code is built on this PC "
+                   "from the .nup, and only its files (romfs) can be replaced", l.names[k]);
+        free(w);
+        free(l.names[k]);
+    }
+    free(l.names);
+    rt_log("mods: %zu of %zu mods in %s loaded", loaded, l.n, dir);
+}
+
 static int overlay_order(const void *a, const void *b) {
     uint64_t x = ((const Overlay *)a)->index, y = ((const Overlay *)b)->index;
     return (x > y) - (x < y);
@@ -572,6 +757,7 @@ static void overlay_init(void) {
     const char *dirs[2] = {patches, cfg_get("TOTK_ROMFS_MODS")};
     for (int i = 0; i < 2; i++)
         if (dirs[i] && *dirs[i] && strcmp(dirs[i], "0")) overlay_load(dirs[i], 0);
+    mods_load();
     heapdef_overlay();
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);

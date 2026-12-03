@@ -184,7 +184,8 @@ fn dlss_license() -> Res<()> {
 /// an opener that has finished is not left behind as a zombie until the launcher closes.
 fn open_with_system(target: &std::ffi::OsStr) -> Res<()> {
     let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let mut child = std::process::Command::new(opener).arg(target).spawn().map_err(|e| e.to_string())?;
+    let mut child =
+        paths::pc_env(&mut std::process::Command::new(opener)).arg(target).spawn().map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });

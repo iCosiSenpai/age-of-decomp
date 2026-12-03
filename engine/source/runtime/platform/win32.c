@@ -349,6 +349,25 @@ int plat_dir_exists(const char *path) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+int plat_dir_list(const char *path, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx) {
+    char pattern[WPATH];
+    wchar_t w[WPATH];
+    if (snprintf(pattern, sizeof pattern, "%s\\*", path) >= (int)sizeof pattern || !widen(pattern, w, WPATH)) return -1;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w, &fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    int n = 0;
+    do {
+        char name[MAX_PATH * 4];
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
+        n++;
+        if (!fn(ctx, name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+
 int plat_full_path(const char *path, char *out, size_t cap) {
     wchar_t w[WPATH], full[WPATH];
     if (!widen(path, w, WPATH)) return 0;

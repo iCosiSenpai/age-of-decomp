@@ -7,6 +7,24 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.0 (coming)
+
+### Game
+- Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
+  folder as `mods/<mod name>/romfs/…` (with RecompLauncher, the install folder's `game/mods`), the layout emulators
+  use, and its files are played in place of the game's own, or added. A mod copied from an emulator together with its
+  title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
+  game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
+  on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
+  request (#67).
+
+### Linux and Steam Deck
+- The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
+  WebKitGTK 4.1 and GTK 3, taken from Ubuntu 22.04, and uses only the graphics driver, X11 or Wayland and the fonts of
+  the PC. The download is about 60 MB larger. Checked here on a Linux without GTK and WebKitGTK: the window opens and
+  the file chooser works; not tried on a Steam Deck here. Thanks to @zetto32-hash, who reported it (#51), and to
+  @pyromancer5, who confirmed it on 0.3.9.
+
 ## 0.3.9 (2026-12-02)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher
