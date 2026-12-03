@@ -28,8 +28,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   the same way for RX 7000, RX 9000 and Radeon 890M graphics. It was not played on a Radeon here. NVIDIA cards and
   Linux (RADV) draw the same as before. Thank you @xdrew760x: your step-by-step search through the light types in
   #55 led straight to it. Thanks also to @hellknight0000, @copy1857 and @maioro (#10), @benkra66 (#16),
-  @spankyjnco (#49), @whiterise93 (#50) and the players on RecompLauncher who sent logs from their RX 7900, RX 9070
-  and RX 9060 cards. The game's shaders are translated again once after this update.
+  @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
+  sent logs from their RX 7900, RX 9070 and RX 9060 cards. The game's shaders are translated again once after this
+  update.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
