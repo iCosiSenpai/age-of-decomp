@@ -684,7 +684,8 @@ static GfxShader *disk_load(const uint8_t key[32], const uint8_t *iid, int requi
 // ---- request building
 
 static const char *const tex_names[] = {NULL, "1d", "1darray", "buffer", "2d", "2darray", "2dms", "2dmsarray", "3d",
-                                        "cube", "cubearray"};   // GfxShaderAnswers tex_type / img_type codes
+                                        "cube", "cubearray", "buffer_uint", "buffer_sint"};   // GfxShaderAnswers tex_type /
+                                                                                             // img_type codes (GFX_TEX_*)
 static const char *const fmt_names[] = {   // img_format codes: Ryujinx TextureFormat enum order
     NULL, "R8Unorm", "R8Snorm", "R8Uint", "R8Sint", "R16Float", "R16Unorm", "R16Snorm", "R16Uint", "R16Sint", "R32Float",
     "R32Uint", "R32Sint", "R8G8Unorm", "R8G8Snorm", "R8G8Uint", "R8G8Sint", "R16G16Float", "R16G16Unorm", "R16G16Snorm",
@@ -899,6 +900,16 @@ static int json_objects(const char *js, const char *name, void (*fn)(GfxShader *
         p = q;
     }
     return n;
+}
+
+// The numeric type a texture or image of this Ryujinx TextureFormat code is declared with: its name ends in Uint or Sint
+// for the integer ones (the translator declares an integer buffer texture as R32Uint / R32Sint, patch 0007).
+int gfx_shader_format_type(int format) {
+    if (format <= 0 || format >= (int)COUNT(fmt_names) || !fmt_names[format]) return GFX_TYPE_FLOAT;
+    size_t n = strlen(fmt_names[format]);
+    if (n > 4 && !strcmp(fmt_names[format] + n - 4, "Uint")) return GFX_TYPE_UINT;
+    if (n > 4 && !strcmp(fmt_names[format] + n - 4, "Sint")) return GFX_TYPE_SINT;
+    return GFX_TYPE_FLOAT;
 }
 
 static int fmt_code(const char *name) {

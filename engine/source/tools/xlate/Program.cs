@@ -198,10 +198,22 @@ static class SwshXlate
             return t switch
             {
                 "1d" => SamplerType.Texture1D, "1darray" => SamplerType.Texture1D | SamplerType.Array,
-                "buffer" => SamplerType.TextureBuffer, "2d" => SamplerType.Texture2D, "2darray" => SamplerType.Texture2D | SamplerType.Array,
+                "buffer" or "buffer_uint" or "buffer_sint" => SamplerType.TextureBuffer, "2d" => SamplerType.Texture2D, "2darray" => SamplerType.Texture2D | SamplerType.Array,
                 "2dms" => SamplerType.Texture2D | SamplerType.Multisample, "2dmsarray" => SamplerType.Texture2D | SamplerType.Multisample | SamplerType.Array,
                 "3d" => SamplerType.Texture3D, "cube" => SamplerType.TextureCube, "cubearray" => SamplerType.TextureCube | SamplerType.Array,
                 _ => SamplerType.Texture2D,
+            };
+        }
+        // HWAoI (translator patch 0007): "buffer_uint" / "buffer_sint" is a buffer texture whose format is an unsigned /
+        // signed integer one. Ampere's TLD returns its texels as integers; the texture is declared with that numeric type
+        // (Vulkan leaves a float-typed fetch from an integer view undefined) and the texels are passed on as the same bits.
+        public TextureFormat QuerySamplerFormat(int handle, int cbufSlot = -1)
+        {
+            int slot = TexSlot(handle, cbufSlot);
+            if (slot >= 0) TexQueried.Add(slot);
+            return (slot >= 0 ? Get("tex", slot) : null) switch
+            {
+                "buffer_uint" => TextureFormat.R32Uint, "buffer_sint" => TextureFormat.R32Sint, _ => TextureFormat.Unknown,
             };
         }
         public TextureFormat QueryTextureFormat(int handle, int cbufSlot = -1)

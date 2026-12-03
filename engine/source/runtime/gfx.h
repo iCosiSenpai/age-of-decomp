@@ -28,7 +28,9 @@ int gfx_window_focused(void);
 // ---- shader service client (gfx_shader.c)
 enum { GFX_STAGE_VS, GFX_STAGE_TCS, GFX_STAGE_TES, GFX_STAGE_GS, GFX_STAGE_FS, GFX_STAGE_CS };
 enum { GFX_TEX_1D = 1, GFX_TEX_1D_ARRAY, GFX_TEX_BUFFER, GFX_TEX_2D, GFX_TEX_2D_ARRAY, GFX_TEX_2D_MS,
-       GFX_TEX_2D_MS_ARRAY, GFX_TEX_3D, GFX_TEX_CUBE, GFX_TEX_CUBE_ARRAY };   // gfx_shader.c tex_names order
+       GFX_TEX_2D_MS_ARRAY, GFX_TEX_3D, GFX_TEX_CUBE, GFX_TEX_CUBE_ARRAY,
+       GFX_TEX_BUFFER_UINT, GFX_TEX_BUFFER_SINT };   // gfx_shader.c tex_names order; the last two: a buffer texture of an
+                                                   // unsigned / signed integer format (translator patch 0007)
 enum { GFX_TYPE_FLOAT, GFX_TYPE_SINT, GFX_TYPE_UINT };
 enum { GFX_GEOMETRY_NONE, GFX_GEOMETRY_POINTS, GFX_GEOMETRY_LINES, GFX_GEOMETRY_LINES_ADJACENCY,
        GFX_GEOMETRY_TRIANGLES, GFX_GEOMETRY_TRIANGLES_ADJACENCY };
@@ -46,7 +48,8 @@ typedef struct {                                           // the translator's a
 typedef struct GfxShader GfxShader;                        // SPIR-V words + parsed reflection; owned by the cache
 void gfx_shader_nvn2_dump(const uint8_t *control, const uint8_t *code);   // DKB_SHADER_DUMP (gfx_shader.c)
 void gfx_shader_nvn2_dump_failure(const uint8_t *control, const uint8_t *code); // DKB_SHADER_FAILURE_DUMP
-int gfx_shader_is_nvn2(const uint8_t *control);                          // NVN 2 control block (gfx_shader.c)
+int gfx_shader_is_nvn2(const uint8_t *control);
+int gfx_shader_format_type(int format);   // GfxShaderRes.format (Ryujinx TextureFormat) -> GFX_TYPE_* (gfx_shader.c)                          // NVN 2 control block (gfx_shader.c)
 int gfx_shader_nvn2_sizes(const uint8_t *control, uint32_t *ctl_size, uint32_t *length); // validated header extents
 uint64_t gfx_shader_nvn2_hash(const uint8_t *control, const uint8_t *code);   // DKB_SHADER_DUMP name, 0 if not NVN 2
 uint64_t nvn2_origin(const uint8_t *code);   // that name of the NVN 2 stage a lowered code buffer came from, or 0

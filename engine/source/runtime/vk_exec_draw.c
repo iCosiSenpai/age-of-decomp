@@ -360,7 +360,7 @@ static struct {
     int ready;
     VkBuffer zbuf;
     VmaAllocation zalloc;
-    VkBufferView zview;
+    VkBufferView zview, zview_uint, zview_sint;   // the zero texel buffer as float, unsigned and signed integer texels
     VkSampler samp, samp_shadow;
     struct { VkImage image; VmaAllocation alloc; VkImageView view, sview; } img[DV_COUNT];
 } Z;
@@ -454,6 +454,10 @@ static void dummies_init(void) {
     VkBufferViewCreateInfo bv = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = Z.zbuf,
                                  .format = VK_FORMAT_R32G32B32A32_SFLOAT, .range = ZERO_BYTES};
     if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
+    bv.format = VK_FORMAT_R32G32B32A32_UINT;
+    if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview_uint) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
+    bv.format = VK_FORMAT_R32G32B32A32_SINT;
+    if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview_sint) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
     samp_par sp;
     memset(&sp, 0, sizeof sp);
     sp.lod_max = 1000.0f;
@@ -499,6 +503,8 @@ void vk_exec_draw_shutdown(void) {
     texel_views_shutdown(c);
     if (Z.ready) {
         vkDestroyBufferView(c->device, Z.zview, NULL);
+        vkDestroyBufferView(c->device, Z.zview_uint, NULL);
+        vkDestroyBufferView(c->device, Z.zview_sint, NULL);
         vmaDestroyBuffer(c->vma, Z.zbuf, Z.zalloc);
     }
     memset(&Z, 0, sizeof Z);
@@ -1153,12 +1159,18 @@ static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock 
     int hv;
     const VkTexImage *img = h ? vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv) : NULL;
     if (img) return (uint8_t)gfx_type_of(img, &v, hv);
-    // A buffer texture has no image: answering 0 translated its texel fetches as 2D reads of a dummy image.
+    // A buffer texture has no image: answering 0 translated its texel fetches as 2D reads of a dummy image. An integer
+    // format is answered as such (GFX_TEX_BUFFER_UINT / _SINT): the translator then declares the texture with that
+    // sampled type, as Vulkan asks of a fetch from an integer view (VUID-vkCmdDraw-format-07753), and passes its texels
+    // on as the same bits Ampere's TLD returns (translator patch 0007). texel_view makes the view in tex_vk_format's
+    // format, so the answer and the view agree.
     uint64_t addr;
     int format;
     uint32_t elements;
-    return h && vk_texture_slot_buffer_locked(&ex->tex_pool, (int)(h & 0xfffff), &addr, &format, &elements)
-               ? GFX_TEX_BUFFER : 0;
+    if (!h || !vk_texture_slot_buffer_locked(&ex->tex_pool, (int)(h & 0xfffff), &addr, &format, &elements)) return 0;
+    TexVkFormat tf;
+    int t = tex_vk_format(format, &tf) ? vk_pipeline_format_type(tf.vk) : GFX_TYPE_FLOAT;
+    return t == GFX_TYPE_UINT ? GFX_TEX_BUFFER_UINT : t == GFX_TYPE_SINT ? GFX_TEX_BUFFER_SINT : GFX_TEX_BUFFER;
 }
 
 // The answers of stage st for the slots in mask; the types of other slots stay zero.
@@ -2682,7 +2694,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                     uint64_t h = img ? (slot >= 0 && slot < 32 ? ex->img[st][slot] : 0)
                                      : (slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0);
                     VkBufferView view = texel_view(ex, h, img);
-                    if (view == VK_NULL_HANDLE) view = Z.zview;
+                    if (view == VK_NULL_HANDLE) {   // zeros, read with the numeric type the shader declares
+                        int t = gfx_shader_format_type(r->format);
+                        view = t == GFX_TYPE_UINT ? Z.zview_uint : t == GFX_TYPE_SINT ? Z.zview_sint : Z.zview;
+                    }
                     o[k].w[0] = 0, o[k].w[1] = 0, o[k].w[2] = 0;
                     o[k].view = view;
                     if (need_w) bv[nd + k] = view;

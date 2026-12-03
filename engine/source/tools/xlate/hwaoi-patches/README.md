@@ -112,3 +112,30 @@ a must-store dataflow over its old SPIR-V found 83 of them loaded on a path with
 no store. `tests/hwaoi/test_zero_initialised_locals.py` translates original
 hand-assembled shaders, among them a loop whose goto ends it through such a test,
 and fails without this patch. Original code. Not run on a 591 driver here.
+
+## 0007: integer buffer textures keep their numeric type
+
+Ampere's `TLD` on a buffer texture of an integer format writes its texels to the
+registers as integers; the shader then uses those bits. Upstream declares every
+sampled texture with a float sampled type, and the host binds the buffer
+texture's own view, `R32_UINT` for HWAoI's light lists, cluster indices and
+particle data: Vulkan leaves a fetch through a float sampled type from an
+integer view undefined (VUID-vkCmdDraw-format-07753; the validation layer
+reported it in the training field for `cp_t_tcb_10`, `vp_t_tcb_8` and
+`fp_t_tcb_28/2E/32/3A`). The Radeon light shader fs a67d1ff3b1c48393 reads its
+light counts this way.
+
+The host now answers a buffer texture of an unsigned or signed integer format
+as `"buffer_uint"` / `"buffer_sint"` (`runtime/vk_exec_draw.c` `type_of_handle`,
+the same format `texel_view` makes the view in). `IGpuAccessor.QuerySamplerFormat`
+(new, default `Unknown`) gives the translator `R32Uint` / `R32Sint` for those;
+`ResourceManager` keeps that format on the sampled texture's definition, the
+SPIR-V declares the image with a 32-bit unsigned / signed integer sampled type,
+and `GenerateTextureSample` fetches an integer vector and bitcasts it to the
+float vector the IR expects, so the registers hold the bits the hardware writes.
+Float buffer textures and every other texture are declared as before; the zero
+texel buffer bound where a view is missing has a view of each numeric type.
+Eden does the same for sampled images (`TextureDescriptor::is_integer` from
+`IsTexturePixelFormatInteger`, an integer sampled type and a bitcast in
+`spirv_emit_context.cpp`; read only, not copied). Original code.
+`tests/hwaoi/test_integer_buffer_textures.py` fails without this patch.
