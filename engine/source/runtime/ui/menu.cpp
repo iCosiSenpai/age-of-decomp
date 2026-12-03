@@ -667,6 +667,8 @@ static void row_output_res(void) {
                                "5120 × 1440 (32:9)"};
         tip_next(UI_MENU_OUTPUT_RES_TIP);
         opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 9, UI_MENU_OUTPUT_RES_DESC);
+        static const UiTextId hud[] = {UI_MENU_HUD_MIDDLE, UI_MENU_HUD_EDGES};   // HUD_POSITION's order in cfg.c
+        opt_choice("TOTK_HUD_POSITION", UI_MENU_HUD_POSITION, hud, 2, UI_MENU_HUD_POSITION_DESC);
         return;
     }
     static const char *const vals[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",

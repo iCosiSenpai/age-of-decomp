@@ -46,6 +46,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
   log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
   run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
+- HUD position (Display, in the launcher and on the game menu's Screen page): with a 21:9 or 32:9 game resolution,
+  Edges puts the battle HUD's hearts, gauges, character portraits, combo list and button hints at the screen's left
+  edge and its item and message windows at the right, instead of the 16:9 middle. Menus, movies, the names and
+  markers over units and the minimap are not moved. Middle, the game's way, is the default; a change shows from the
+  next battle, and at 16:9 it changes nothing. Checked here in the training field at 2560 × 1080, 3440 × 1440 and
+  5120 × 1440. Thanks to @JiangYunWeiShu for the request (#44). It needs the game built again by this version.
 
 ### Controllers
 - With the menus confirming with the bottom button (Xbox, PlayStation and other controllers, or Confirm button in

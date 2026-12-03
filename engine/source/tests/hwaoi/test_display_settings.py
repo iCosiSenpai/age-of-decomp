@@ -394,6 +394,64 @@ class DisplaySettingsTests(unittest.TestCase):
                 self.assertEqual(int(text[0].split("#")[1], 16), table.page)
                 self.assertEqual(text[1:], ["ldr s1, [x9, #0x220]", f"fmul {reg}, s0, s1"])
 
+    def test_hud_edges_move_the_battle_screens_side_parts(self):
+        """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
+        main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
+        whose visual centre is more than T from the middle; others keep theirs. The block at page +0x700 is what
+        runtime/resolution.c res_hud_live writes."""
+        import re
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_hud_edges", names)
+        index = names.index("hwaoi_hud_edges")
+        self.assertEqual(table.sets[index], ("hwaoi_hud_edges", "TOTK_HUD_EDGES", 0))
+        k, _, original = table.sites["main"][0xaffe80]
+        self.assertEqual((k, original), (index, 0x6e0c04a3))   # mov v3.s[1], v5.s[0]: the anchor's y beside its x
+        _, words = table.for_module("main", 0x7000000000)[0x7000affe80]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x7000affe80 + 4 * n)]
+        self.assertEqual(text[0].split(",")[0], "adrp x11")
+        self.assertEqual(int(text[0].split("#")[1], 16), table.page)
+        self.assertEqual(text[1:], [
+            "add x11, x11, #0x700", "ldr w9, [x10, #0xc0]", "ldr w12, [x11, #0x10]", "eor w9, w9, w12",
+            "ldr w12, [x10, #0x40]", "ldr w13, [x11, #0x14]", "eor w12, w12, w13", "orr w9, w9, w12", "clz w9, w9",
+            "lsr w9, w9, #5", "scvtf s18, w9", "ldr s19, [x11]", "fmul s18, s18, s19", "ldr x12, [x19, #0xe8]",
+            "ldr s16, [x12, #0x30]", "ldrsh w12, [x19, #0xf0]", "scvtf s17, w12", "ldrb w12, [x19, #0x10c]",
+            "lsr w12, w12, #4", "mov w13, #1", "sub w12, w13, w12", "scvtf s19, w12", "fmul s19, s19, s17",
+            "fmov s17, #0.50000000", "fmadd s16, s19, s17, s16", "ldr s17, [x11, #4]", "fsub s19, s16, s17",
+            "fadd s16, s16, s17", "ldr s17, [x11, #8]", "fmul s19, s19, s17", "fnmul s16, s16, s17",
+            "fmov s17, #1.00000000", "fminnm s19, s19, s17", "fminnm s16, s16, s17", "movi d17, #0000000000000000",
+            "fmaxnm s19, s19, s17", "fmaxnm s16, s16, s17", "fsub s19, s19, s16", "fmadd s3, s19, s18, s3",
+            "mov v3.s[1], v5.s[0]"])
+
+        # the runtime's block, from its source
+        src = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        body = src[src.index("static void res_hud_live(void)"):]
+        block = re.search(r"hud = \{\s*dx, ([0-9.]+)f, ([0-9.]+)f, 0\.0f, (0x[0-9a-f]+)u, (\d+)\}", body)
+        threshold, steep, root_hash, root_children = (float(block.group(1)), float(block.group(2)),
+                                                      int(block.group(3), 16), int(block.group(4)))
+        self.assertEqual((threshold, root_hash, root_children), (300.0, 0x3a8b6d26, 59))
+
+        def anchor_x(x, width, origin, dx, parent_hash=root_hash, parent_children=root_children, s3=0.0):
+            """those instructions: s3 + side * dx for the battle screen's child at x of this width and own anchor."""
+            cond = 1.0 if (parent_hash ^ root_hash) | (parent_children ^ root_children) == 0 else 0.0
+            centre = x + (1 - origin) * width * 0.5
+            right = max(min((centre - threshold) * steep, 1.0), 0.0)
+            left = max(min(-(centre + threshold) * steep, 1.0), 0.0)
+            return s3 + (right - left) * cond * dx
+        dx = 330.0   # 3440x1440: a 2580-unit canvas
+        self.assertEqual(anchor_x(-842, 132, 1, dx), -dx)    # 03_battle_parts_main_gauge_00, anchored at its centre
+        self.assertEqual(anchor_x(-960, 980, 0, dx), -dx)    # main_vmes, anchored at its left edge: centre -470
+        self.assertEqual(anchor_x(960, 416, 2, dx), dx)      # win_rupee, anchored at its right edge: centre 752
+        self.assertEqual(anchor_x(-452, 904, 0, dx), 0.0)    # main_vmes_air: its centre is the middle
+        self.assertEqual(anchor_x(0, 1920, 1, dx), 0.0)      # the full-screen parts (ko count, ...)
+        self.assertEqual(anchor_x(178, 96, 1, dx), 0.0)      # action_cooltime, near the middle
+        self.assertEqual(anchor_x(-842, 132, 1, 0.0), 0.0)   # 16:9 or HUD_POSITION=middle
+        self.assertEqual(anchor_x(-842, 132, 1, dx, parent_children=28), 0.0)   # another layout's root
+        self.assertEqual(anchor_x(-842, 132, 1, dx, parent_hash=0xf16e3ba5), 0.0)   # under a scl_root, not a NULL_root
+
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
         # factor (res_fov_live: TOTK_FOV / 100, 1.0 from res_init) into a free register through a scratch register and

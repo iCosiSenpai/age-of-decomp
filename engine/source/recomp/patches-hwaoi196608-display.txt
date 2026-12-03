@@ -211,6 +211,22 @@ set hwaoi_camera_speed TOTK_CAMERA_SPEED_PATCH 0
 site hwaoi_camera_speed main 01e9d348 1e204009 @page:x9 bd422121 1e210809
 site hwaoi_camera_speed main 01e9d72c 1e204008 @page:x9 bd422121 1e210808
 
+# The battle HUD at the screen's edges (set hwaoi_hud_edges; Age of Decomp, GitHub #44). A layout pane's matrix is built
+# once, when its layout is built, by its vtable's +0x1a0 (main+affbc0): it takes the pane's own translation (its SRT
+# at [+0xe8] +0x30) and adds the offset of its anchor in the parent, from the anchor byte +0x10d (high nibble x: 0 the
+# parent's left edge, 1 its centre, 2 its right edge) and the parent's size (+0xf0); at main+affe80 the anchor's x is
+# in s3. The battle screen's parts (hearts, gauges, the combo list and its hints, the item windows, ...) are the 59
+# children of one NULL_root of 1920x1080 (name hash 3a8b6d26 at +0xc0, child count +0x40), all anchored at its centre
+# with offsets of up to 960: on a wider canvas they stay in its 16:9 middle. The replacement adds dx to the anchor
+# for a child of that root whose visual centre (x + (1 - own anchor nibble, +0x10c) * width / 2) is more than T to the
+# right, and -dx when more than T to the left; a part nearer the centre stays. Page +0x700: dx = (canvas width - 1920)
+# / 2 in canvas units (res_hud_live; 0 at 16:9 and with HUD_POSITION=middle), T = 300, the steepness of the step
+# (1e4), the root's name hash and child count. Children of a moved part, and the sub-layout a part shows, follow its
+# matrix. x9, x11..x13 and s16..s19 are free there (written before they are read in the rest of the function).
+# Flag-free (fminnm/fmaxnm clamps). Applies when a layout is built, so from the next battle.
+set hwaoi_hud_edges TOTK_HUD_EDGES 0
+site hwaoi_hud_edges main 00affe80 6e0c04a3 @page:x11 911c016b b940c149 b940116c 4a0c0129 b940414c b940156d 4a0d018c 2a0c0129 5ac01129 53057d29 1e220132 bd400173 1e330a52 f940766c bd403190 79c1e26c 1e220191 3944326c 53047d8c 5280002d 4b0c01ac 1e220193 1e310a73 1e2c1011 1f114270 bd400571 1e313a13 1e312a10 bd400971 1e310a73 1e318a10 1e2e1011 1e317a73 1e317a10 2f00e411 1e316a73 1e316a10 1e303a73 1f120e63 6e0c04a3
+
 # The Sync Strike close-up (set hwaoi_display; Age of Decomp). The close-up draws two characters' hands into targets of
 # its own whose size comes from the game's data: 1600x900, the console's scene. With a larger scene its post-processing
 # (main+1c96c44's view, and the render graph's nodes) scales every region by close-up / scene size, so its exposure and

@@ -127,7 +127,7 @@
     {
       "id": "output_res",
       "label": "Game resolution",
-      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads. Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
+      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads. Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
       "group": "Display",
       "choices": [
         {
@@ -187,6 +187,29 @@
       ],
       "defaults": {
         "output_res": "auto"
+      }
+    },
+    {
+      "id": "hud_position",
+      "label": "HUD position",
+      "help": "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Middle",
+          "set": {
+            "hud_position": "middle"
+          }
+        },
+        {
+          "label": "Edges",
+          "set": {
+            "hud_position": "edges"
+          }
+        }
+      ],
+      "defaults": {
+        "hud_position": "middle"
       }
     },
     {

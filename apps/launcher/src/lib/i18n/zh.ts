@@ -400,7 +400,7 @@ export const zh: Record<string, string> = {
   "the mouse": "鼠标",
   "The second player in co-op. Automatic takes the second controller; None leaves player 2 out.": "合作模式中的第二位玩家。“自动”使用第二个手柄；“无”则不设玩家 2。",
   "The size of the window when not in fullscreen.": "非全屏时窗口的大小。",
-  "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads.": "游戏绘制画面的尺寸。“自动”会在独立显卡显存足够时使用屏幕尺寸：1440p 和 2560 × 1080 需要 12 GB，4K、3440 × 1440、3840 × 1600 和 5120 × 1440 需要 16 GB。21:9 或 32:9 尺寸会在两侧显示更多场景，HUD 与菜单保持在中间的 16:9 区域。如果所选尺寸超出显卡显存，游戏可能在加载时停止。",
+  "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads.": "游戏绘制画面的尺寸。“自动”会在独立显卡显存足够时使用屏幕尺寸：1440p 和 2560 × 1080 需要 12 GB，4K、3440 × 1440、3840 × 1600 和 5120 × 1440 需要 16 GB。21:9 或 32:9 尺寸会在两侧显示更多场景，菜单保持在中间的 16:9 区域，战斗界面也是如此，除非“HUD 位置”设为“边缘”。如果所选尺寸超出显卡显存，游戏可能在加载时停止。",
   "The Switch controller the game is told player 2 holds.": "告诉游戏玩家 2 手持的 Switch 手柄类型。",
   "The Switch controller the game is told this player holds, whatever the real one is. Change it only if the game asks for the other kind.": "告诉游戏这位玩家手持的 Switch 手柄类型，不论实际使用的是什么手柄。只有当游戏要求另一种手柄时才更改。",
   "These are the defaults.": "这些是默认值。",
@@ -507,4 +507,8 @@ export const zh: Record<string, string> = {
   "R": "R",
   "ZL": "ZL",
   "ZR": "ZR",
+  "HUD position": "HUD 位置",
+  "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.": "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
+  "Middle": "居中",
+  "Edges": "边缘",
 };
