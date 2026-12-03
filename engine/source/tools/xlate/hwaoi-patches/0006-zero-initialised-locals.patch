@@ -1,0 +1,21 @@
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -33,8 +33,15 @@
+         {
+             foreach (AstOperand local in function.Locals)
+             {
+-                SpvInstruction localPointerType = context.TypePointer(StorageClass.Function, context.GetType(local.VarType));
+-                SpvInstruction spvLocal = context.Variable(localPointerType, StorageClass.Function);
++                // HWAoI (2026-12-03): every local starts at zero. Goto elimination makes tests such as
++                // `!cond || gotoFlag` and `!cond && !gotoFlag` whose cond the native program does not write on the
++                // goto's path, so the SPIR-V read an uninitialized variable, an undefined value, in the test that ends
++                // the goto's loop. In cs e697777647454fab that loop is the one a particle module of type 15 or of 17
++                // and above takes, in the dispatch where NVIDIA's 591 drivers lost the device (GitHub #64, #45). A zero
++                // start gives each such test one answer on every driver; a local the program writes first is unchanged.
++                SpvInstruction localType = context.GetType(local.VarType);
++                SpvInstruction localPointerType = context.TypePointer(StorageClass.Function, localType);
++                SpvInstruction spvLocal = context.Variable(localPointerType, StorageClass.Function, context.ConstantNull(localType));
+ 
+                 context.AddLocalVariable(spvLocal);
+                 context.DeclareLocal(local, spvLocal);

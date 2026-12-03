@@ -31,6 +31,16 @@ logs to find and fix problems: please report what you see, with the newest `game
   @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
   sent logs from their RX 7900, RX 9070 and RX 9060 cards. It needs the game built again by this version, and the
   game's shaders are translated again once after that.
+- RTX 5060 Ti and RTX 5060 Laptop cards with NVIDIA's 591 drivers lost the device (code 70) when the first battle
+  started, every time, in the same compute shader of the game's particle effects. In one of that shader's loops, the
+  test that ends it read a value that nothing had set yet: the shader translator kept the game's registers in
+  variables that started undefined, and the loop taken by some effects ended only if the driver happened to read that
+  value one way. Every such variable now starts at zero, so the loop ends the same way on every driver. Not run with
+  a 591 driver here; on this PC's RTX 5070 Ti (driver 621.47) the title screen and a battle in the training field play
+  as before. Players with the same cards on drivers 617 and 621 report on RecompLauncher that the game runs, so
+  updating the NVIDIA driver is worth doing too.
+  Thanks to @LeePoseidon for the six logs and the test that skipped that one shader (#64), and to @calamitousage for
+  the first report (#45). It needs the game built again by this version.
 - Opening the in-game menu no longer stalls the game and can no longer crash it in AMD's driver. With a game
   resolution chosen in the settings (not Automatic), the menu worked out what Automatic would pick, for its Display
   page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The

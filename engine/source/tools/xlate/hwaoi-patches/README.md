@@ -89,3 +89,26 @@ block, the decoder follows it to the next instruction, and it is emitted as
 `HelperInvocation` built-in need not change after a demote. Without the job
 field nothing changes. Original code; the behaviour follows Eden's
 `structured_control_flow.cpp` / `control_flow.cpp` (read only, not copied).
+
+## 0006: every SPIR-V local starts at zero
+
+Ryujinx keeps the program's registers and predicates in SPIR-V `Function`
+variables and declared them without an initializer. Its goto elimination builds
+tests such as `!cond || gotoFlag` and `!cond && !gotoFlag`, and when the block is
+reached through the goto, `cond` holds nothing the native program wrote: the
+SPIR-V read an uninitialized variable, an undefined value. In HWAoI's
+cs e697777647454fab (a particle compute stage, 74 loops) the loop that a module of
+type 15 or 17 and above takes through a goto ends only through two such tests
+(`!_7417 || gotoFlag`, then `!_7421 && !gotoFlag`, whose else branch clears the
+flag), so whether the loop ended was left to the driver. That is the dispatch in
+which the device was lost when the first battle started, on RTX 5060 Ti and
+RTX 5060 Laptop GPUs with NVIDIA's 591 drivers (GitHub #64, #45); RecompLauncher
+reports from the same cards with 617 and 621 drivers say the game runs.
+
+Every local now gets an `OpConstantNull` initializer (deduplicated constants):
+each such test has one answer on every driver, and a local the program writes
+before reading is unchanged. All of cs e697777647454fab's 6,229 locals had none;
+a must-store dataflow over its old SPIR-V found 83 of them loaded on a path with
+no store. `tests/hwaoi/test_zero_initialised_locals.py` translates original
+hand-assembled shaders, among them a loop whose goto ends it through such a test,
+and fails without this patch. Original code. Not run on a 591 driver here.
