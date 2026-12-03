@@ -81,12 +81,18 @@ fn asset_name(tag: &str) -> String {
 }
 
 /// RecompLauncher installs its games' updates and sets `RECOMPLAUNCHER` in what it starts: a program's own updater
-/// stays off there (its developer guide; RecompLauncher's issue #653).
+/// and its update check stay off there (its developer guide, "Not allowed"; RecompLauncher's issue #653).
 fn managed_by_recomplauncher() -> bool {
     std::env::var_os("RECOMPLAUNCHER").is_some()
 }
 
 pub fn check() -> Result<UpdateInfo, String> {
+    // Under RecompLauncher there is no check at all, not only no offer: its guide lists an update check that runs
+    // with RECOMPLAUNCHER set among the things a release must not do.
+    if managed_by_recomplauncher() {
+        return Ok(UpdateInfo { current: crate::VERSION.into(), latest: None, available: false,
+            previous_error: std::env::var("AOD_UPDATE_ERROR").ok() });
+    }
     let (_, list) = release_feed()?;
     let latest = newest(&list);
     let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
