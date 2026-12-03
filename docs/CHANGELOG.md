@@ -31,6 +31,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
   sent logs from their RX 7900, RX 9070 and RX 9060 cards. The game's shaders are translated again once after this
   update.
+- Opening the in-game menu no longer stalls the game and can no longer crash it in AMD's driver. With a game
+  resolution chosen in the settings (not Automatic), the menu worked out what Automatic would pick, for its Display
+  page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
+  log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
+  run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
