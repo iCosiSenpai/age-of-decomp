@@ -38,6 +38,78 @@ std::atomic<uint64_t> lower_failures{};
 
 void put32(std::vector<uint8_t> &c, size_t at, uint32_t v) { std::memcpy(c.data() + at, &v, 4); }
 
+// Age of Decomp (AUDIT A-103): the c1 words a BRX's jump table occupies. The compiler loads the target with
+// LDC.32 Rt, c[0x1][Ri + base], Ri = k * 4 (SHF.L.U32 by 2 or IMAD by 4) and k = IMNMX(x, N) with the min selected,
+// so the table is words base / 4 .. base / 4 + N; Ryujinx's Decoder.FindBrxTargetRange reads the same pattern on
+// Maxwell code. Each step looks back in straight-line code only; any other writer of the registers, a predicated step,
+// another form, or a table word that is not an instruction offset of this program answers false, and the caller then
+// keeps the old rule. In the game's 101,235 stages most BRX take their target from further away (another block) or
+// from a uniform register: those keep the old rule.
+bool writes_gpr(const Shader::Ampere::Instruction &insn, uint32_t reg) {
+    const uint32_t op = insn.Bits(0, 12);
+    if (insn.Bits(12, 4) == 15) return false;   // @!PT: never executes
+    // No GPR destination in bits 16-23: branches, exits, calls, reconvergence, NOP, predicate compares and logic.
+    if (op == 0x947 || op == 0x949 || op == 0x958 || op == 0x94d || op == 0x950 || op == 0x944 || op == 0x918 ||
+        op == 0x941 || op == 0x942 || op == 0x945 || op == 0x948 || (op & 0x1ff) == 0x00c || (op & 0x1ff) == 0x00b ||
+        (op & 0x1ff) == 0x01c)
+        return false;
+    return insn.Bits(16, 8) == reg;
+}
+
+bool control_flow(uint32_t op) {
+    return op == 0x947 || op == 0x949 || op == 0x958 || op == 0x94d || op == 0x950 || op == 0x944 || op == 0x95b;
+}
+
+// The instruction before `from` that writes `reg` in the same straight-line run, within `window` instructions.
+long last_writer(const std::vector<Shader::Ampere::Instruction> &code, size_t from, uint32_t reg, size_t window) {
+    for (size_t i = from; i-- > 0 && from - i <= window;) {
+        if (control_flow(code[i].Bits(0, 12))) return -1;
+        if (writes_gpr(code[i], reg)) return static_cast<long>(i);
+    }
+    return -1;
+}
+
+bool brx_table(const std::vector<Shader::Ampere::Instruction> &code, size_t brx, const std::vector<uint32_t> &c1,
+               uint32_t &first_word, uint32_t &words) {
+    if (code[brx].Bits(0, 12) != 0x949) return false;   // BRXU takes its target from a uniform register
+    const long ldc = last_writer(code, brx, code[brx].Bits(24, 8), 32);
+    if (ldc < 0) return false;
+    const auto &l = code[ldc];
+    // LDC.32, indexed mode 0, bank 1, unpredicated, a byte offset that is a whole word
+    if (l.Bits(0, 12) != 0xb82 || l.Bits(12, 4) != 7 || l.Bits(54, 5) != 1 || l.Bits(73, 3) != 4 || l.Bits(78, 2) ||
+        l.Bits(91, 1) || l.Bits(38, 16) % 4)
+        return false;
+    const long shift = last_writer(code, static_cast<size_t>(ldc), l.Bits(24, 8), 32);
+    if (shift < 0) return false;
+    const auto &s = code[shift];
+    // SHF.L.U32 Ri, Rk, 2, RZ or IMAD Ri, Rk, 4, RZ
+    const bool shf = s.Bits(0, 12) == 0x819 && s.words[1] == 2 && s.Bits(73, 2) == 3 && !s.Bits(75, 2) &&
+                     !s.Bits(80, 1);
+    const bool imad = s.Bits(0, 12) == 0x824 && s.words[1] == 4 && (s.words[2] & ~0x2ffU) == 0x078e0000 &&
+                      !s.Bits(75, 1);   // the IMAD.SHL form lower_to_maxwell.h takes
+    if ((!shf && !imad) || s.Bits(12, 4) != 7 || s.Bits(64, 8) != 255) return false;
+    const long bound = last_writer(code, static_cast<size_t>(shift), s.Bits(24, 8), 32);
+    if (bound < 0) return false;
+    const auto &m = code[bound];
+    // IMNMX Rk, Rx, N with the PT selector (min); bit 90 negates it (max), which bounds nothing
+    if (m.Bits(0, 12) != 0x817 || m.Bits(12, 4) != 7 || m.Bits(87, 3) != 7 || m.Bits(90, 1) || m.words[1] > 0xffff)
+        return false;
+    // Nothing between the steps may write the registers they hand on.
+    for (long i = ldc + 1; i < static_cast<long>(brx); i++)
+        if (writes_gpr(code[i], l.Bits(16, 8))) return false;
+    for (long i = shift + 1; i < ldc; i++)
+        if (writes_gpr(code[i], s.Bits(16, 8))) return false;
+    for (long i = bound + 1; i < shift; i++)
+        if (writes_gpr(code[i], m.Bits(16, 8))) return false;
+    first_word = l.Bits(38, 16) / 4;
+    words = m.words[1] + 1;
+    if (first_word + words > c1.size()) return false;
+    // Every entry must be an instruction of this program (the compiler's table holds index * 16).
+    for (uint32_t w = first_word; w < first_word + words; w++)
+        if (!c1[w] || c1[w] % 16 || c1[w] / 16 >= code.size()) return false;
+    return true;
+}
+
 Lowered *lower(const uint8_t *control, const uint8_t *code) {
     uint32_t code_len, w0;
     std::memcpy(&code_len, control + 0x38, 4), std::memcpy(&w0, code, 4);
@@ -104,19 +176,34 @@ Lowered *lower(const uint8_t *control, const uint8_t *code) {
     if (c1_end > c1_at && c1_end - c1_at <= 0x10000) {
         std::vector<uint32_t> c1((c1_end - c1_at) / 4);
         std::memcpy(c1.data(), code + c1_at, c1.size() * 4);
-        bool brx = false;
-        for (const auto &insn : native) brx |= insn.Bits(0, 12) == 0x949 || insn.Bits(0, 12) == 0x958;
-        // ponytail: any 16-aligned word inside the program counts as a table entry; an integer constant that happens to
-        // be one would be rewritten too. Track the LDC base of each BRX if that ever bites.
+        // The words of each BRX's table (brx_table). When a table is not found in the known pattern, every 16-aligned
+        // word inside the program counts as an entry, as before: an integer constant that happens to look like one
+        // is then rewritten too (zeros included).
+        bool brx = false, every_table = true;
+        std::vector<bool> entry(c1.size());
+        for (size_t i = 0; i < native.size(); i++) {
+            const uint32_t op = native[i].Bits(0, 12);
+            if (op != 0x949 && op != 0x958) continue;
+            brx = true;
+            uint32_t first, words;
+            if (!brx_table(native, i, c1, first, words)) {
+                every_table = false;
+                continue;
+            }
+            for (uint32_t w = first; w < first + words && w < c1.size(); w++) entry[w] = true;
+        }
         if (brx)
-            for (uint32_t &w : c1)
-                if (w % 16 == 0 && w / 16 < lowered.source_instruction_offsets.size()) {
+            for (size_t k = 0; k < c1.size(); k++) {
+                uint32_t &w = c1[k];
+                if ((every_table && !entry[k]) || w % 16) continue;
+                if (w / 16 < lowered.source_instruction_offsets.size()) {
                     const uint32_t i = lowered.source_instruction_offsets[w / 16];
                     // The lowering's address_of (0x50-based). Instruction i sits at address_of(i) - 0x40 from the code
                     // start, and the lowered BRX's base works out to -0x40, so the value lands on instruction i
                     // (Ryujinx FindBrxTargets: target = BRX base + table value).
                     w = 0x50 + i * 8 + ((i + 1) / 3) * 8;
                 }
+            }
         c1.resize((c1.size() + 1) & ~size_t{1});
         m.resize(m.size() + c1.size() / 2);
         std::memcpy(m.data() + c1_off / 8, c1.data(), c1.size() * 4);
