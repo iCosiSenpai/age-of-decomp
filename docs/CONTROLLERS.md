@@ -60,8 +60,11 @@ SDL's own HIDAPI drivers talk to the pads.
   0x2d and 0x2f) read their button through a table the runtime writes (`runtime/ov_input.c` `battle_table`, patch set
   `hwaoi_battle`, switched on only while a value is not `same`); menus, the map and the bindings of the device's
   buttons to game buttons stay as they are. A button that another battle action keeps does both, so moving dodge to
-  R wants special actions moved too (`BATTLE_B=r BATTLE_R=zr`). The battle's button hints still show the game's
-  buttons.
+  R wants special actions moved too (`BATTLE_B=r BATTLE_R=zr`). The pictures that only battle uses follow
+  (`runtime/hud_prompts.c` `plan_battle`: the battle HUD's sheet and the skill wheel's sheet, where a moved button's
+  disc gets the picture of the button that does its actions, as drawn for the device, or the game's own look when it
+  keeps the game's pictures); the glyph set, which the menus share (and so the battle's list of hints), keeps every
+  button's own picture, and so do the camp's three-disc wheels and the second wheel sheet.
 - **Mapping tools** (DS4Windows, DSX, Steam Input, reWASD, JoyToKey): they can send keys or mouse motion while the pad
   is used, for a touchpad, a gyro mouse or a button mapped to a key. Those keys must not make the keyboard the device
   in use, or the menus' confirm and the pictures would flip back to the keyboard's at every press (GitHub #18). The

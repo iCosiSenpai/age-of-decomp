@@ -75,7 +75,12 @@ typedef struct {
     int layout;               // its PAD_LAYOUT_* in effect, -1 without a gamepad
     int labels[4];            // its south, east, west, north labels (PAD_LABEL_*), PAD_LABEL_NONE when not known
     uint8_t pad[16], key[24]; // input_map.h PAD_* and KEY_* ids; 0 (PAD_NONE, KEY_NONE): nothing bound
+    uint8_t battle[16];       // for B_A..B_ZR: 0 when the button keeps its battle actions, else 1 + the Switch button
+                              // that does them in battle (input_battle_button)
 } InputPromptState;
+// Battle buttons of their own (TOTK_BATTLE_A, _B, _X, _Y, _L, _R, _ZL, _ZR; GitHub #20): the Switch button (B_*) that
+// does button b's battle actions; b itself when it is not moved, or for any other button.
+int input_battle_button(int b);
 void input_prompt_state(InputPromptState *out);
 // 1 while the game's menus confirm with Switch B, the bottom button, and go back with Switch A, the right one (the
 // generated patch set hwaoi_confirm, which ov_input.c switches at every controller read; battle keeps every button).

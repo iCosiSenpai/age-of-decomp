@@ -19,6 +19,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
+#include "input_map.h"
 #include "ov.h"
 #include "platform/platform.h"
 
@@ -154,18 +155,14 @@ static void camera_rate(void) {
 // identity but for the buttons the player moved: BATTLE_B=r makes the battle's B (dodge) answer to R while the menus'
 // B still goes back. The set is on only while a button is moved. Returns whether any is.
 static int battle_table(uint8_t table[32]) {
-    static const struct { const char *key; uint8_t index; } buttons[] = {
-        {"TOTK_BATTLE_A", 9}, {"TOTK_BATTLE_B", 7}, {"TOTK_BATTLE_X", 6}, {"TOTK_BATTLE_Y", 8},
-        {"TOTK_BATTLE_L", 10}, {"TOTK_BATTLE_R", 11}, {"TOTK_BATTLE_ZL", 12}, {"TOTK_BATTLE_ZR", 13}};
-    static const struct { const char *name; uint8_t index; } names[] = {
-        {"a", 9}, {"b", 7}, {"x", 6}, {"y", 8}, {"l", 10}, {"r", 11}, {"zl", 12}, {"zr", 13}};
+    static const uint8_t index[16] = {[B_A] = 9, [B_B] = 7, [B_X] = 6, [B_Y] = 8,   // B_* -> the game's button index
+                                      [B_L] = 10, [B_R] = 11, [B_ZL] = 12, [B_ZR] = 13};
+    static const uint8_t moved_buttons[] = {B_A, B_B, B_X, B_Y, B_L, B_R, B_ZL, B_ZR};
     int moved = 0;
     for (int i = 0; i < 32; i++) table[i] = (uint8_t)i;
-    for (size_t b = 0; b < sizeof buttons / sizeof buttons[0]; b++) {
-        const char *v = cfg_value(buttons[b].key);
-        for (size_t n = 0; n < sizeof names / sizeof names[0]; n++)
-            if (v && !strcmp(v, names[n].name) && names[n].index != buttons[b].index)
-                table[buttons[b].index] = names[n].index, moved = 1;
+    for (size_t k = 0; k < sizeof moved_buttons; k++) {
+        int b = moved_buttons[k], to = input_battle_button(b);   // input.c: TOTK_BATTLE_<b>
+        if (to != b) table[index[b]] = index[to], moved = 1;
     }
     return moved;
 }

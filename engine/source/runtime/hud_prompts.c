@@ -176,6 +176,8 @@ typedef struct { uint8_t shape, sign; char text[6]; } Pic;   // P_MOUSE: sign is
 
 typedef struct {
     Pic cell[N_CELLS], diamond_pic[N_DIAMONDS], stick[2];
+    Pic battle[N_CELLS];                // the battle-only sheets' picture of a cell whose battle actions another
+                                        // button does (TOTK_BATTLE_*): that button's; P_KEEP: the cell's own
     uint8_t diamond_dots[N_DIAMONDS];   // 0: keep; else the dots to fill, bit pad - PAD_SOUTH
     uint8_t device;                     // D_*: whose pictures these are, for the log
 } Plan;
@@ -276,7 +278,7 @@ static Pic pic_key(int key) {
 static int pic_same(const Pic *a, const Pic *b) { return !memcmp(a, b, sizeof *a); }
 
 // The pictures to draw for the devices as they are. mode: TOTK_BUTTON_PROMPTS.
-static void plan_make(Plan *p, const InputPromptState *in, const char *mode) {
+static void plan_make_devices(Plan *p, const InputPromptState *in, const char *mode) {
     memset(p, 0, sizeof *p);
     if (!mode || !strcasecmp(mode, "game")) return;
     int forced = !strcasecmp(mode, "xbox") ? PAD_FAMILY_XBOX : !strcasecmp(mode, "playstation") ? PAD_FAMILY_PLAYSTATION
@@ -322,6 +324,34 @@ static void plan_make(Plan *p, const InputPromptState *in, const char *mode) {
             p->diamond_pic[i] = keyboard ? pic_key(in->key[one]) : pic_pad(in->pad[one], family, labels);
         }
     }
+}
+
+// Battle buttons of their own (GitHub #20): on the sheets only battle draws from (the battle HUD's, the skill wheel's)
+// the picture of a button whose battle actions another button does is that button's: the picture its cell has for the
+// device, or the game's own (a Switch controller's) where the cell keeps the game's. The glyph set, which the menus
+// share, keeps every button's own picture.
+static void plan_battle(Plan *p, const InputPromptState *in) {
+    for (int i = 0; i < N_CELLS; i++) {
+        int b = cells[i].button;
+        if (cells[i].group > G_SHOULDER || b >= 16 || !in->battle[b]) continue;
+        int to = in->battle[b] - 1, t = -1;
+        for (int k = 0; k < N_CELLS && t < 0; k++)
+            if (cells[k].button == to && cells[k].group == cells[i].group) t = k;
+        for (int k = 0; k < N_CELLS && t < 0; k++)
+            if (cells[k].button == to && cells[k].group <= G_SHOULDER) t = k;
+        if (t < 0) continue;
+        p->battle[i] = p->cell[t].shape != P_KEEP ? p->cell[t] : pic_pad(cells[t].native, PAD_FAMILY_NINTENDO, NULL);
+    }
+}
+
+static void plan_make(Plan *p, const InputPromptState *in, const char *mode) {
+    plan_make_devices(p, in, mode);
+    plan_battle(p, in);
+}
+
+// The picture a battle-only sheet shows for a cell.
+static const Pic *battle_pic(const Plan *p, int cell) {
+    return p->battle[cell].shape != P_KEEP ? &p->battle[cell] : &p->cell[cell];
 }
 
 // ---- drawing: coverage of white, 0..1, in a canvas over one cell
@@ -689,12 +719,13 @@ static int plan_draw(uint8_t *blocks, uint32_t w, const Plan *p) {
     return n;
 }
 
-// The battle HUD's sheet: its copies get the pictures of their atlas cells.
+// The battle HUD's sheet: its copies get the pictures of their atlas cells, or of the button that does the battle
+// actions of theirs (battle_pic).
 static int plan_draw_hud(uint8_t *blocks, const Plan *p) {
     static Canvas c;
     int n = 0;
     for (int i = 0; i < N_HUD_COPIES; i++) {
-        const Pic *pic = &p->cell[hud_copies[i].cell];
+        const Pic *pic = battle_pic(p, hud_copies[i].cell);
         int x = hud_copies[i].x, y = hud_copies[i].y, w = hud_copies[i].w, h = hud_copies[i].h;
         if (pic->shape == P_KEEP || !canvas_over(&c, x, y, w, h, sheets[SHEET_HUD].w, sheets[SHEET_HUD].h)) continue;
         draw_pic(&c, pic, (float)x + (float)w * .5f, (float)y + (float)h * .5f, (float)w, (float)h, 0);
@@ -712,7 +743,7 @@ static int plan_draw_wheel(uint8_t *blocks, const Plan *p) {
     for (int i = 0; i < N_WHEELS; i++) {
         int wx = i < WHEEL_ROW ? WHEEL_X + i * WHEEL_PITCH : WHEEL_X, wy = i < WHEEL_ROW ? WHEEL_Y : WHEEL_Y + WHEEL_PITCH;
         for (int k = 0; k < 4; k++) {
-            const Pic *pic = &p->cell[lobes[k].cell];
+            const Pic *pic = battle_pic(p, lobes[k].cell);   // a battle-only sheet
             int cx = wx + lobes[k].dx, cy = wy + lobes[k].dy;
             if (!(wheels[i].lobes >> k & 1) || pic->shape == P_KEEP) continue;
             if (!canvas_over(&c, cx - WHEEL_ZONE / 2, cy - WHEEL_ZONE / 2, WHEEL_ZONE, WHEEL_ZONE, sheets[SHEET_WHEEL].w,

@@ -252,6 +252,32 @@ class HudPrompts(unittest.TestCase):
         # the keyboard: every picture is a key
         self.assert_hud_only(self.draw("auto", "sheet=hud", "keyboard"), [HUD_FACE, HUD_SHOULDER, HUD_CLICK])
 
+    def test_a_moved_battle_button_shows_on_the_battle_sheets_only(self):
+        # GitHub #20: dodge (the game's B) moved to R on a Switch controller with the game's buttons. The battle HUD's B
+        # copy and the B disc of every skill wheel show R; the glyph set, which the menus share, and the three-disc
+        # wheels of the camp keep the game's pictures
+        nin = ("family=nintendo", "layout=nintendo", "labels")
+        hud = self.draw("auto", "sheet=hud", *nin, "battle:B=R")
+        self.assert_hud_only(hud, [{"B": HUD_FACE["B"]}])
+        wheel = self.draw("auto", "sheet=wheel", *nin, "battle:B=R")
+        b_letters = {k: v for k, v in WHEEL_LETTERS.items() if k[1] == "B"}
+        self.assertEqual(wheel.drawn, len(b_letters))
+        self.assertEqual(wheel.outside(b_letters.values()), 0)
+        for name, sheet in (("atlas", ()), ("trio", ("sheet=trio",)), ("wheel2", ("sheet=wheel2",))):
+            with self.subTest(sheet=name):
+                kept = self.draw("auto", *sheet, *nin, "battle:B=R")
+                self.assertEqual((kept.drawn, kept.outside([])), (0, 0))
+        # an Xbox pad where the Switch has the buttons: the copy of the game's A (the special move) moved to R shows RB,
+        # the HUD's own R copy; the other copies are as without the move
+        plain = self.draw("auto", "sheet=hud", "family=xbox", "layout=nintendo", "labels")
+        moved = self.draw("auto", "sheet=hud", "family=xbox", "layout=nintendo", "labels", "battle:A=R")
+        self.assertNotEqual(moved.part(HUD_FACE["A"]), plain.part(HUD_FACE["A"]))
+        for name in ("B", "X", "Y"):
+            self.assertEqual(moved.part(HUD_FACE[name]), plain.part(HUD_FACE[name]))
+        self.assertEqual(moved.part(HUD_SHOULDER["R"]), plain.part(HUD_SHOULDER["R"]))
+        # the game's own pictures asked for: a moved button is still drawn, as the game would draw that button
+        self.assert_hud_only(self.draw("game", "sheet=hud", *nin, "battle:B=R"), [{"B": HUD_FACE["B"]}])
+
     def test_the_skill_wheels_letters_are_the_pads(self):
         # the wheel's discs are where a Switch controller has the buttons; each letter in them is the pad's own
         atlas = self.draw("auto", "sheet=wheel", "family=xbox", "layout=nintendo", "labels")

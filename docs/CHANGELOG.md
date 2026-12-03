@@ -56,8 +56,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 - Battle buttons of their own: Controls has a row for each battle action (dodge, attack, strong attack, special
   move, special actions, block, L and ZR, behind Show advanced options) that moves it to another button in battle
   only, so dodge can be on R while the bottom button still goes back in the menus. The buttons are named where a
-  Switch controller has them. The battle's button hints still show the game's buttons. Thanks to @The-Gaymer for the
-  request (#20). It needs the game built again by this version.
+  Switch controller has them. The special actions wheel and the battle HUD's button discs show the button you moved
+  an action to; the list of hints at the side of the screen still shows the game's buttons, since the menus draw
+  from the same pictures. Thanks to @The-Gaymer for the request (#20). It needs the game built again by this version.
 - Camera speed goes up to 300 % in the launcher's Controls and in Age of Decomp's menu in the game: the right stick and
   the mouse turn the camera up to three times as fast. The setting now sets how fast the game turns the camera, at every
   stick position. Below 100 % it is now really that share of the speed: up to 0.3.9 it scaled the stick, and the game

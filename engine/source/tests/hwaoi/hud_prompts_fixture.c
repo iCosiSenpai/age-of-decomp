@@ -3,6 +3,7 @@
 // starts empty (or is a file of BC3 blocks a developer names).
 //   hud_prompts_fixture <font.ttf> <mode> <out.pgm> [keyboard] [family=xbox|playstation|nintendo|generic]
 //                       [layout=nintendo|xbox] [labels] [bind:<Switch button>=<pad input>]... [sheet=atlas|hud|wheel|trio|wheel2]
+//                       [battle:<Switch button>=<Switch button>]... (the button that does the first one's battle actions)
 //                       [in=<blocks>] [out=<blocks>]
 // sheet: which of the game's three textures to draw into (the default is the atlas). The PGM is the texture's alpha;
 // for the skill wheel's sheet, whose pictures are colour in opaque blocks, the brightness of its colour.
@@ -122,6 +123,13 @@ int main(int argc, char **argv) {
             memcpy(name, a + 5, (size_t)(eq - (a + 5)));
             name[eq - (a + 5)] = 0;
             state.pad[find(actions, 16, name)] = (uint8_t)find(pads, PAD_COUNT, eq + 1);
+        } else if (!strncmp(a, "battle:", 7)) {   // battle:<Switch button>=<Switch button that does its battle actions>
+            char name[16];
+            const char *eq = strchr(a + 7, '=');
+            if (!eq || eq - (a + 7) >= (int)sizeof name) return 2;
+            memcpy(name, a + 7, (size_t)(eq - (a + 7)));
+            name[eq - (a + 7)] = 0;
+            state.battle[find(actions, 16, name)] = (uint8_t)(find(actions, 16, eq + 1) + 1);
         } else if (!strcmp(a, "sheet=atlas")) W = 1024, H = 1024, colour = 0;
         else if (!strcmp(a, "sheet=hud")) W = 2048, H = 1024, colour = 0;
         else if (!strcmp(a, "sheet=wheel")) W = 2048, H = 512, colour = 1;

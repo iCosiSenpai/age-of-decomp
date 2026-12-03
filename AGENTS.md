@@ -179,7 +179,8 @@ cursor hints main+18eaa1c take icon ^01 and the controls panels' "button of an a
 `input.c input_confirm_bottom` switches it at every controller read; `plan&activity/research/confirm-back.md`); battle
 buttons of their own (`BATTLE_A|B|X|Y|L|R|ZL|ZR`, GitHub #20: patch set `hwaoi_battle` at main+141dfa4 reads a battle
 row's pad button, groups 0x2d and 0x2f of table #46, through 32 bytes at page +0x200 that `ov_input.c battle_table`
-writes; the battle hints still show the game's buttons); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
+writes; `input.c input_battle_button` is the one reading of those keys, and `hud_prompts.c plan_battle` draws a moved
+button's picture on the battle-only sheets, the HUD's and the skill wheel's; the glyph set keeps its own); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
 set `hwaoi_camera_speed` multiplies the turn rate the battle cameras give their stick readers main+1e9d320 / 1e9d700
 by the float at page +0x220, `ov_input.c camera_rate`; the stick itself is not scaled); the game's own
 button pictures drawn again for the device in use and its
