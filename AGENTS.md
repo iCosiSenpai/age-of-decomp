@@ -197,7 +197,7 @@ texture the menus share is laid out at the canvas's own scale (set `hwaoi_ui_tex
 `docs/hwaoi/ui-canvas-notes.md`); 21:9 and 32:9 game resolutions (2560x1080, 3440x1440, 3840x1600, 5120x1440; GitHub
 #8: the canvas is 1080 high and of the output's shape, `hwaoi_display_canvas`, the map's quads move right by
 `hwaoi_display_quad_offset` at page +0xc0, the HUD stays in the 16:9 middle unless `HUD_POSITION=edges`: set `hwaoi_hud_edges` at main+affe80, where a pane's
-matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) by side, dx at page
+matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) and the minimap's frames by side, dx at page
 +0x700 from `resolution.c res_hud_live`, GitHub #44; the presented window's three textures,
 3840x2160 in the game, are as wide as a wider output, `hwaoi_display_window` at page +0x90, read where the graphics
 system's descriptor gets its largest window, main+6fd25c, 6fd974 and 19eb054); the field

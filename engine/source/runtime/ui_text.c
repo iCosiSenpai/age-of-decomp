@@ -74,9 +74,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_POSITION] = "HUD position",
     [UI_MENU_HUD_POSITION_DESC] = "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, "
                                   "as the game draws it. Edges: the hearts, gauges, combo list and hints at the left "
-                                  "edge, the item and message windows at the right. Menus, movies and the names over "
-                                  "units stay as they are. A change shows from the next battle. At 16:9 it changes "
-                                  "nothing.",
+                                  "edge, the minimap and the item and message windows at the right. Menus, movies and "
+                                  "the names over units stay as they are. A change shows from the next battle. At 16:9 "
+                                  "it changes nothing.",
     [UI_MENU_HUD_MIDDLE] = "Middle", [UI_MENU_HUD_EDGES] = "Edges",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Above 1920 x 1080 the game needs "
@@ -783,8 +783,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_POSITION] = "Положение HUD",
     [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9 (21:9, 32:9). «В центре»: боевой интерфейс в центральной части "
                                   "16:9, как его рисует игра. «По краям»: сердца, шкалы, список комбо и подсказки у "
-                                  "левого края, окна предметов и сообщений у правого. Меню, ролики и имена над отрядами "
-                                  "не меняются. Изменение видно со следующей битвы. При 16:9 ничего не меняется.",
+                                  "левого края, мини-карта и окна предметов и сообщений у правого. Меню, ролики и имена "
+                                  "над отрядами не меняются. Изменение видно со следующей битвы. При 16:9 ничего не "
+                                  "меняется.",
     [UI_MENU_HUD_MIDDLE] = "В центре", [UI_MENU_HUD_EDGES] = "По краям",
     [UI_MENU_TEMPORAL] = "Апскейлинг",
     [UI_MENU_TEMPORAL_DESC] = "Собирает 3D-картинку из нескольких кадров: края чище, а при желании 3D-сцена рисуется в меньшем "
@@ -1288,7 +1289,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "自动（%u × %u）",
     [UI_MENU_HUD_POSITION] = "HUD 位置",
-    [UI_MENU_HUD_POSITION_DESC] = "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
+    [UI_MENU_HUD_POSITION_DESC] = "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，小地图以及道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
     [UI_MENU_HUD_MIDDLE] = "居中", [UI_MENU_HUD_EDGES] = "边缘",
     [UI_MENU_TEMPORAL] = "超分辨率",
     [UI_MENU_TEMPORAL_DESC] = "用多帧画面重建 3D 画面：边缘更干净；也可以用较低的 3D 分辨率渲染再放大，换取更高的速度。AMD FSR 适用于大多数显卡。NVIDIA DLSS 需要 RTX 显卡。",
@@ -1713,9 +1714,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_POSITION] = "Posizione dell'HUD",
     [UI_MENU_HUD_POSITION_DESC] = "Su uno schermo più largo di 16:9 (21:9, 32:9). Al centro: l'HUD di battaglia nella "
                                   "parte centrale 16:9, come lo disegna il gioco. Ai bordi: cuori, indicatori, lista "
-                                  "delle combo e suggerimenti al bordo sinistro, le finestre degli oggetti e dei "
-                                  "messaggi a quello destro. Menu, filmati e nomi sopra le unità restano come sono. Un "
-                                  "cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
+                                  "delle combo e suggerimenti al bordo sinistro, la minimappa e le finestre degli "
+                                  "oggetti e dei messaggi a quello destro. Menu, filmati e nomi sopra le unità restano "
+                                  "come sono. Un cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
     [UI_MENU_HUD_MIDDLE] = "Al centro", [UI_MENU_HUD_EDGES] = "Ai bordi",
     [UI_MENU_SCENE_SHARP] = "Nitidezza propria del gioco (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Se la nitidezza propria del gioco resta attiva mentre lavora FSR 4. Automatico la spegne (ci "

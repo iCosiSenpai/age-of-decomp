@@ -508,7 +508,7 @@ export const zh: Record<string, string> = {
   "ZL": "ZL",
   "ZR": "ZR",
   "HUD position": "HUD 位置",
-  "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.": "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
+  "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the minimap and the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.": "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，小地图以及道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
   "Middle": "居中",
   "Edges": "边缘",
 };

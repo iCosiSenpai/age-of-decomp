@@ -508,7 +508,7 @@ export const it: Record<string, string> = {
   "ZL": "ZL",
   "ZR": "ZR",
   "HUD position": "Posizione dell'HUD",
-  "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.": "Su uno schermo più largo di 16:9 (21:9, 32:9). Al centro: l'HUD di battaglia nella parte centrale 16:9, come lo disegna il gioco. Ai bordi: cuori, indicatori, lista delle combo e suggerimenti al bordo sinistro, le finestre degli oggetti e dei messaggi a quello destro. Menu, filmati e nomi sopra le unità restano come sono. Un cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
+  "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the minimap and the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.": "Su uno schermo più largo di 16:9 (21:9, 32:9). Al centro: l'HUD di battaglia nella parte centrale 16:9, come lo disegna il gioco. Ai bordi: cuori, indicatori, lista delle combo e suggerimenti al bordo sinistro, la minimappa e le finestre degli oggetti e dei messaggi a quello destro. Menu, filmati e nomi sopra le unità restano come sono. Un cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
   "Middle": "Al centro",
   "Edges": "Ai bordi",
 };

@@ -459,9 +459,10 @@ int res_wants_wide_overlay(const unsigned out[2]) {
 #define FOV_MAX 140
 // The battle HUD at the screen's edges (TOTK_HUD_POSITION, GitHub #44): set hwaoi_hud_edges moves the battle screen's
 // parts left or right of the canvas's 16:9 middle by dx = (canvas width - 1920) / 2 canvas units, when the battle's
-// layout is built (main+affe80). The page's block at +0x700: dx, the threshold of a part's visual centre (300), the
-// steepness of the step, the battle screen root's name hash and child count. 0 at 16:9 and with HUD_POSITION=middle,
-// and then the set is off. Runs with res_fov_live, on a settings change and at the first present.
+// layout is built (main+affe80), and the minimap's frames with them. The page's block at +0x700: dx, the threshold of
+// a part's visual centre (300), the steepness of the step, then the name hash and child count of the two parents whose
+// children move: the battle screen's root and the minimap's container. 0 at 16:9 and with HUD_POSITION=middle, and
+// then the set is off. Runs with res_fov_live, on a settings change and at the first present.
 static void res_hud_live(void) {
     static int set = -2;
     static float shown = -1.0f;
@@ -474,8 +475,9 @@ static void res_hud_live(void) {
     float dx = v && !strcmp(v, "edges") && canvas_w > 1920 ? (float)(canvas_w - 1920) * 0.5f : 0.0f;
     if (dx == shown) return;
     shown = dx;
-    struct { float dx, threshold, steep, unused; uint32_t root_hash, root_children; } hud = {
-        dx, 300.0f, 10000.0f, 0.0f, 0x3a8b6d26u, 59};   // "NULL_root" with the battle screen's 59 parts
+    struct { float dx, threshold, steep, unused; uint32_t root_hash, root_children, map_hash, map_children; } hud = {
+        dx, 300.0f, 10000.0f, 0.0f, 0x3a8b6d26u, 59,   // "NULL_root" with the battle screen's 59 parts
+        0x7585dfb3u, 11};                               // "NULL_all_inout" with the minimap's 11 frames
     memcpy(page + 0x700, &hud, sizeof hud);   // before the switch: a site that sees it on reads the block
     rt_patch_switch(set, dx != 0.0f);
     rt_log("resolution: battle HUD %s (%.0f canvas units to each side; from the next battle)",

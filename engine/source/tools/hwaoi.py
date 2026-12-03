@@ -106,7 +106,7 @@ def display_profile(exefs):
         fields = line.split("#", 1)[0].split()
         if not fields or fields[0] == "set":
             continue
-        need(6 <= len(fields) <= 48 and fields[0] == "site"
+        need(6 <= len(fields) <= 64 and fields[0] == "site"
              and fields[1] in ("hwaoi_display", "hwaoi_ui_canvas", "hwaoi_ui_quads", "hwaoi_ui_shapes",
                                "hwaoi_ui_text", "hwaoi_confirm", "hwaoi_guide", "hwaoi_battle", "hwaoi_camera_speed",
                                "hwaoi_hud_edges", "fov")

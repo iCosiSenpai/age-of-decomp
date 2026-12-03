@@ -397,8 +397,8 @@ class DisplaySettingsTests(unittest.TestCase):
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
-        whose visual centre is more than T from the middle; others keep theirs. The block at page +0x700 is what
-        runtime/resolution.c res_hud_live writes."""
+        or of the minimap's container (a NULL_all_inout with 11 children) whose visual centre is more than T from the
+        middle; others keep theirs. The block at page +0x700 is what runtime/resolution.c res_hud_live writes."""
         import re
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
         table = self.table()
@@ -415,9 +415,11 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(text[0].split(",")[0], "adrp x11")
         self.assertEqual(int(text[0].split("#")[1], 16), table.page)
         self.assertEqual(text[1:], [
-            "add x11, x11, #0x700", "ldr w9, [x10, #0xc0]", "ldr w12, [x11, #0x10]", "eor w9, w9, w12",
-            "ldr w12, [x10, #0x40]", "ldr w13, [x11, #0x14]", "eor w12, w12, w13", "orr w9, w9, w12", "clz w9, w9",
-            "lsr w9, w9, #5", "scvtf s18, w9", "ldr s19, [x11]", "fmul s18, s18, s19", "ldr x12, [x19, #0xe8]",
+            "add x11, x11, #0x700", "ldr w9, [x10, #0xc0]", "ldr w12, [x10, #0x40]", "ldr w13, [x11, #0x10]",
+            "eor w13, w9, w13", "ldr w14, [x11, #0x14]", "eor w14, w12, w14", "orr w13, w13, w14", "clz w13, w13",
+            "lsr w13, w13, #5", "ldr w14, [x11, #0x18]", "eor w9, w9, w14", "ldr w14, [x11, #0x1c]",
+            "eor w12, w12, w14", "orr w9, w9, w12", "clz w9, w9", "lsr w9, w9, #5", "orr w9, w9, w13",
+            "scvtf s18, w9", "ldr s19, [x11]", "fmul s18, s18, s19", "ldr x12, [x19, #0xe8]",
             "ldr s16, [x12, #0x30]", "ldrsh w12, [x19, #0xf0]", "scvtf s17, w12", "ldrb w12, [x19, #0x10c]",
             "lsr w12, w12, #4", "mov w13, #1", "sub w12, w13, w12", "scvtf s19, w12", "fmul s19, s19, s17",
             "fmov s17, #0.50000000", "fmadd s16, s19, s17, s16", "ldr s17, [x11, #4]", "fsub s19, s16, s17",
@@ -429,14 +431,16 @@ class DisplaySettingsTests(unittest.TestCase):
         # the runtime's block, from its source
         src = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
         body = src[src.index("static void res_hud_live(void)"):]
-        block = re.search(r"hud = \{\s*dx, ([0-9.]+)f, ([0-9.]+)f, 0\.0f, (0x[0-9a-f]+)u, (\d+)\}", body)
-        threshold, steep, root_hash, root_children = (float(block.group(1)), float(block.group(2)),
-                                                      int(block.group(3), 16), int(block.group(4)))
-        self.assertEqual((threshold, root_hash, root_children), (300.0, 0x3a8b6d26, 59))
+        block = re.search(r"hud = \{\s*dx, ([0-9.]+)f, ([0-9.]+)f, 0\.0f, (0x[0-9a-f]+)u, (\d+),[^\n]*\n\s*"
+                          r"(0x[0-9a-f]+)u, (\d+)\}", body)
+        threshold, steep = float(block.group(1)), float(block.group(2))
+        parents = [(int(block.group(3), 16), int(block.group(4))), (int(block.group(5), 16), int(block.group(6)))]
+        self.assertEqual((threshold, parents), (300.0, [(0x3a8b6d26, 59), (0x7585dfb3, 11)]))
+        root_hash, root_children = parents[0]
 
         def anchor_x(x, width, origin, dx, parent_hash=root_hash, parent_children=root_children, s3=0.0):
             """those instructions: s3 + side * dx for the battle screen's child at x of this width and own anchor."""
-            cond = 1.0 if (parent_hash ^ root_hash) | (parent_children ^ root_children) == 0 else 0.0
+            cond = 1.0 if (parent_hash, parent_children) in parents else 0.0
             centre = x + (1 - origin) * width * 0.5
             right = max(min((centre - threshold) * steep, 1.0), 0.0)
             left = max(min(-(centre + threshold) * steep, 1.0), 0.0)
@@ -451,6 +455,10 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(anchor_x(-842, 132, 1, 0.0), 0.0)   # 16:9 or HUD_POSITION=middle
         self.assertEqual(anchor_x(-842, 132, 1, dx, parent_children=28), 0.0)   # another layout's root
         self.assertEqual(anchor_x(-842, 132, 1, dx, parent_hash=0xf16e3ba5), 0.0)   # under a scl_root, not a NULL_root
+        minimap = dict(parent_hash=0x7585dfb3, parent_children=11)   # the minimap's NULL_all_inout
+        self.assertEqual(anchor_x(750, 50, 1, dx, **minimap), dx)        # NULL_minimap_l / _s: its frames
+        self.assertEqual(anchor_x(0, 640, 1, dx, **minimap), 0.0)        # NULL_minimap_pause: the pause screen's map
+        self.assertEqual(anchor_x(750, 50, 1, dx, parent_hash=0x7585dfb3, parent_children=2), 0.0)   # other inouts
 
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the

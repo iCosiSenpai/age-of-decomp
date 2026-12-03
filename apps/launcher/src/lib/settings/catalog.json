@@ -31,7 +31,7 @@
     {
       "key": "hud_position", "section": "display", "group": "display", "kind": "choice",
       "label": "HUD position", "default": "middle",
-      "help": "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.",
+      "help": "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the minimap and the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.",
       "choices": [
         { "value": "middle", "label": "Middle" },
         { "value": "edges", "label": "Edges" }

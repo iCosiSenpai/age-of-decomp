@@ -238,4 +238,8 @@ root does not move them (tried: every root's width written to 2580 in a running 
 (canvas width - 1920) / 2) for a part whose visual centre (its x plus half its width toward its own anchor) is more
 than 300 to the right, -dx for more than 300 to the left. Checked at 2560x1080, 3440x1440 and 5120x1440 in the
 training field: hearts, gauges, portraits, the combo list and its hints at the left edge; the centre banner, the unit
-markers and the Options menu where they were. The minimap is not one of the 59 parts and is not moved.
+markers and the Options menu where they were. The minimap is a layout of its own: its frames NULL_minimap_l and _s (x
+750) are children of the only NULL_all_inout with 11 children (hash 7585dfb3), the set's second parent; the pause
+screen's minimap there is centred and stays. Its icons, enemy dots, gates and objective (2D recorder quads) are placed
+from the frame's matrix, so they follow it with no change to hwaoi_display_quad_offset; the world map's quads are not
+moved (story battle "Un momento di riflessione" at 3440x1440).
