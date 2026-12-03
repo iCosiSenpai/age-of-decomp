@@ -31,11 +31,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+      # The shader translator, for the tests that feed it shaders (KIL as demote, integer texel buffers, locals that
+      # start at zero): AOD_REQUIRE_XLATE makes them fail rather than skip without it.
+      - name: Shader translator
+        run: python tools/engine.py translator
       # The GPU tests run on Mesa's lavapipe (a CPU Vulkan driver) with the validation layers; AOD_REQUIRE_VULKAN makes
       # them fail rather than skip when it is missing.
       - name: Every engine test that runs without Windows (the others say why they skip)
         env:
           AOD_REQUIRE_VULKAN: "1"
+          AOD_REQUIRE_XLATE: "1"
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libvulkan-dev libzstd-dev libvulkan-memory-allocator-dev glslang-tools \
@@ -59,9 +67,12 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - run: python tools/engine.py toolchain
+      - run: python tools/engine.py translator
       - run: python tools/test_nintendo_transport.py
       - name: Every engine test (the ones that need a GPU or upstream's other tools say why they skip)
         shell: bash
+        env:
+          AOD_REQUIRE_XLATE: "1"
         run: ./.cache/toolchain/windows/python/python.exe tools/engine_tests.py
 
   generated:

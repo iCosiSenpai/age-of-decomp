@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from xlate_smoke import EXIT, PT, SCHED, fragment_code, mov32i  # noqa: E402
+import aod_toolchain  # noqa: E402
 
-EXE = Path(os.environ.get("HWAOI_TEST_XLATE", str(ROOT / "work/build/hwaoi196608/xlate-managed-irbanks/" /
-                                                     ("totk_xlate.exe" if os.name == "nt" else "totk_xlate"))))
+EXE = aod_toolchain.XLATE
 
 OP_LABEL, OP_BRANCH, OP_BRANCH_COND, OP_SWITCH, OP_RETURN, OP_KILL, OP_STORE = 248, 249, 250, 251, 253, 252, 62
 OP_UNREACHABLE, OP_TERMINATE, OP_VARIABLE, OP_LOAD, OP_FUNCTION, OP_FUNCTION_END = 255, 4416, 59, 61, 54, 56
@@ -169,7 +169,8 @@ def unwritten_loads(ops):
     return found
 
 
-@unittest.skipUnless(EXE.is_file(), f"translator not built: {EXE} (py tools/engine.py translator)")
+@unittest.skipUnless(EXE.is_file() or aod_toolchain.REQUIRE_XLATE,
+                     f"translator not built: {EXE} (py tools/engine.py translator)")
 class ZeroInitialisedLocalsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

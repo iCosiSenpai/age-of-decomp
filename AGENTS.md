@@ -369,8 +369,10 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
   upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
-  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`); a GPU test whose fixture
-  cannot create a Vulkan instance there skips and says so (`aod_toolchain.skip_without_vulkan`).
+  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`) after building the shader
+  translator (`engine.py translator`; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
+  skipping without it, `aod_toolchain.XLATE`); a GPU test whose fixture cannot create a Vulkan instance there skips
+  and says so (`aod_toolchain.skip_without_vulkan`).
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go
