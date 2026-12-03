@@ -53,6 +53,15 @@ SDL's own HIDAPI drivers talk to the pads.
   Texts that name a battle button (tutorials, the controls list) keep the game's icons, which are the battle buttons.
   Age of Decomp's own menu confirms with the same button. A guide already on screen when the device changes keeps its
   icons until the screen is opened again.
+- **Battle buttons of their own**: `BATTLE_A`, `BATTLE_B`, `BATTLE_X`, `BATTLE_Y`, `BATTLE_L`, `BATTLE_R`, `BATTLE_ZL`,
+  `BATTLE_ZR` (Controls, advanced: special move, dodge, strong attack, attack, L, special actions, block, ZR), each
+  `same` (default) or the game button `a b x y l r zl zr` that does that battle action instead, named where a Switch
+  controller has it (GitHub #20). Only battle moves: the game's battle actions (rows of its button table in the groups
+  0x2d and 0x2f) read their button through a table the runtime writes (`runtime/ov_input.c` `battle_table`, patch set
+  `hwaoi_battle`, switched on only while a value is not `same`); menus, the map and the bindings of the device's
+  buttons to game buttons stay as they are. A button that another battle action keeps does both, so moving dodge to
+  R wants special actions moved too (`BATTLE_B=r BATTLE_R=zr`). The battle's button hints still show the game's
+  buttons.
 - **Mapping tools** (DS4Windows, DSX, Steam Input, reWASD, JoyToKey): they can send keys or mouse motion while the pad
   is used, for a touchpad, a gyro mouse or a button mapped to a key. Those keys must not make the keyboard the device
   in use, or the menus' confirm and the pictures would flip back to the keyboard's at every press (GitHub #18). The

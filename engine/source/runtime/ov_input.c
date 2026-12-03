@@ -139,6 +139,59 @@ static int32_t camera_scaled(int32_t v) {
     return now == 100 ? v : (int32_t)((int64_t)v * now / 100);
 }
 
+// Battle buttons of their own (TOTK_BATTLE_<A|B|X|Y|L|R|ZL|ZR>, live; GitHub #20): patch set hwaoi_battle reads the
+// pad button of every battle row of the game's button table (groups 0x2d and 0x2f) through 32 bytes at page +0x200,
+// indexed by the game's button index (main+235a950: 6 X, 7 B, 8 Y, 9 A, 10 L, 11 R, 12 ZL, 13 ZR). The table is the
+// identity but for the buttons the player moved: BATTLE_B=r makes the battle's B (dodge) answer to R while the menus'
+// B still goes back. The set is on only while a button is moved. Returns whether any is.
+static int battle_table(uint8_t table[32]) {
+    static const struct { const char *key; uint8_t index; } buttons[] = {
+        {"TOTK_BATTLE_A", 9}, {"TOTK_BATTLE_B", 7}, {"TOTK_BATTLE_X", 6}, {"TOTK_BATTLE_Y", 8},
+        {"TOTK_BATTLE_L", 10}, {"TOTK_BATTLE_R", 11}, {"TOTK_BATTLE_ZL", 12}, {"TOTK_BATTLE_ZR", 13}};
+    static const struct { const char *name; uint8_t index; } names[] = {
+        {"a", 9}, {"b", 7}, {"x", 6}, {"y", 8}, {"l", 10}, {"r", 11}, {"zl", 12}, {"zr", 13}};
+    int moved = 0;
+    for (int i = 0; i < 32; i++) table[i] = (uint8_t)i;
+    for (size_t b = 0; b < sizeof buttons / sizeof buttons[0]; b++) {
+        const char *v = cfg_value(buttons[b].key);
+        for (size_t n = 0; n < sizeof names / sizeof names[0]; n++)
+            if (v && !strcmp(v, names[n].name) && names[n].index != buttons[b].index)
+                table[buttons[b].index] = names[n].index, moved = 1;
+    }
+    return moved;
+}
+
+static void battle_buttons(void) {
+    static int set = -2, done;
+    static unsigned seen;
+    if (set == -2) set = rt_patch_set("hwaoi_battle");
+    unsigned ver = cfg_version();
+    if (set < 0 || (done && ver == seen)) return;
+    seen = ver, done = 1;
+    uint8_t table[32];
+    int moved = battle_table(table);
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    if (moved) memcpy(page + 0x200, table, sizeof table);   // before the switch: a site that sees it on reads the table
+    rt_patch_switch(set, moved);
+    if (!moved) memcpy(page + 0x200, table, sizeof table);
+    static int logged = -1;
+    if (logged != moved) {
+        logged = moved;
+        if (moved) {
+            char line[160];
+            int n = 0;
+            static const char *const label[16] = {[6] = "X", [7] = "B", [8] = "Y", [9] = "A", [10] = "L", [11] = "R",
+                                                  [12] = "ZL", [13] = "ZR"};
+            for (int i = 6; i <= 13; i++)
+                if (table[i] != i && n < (int)sizeof line - 16)
+                    n += snprintf(line + n, sizeof line - (size_t)n, "%s%s->%s", n ? ", " : "", label[i], label[table[i]]);
+            rt_log("input: battle buttons of their own: %s (menus keep theirs)", line);
+        } else
+            rt_log("input: battle buttons as the bindings put them");
+    }
+}
+
 // int GetNpadStates(<State> *out, int count, const NpadIdType &id): the newest state only. want: the style of the
 // overload, 0 for the single Joy-Con overloads (never connected).
 static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
@@ -164,6 +217,7 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     static int confirm_set = -2;
     if (confirm_set == -2) confirm_set = rt_patch_set("hwaoi_confirm");
     if (confirm_set >= 0) rt_patch_switch(confirm_set, input_confirm_bottom());
+    battle_buttons();
 }
 static void npad_states(Cpu *c, uint32_t want) {
     int max = (int)arg_x(c, 1);

@@ -305,6 +305,38 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual([asked(a) for a in (9, 10)], [10, 9])
         self.assertEqual([asked(a) for a in (0, 1, 8, 11, 12, 35, 59, 99, 255)], [0, 1, 8, 11, 12, 35, 59, 99, 255])
 
+    def test_battle_buttons_read_the_battle_rows_through_the_page(self):
+        """hwaoi_battle (GitHub #20): at main+141dfa4 the button check loads a row's pad button (ldrb w9, [x21]); for
+        a row of the battle groups 0x2d and 0x2f it is read through the 32 bytes at page +0x200, other rows keep it."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_battle", names)
+        index = names.index("hwaoi_battle")
+        self.assertEqual(table.sets[index], ("hwaoi_battle", "TOTK_BATTLE_BINDS", 0))
+        k, _, original = table.sites["main"][0x141dfa4]
+        self.assertEqual((k, original), (index, 0x394002a9))   # ldrb w9, [x21]: the row's pad button
+        _, words = table.for_module("main", 0x7000000000)[0x700141dfa4]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x700141dfa4 + 4 * n)]
+        page = table.page
+        self.assertEqual(text[:6], ["ldrb w9, [x21]", "ldrb w10, [x21, #1]", "sub w10, w10, #0x2d",
+                                    "and w10, w10, #0xfffffffd", "clz w10, w10", "lsr w10, w10, #5"])
+        self.assertEqual(text[6].split(",")[0], "adrp x11")
+        self.assertEqual(int(text[6].split("#")[1], 16), page)
+        self.assertEqual(text[7:], ["add x11, x11, #0x200", "ldrb w11, [x11, w9, uxtw]", "sub w11, w11, w9",
+                                    "madd w9, w11, w10, w9"])
+
+        def read(button, group, remap):   # those instructions on a row (byte 0 button, byte 1 group)
+            battle = (32 if ((group - 0x2d) & 0xfffffffd) == 0 else 32 - ((group - 0x2d) & 0xfffffffd).bit_length()) >> 5
+            return (button + (remap[button] - button) * battle) & 0xffffffff
+        remap = list(range(32))
+        remap[7], remap[11] = 11, 13   # the battle's B (dodge) on R, its R (abilities) on ZR
+        self.assertEqual([read(7, 0x2d, remap), read(11, 0x2d, remap), read(11, 0x2f, remap)], [11, 13, 13])
+        self.assertEqual([read(7, 0x01, remap), read(9, 0x01, remap), read(7, 0x0d, remap)], [7, 9, 7])   # menus keep B
+        self.assertEqual([read(b, 0x2d, list(range(32))) for b in range(27)], list(range(27)))
+
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
         # factor (res_fov_live: TOTK_FOV / 100, 1.0 from res_init) into a free register through a scratch register and

@@ -32,7 +32,8 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 static const char *const known[] = {
     "ANTIALIASING",
     "AB", "APP_POOL", "ASPECT", "ASPECT_PATCH", "ASSUME_FOCUS", "ASTC", "ASTC_BC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_LATENCY", "AUDIO_OFF", "AUDIO_PREFILL_MS",
-    "BACKGROUND_WINDOW", "BARRIER_ELIDE", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
+    "BACKGROUND_WINDOW", "BARRIER_ELIDE", "BATTLE_A", "BATTLE_B", "BATTLE_BINDS", "BATTLE_L", "BATTLE_R", "BATTLE_X",
+    "BATTLE_Y", "BATTLE_ZL", "BATTLE_ZR", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MENU", "BIND_MINUS",
     "BIND_PLUS", "BIND_R", "BIND_RCLICK", "BIND_RIGHT", "BIND_RSTICK_DOWN", "BIND_RSTICK_LEFT", "BIND_RSTICK_RIGHT", "BIND_RSTICK_UP",
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y", "CONFIRM_BUTTON", "CONFIRM_SWAP",
@@ -83,6 +84,8 @@ static const struct { const char *key, *section; } sections[] = {
     {"P2_BIND_A", "input"}, {"P2_BIND_B", "input"}, {"P2_BIND_X", "input"}, {"P2_BIND_Y", "input"}, {"P2_BIND_LCLICK", "input"}, {"P2_BIND_RCLICK", "input"}, {"P2_BIND_L", "input"}, {"P2_BIND_R", "input"}, {"P2_BIND_ZL", "input"}, {"P2_BIND_ZR", "input"}, {"P2_BIND_PLUS", "input"}, {"P2_BIND_MINUS", "input"}, {"P2_BIND_LEFT", "input"}, {"P2_BIND_UP", "input"}, {"P2_BIND_RIGHT", "input"}, {"P2_BIND_DOWN", "input"}, {"P2_BIND_LSTICK_LEFT", "input"}, {"P2_BIND_LSTICK_UP", "input"}, {"P2_BIND_LSTICK_RIGHT", "input"}, {"P2_BIND_LSTICK_DOWN", "input"}, {"P2_BIND_RSTICK_LEFT", "input"}, {"P2_BIND_RSTICK_UP", "input"}, {"P2_BIND_RSTICK_RIGHT", "input"}, {"P2_BIND_RSTICK_DOWN", "input"}, {"P2_BIND_MENU", "input"},
     {"BINDS_PLAYER", "input"}, {"PAD_LAYOUT", "input"}, {"BUTTON_PROMPTS", "input"}, {"CONFIRM_BUTTON", "input"}, {"PLAYER1_DEVICE", "input"}, {"PLAYER1_TYPE", "input"}, {"PLAYER2_DEVICE", "input"},
     {"PLAYER2_TYPE", "input"}, {"STICK_DEADZONE", "input"}, {"CAMERA_SPEED", "input"}, {"MOUSE_SENS", "input"}, {"INPUT_RECORD", "input"},
+    {"BATTLE_A", "input"}, {"BATTLE_B", "input"}, {"BATTLE_X", "input"}, {"BATTLE_Y", "input"}, {"BATTLE_L", "input"},
+    {"BATTLE_R", "input"}, {"BATTLE_ZL", "input"}, {"BATTLE_ZR", "input"},
     {"BIND_A", "input"}, {"BIND_B", "input"}, {"BIND_X", "input"}, {"BIND_Y", "input"}, {"BIND_LCLICK", "input"},
     {"BIND_RCLICK", "input"}, {"BIND_L", "input"}, {"BIND_R", "input"}, {"BIND_ZL", "input"}, {"BIND_ZR", "input"},
     {"BIND_PLUS", "input"}, {"BIND_MINUS", "input"}, {"BIND_LEFT", "input"}, {"BIND_UP", "input"},
@@ -181,6 +184,12 @@ static const CfgMeta metas[] = {
     {"BINDS_PLAYER", "1", "1|2", LIVE},   // the player whose bindings the Controls tab remap rows edit
     {"STICK_DEADZONE", "8", "0..50", LIVE}, {"MOUSE_SENS", "1", "0..10", LIVE},
     {"CAMERA_SPEED", "100", "60..100", LIVE},   // percent: the right stick as the game gets it (ov_input.c camera_scaled)
+    // Battle buttons of their own (ov_input.c battle_table, patch set hwaoi_battle): the button the game's battle reads
+    // for its A, B, ... (its special move, dodge, ...); "same" leaves it where the bindings above put it. Menus keep theirs.
+    {"BATTLE_A", "same", "same|a|b|x|y|l|r|zl|zr", LIVE}, {"BATTLE_B", "same", "same|a|b|x|y|l|r|zl|zr", LIVE},
+    {"BATTLE_X", "same", "same|a|b|x|y|l|r|zl|zr", LIVE}, {"BATTLE_Y", "same", "same|a|b|x|y|l|r|zl|zr", LIVE},
+    {"BATTLE_L", "same", "same|a|b|x|y|l|r|zl|zr", LIVE}, {"BATTLE_R", "same", "same|a|b|x|y|l|r|zl|zr", LIVE},
+    {"BATTLE_ZL", "same", "same|a|b|x|y|l|r|zl|zr", LIVE}, {"BATTLE_ZR", "same", "same|a|b|x|y|l|r|zl|zr", LIVE},
     {"MENU_LANG", "", "en|ru|it|zh-Hans", LIVE},
     // Advanced: scheduling
     {"LAZY_HEAP", "auto", "auto|0|1", RESTART}, // Windows-only demand-commit heap; auto: only when commit is short (memory.c)

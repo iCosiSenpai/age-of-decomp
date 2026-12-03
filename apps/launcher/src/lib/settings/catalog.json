@@ -371,6 +371,134 @@
       ]
     },
     {
+      "key": "battle_a", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Special move in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_b", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Dodge in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_y", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Attack in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_x", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Strong attack in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_r", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Special actions in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_zl", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "Block in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_l", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "L in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
+      "key": "battle_zr", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
+      "label": "ZR in battle", "default": "same",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "choices": [
+        { "value": "same", "label": "Same button" },
+        { "value": "a", "label": "A (right)" },
+        { "value": "b", "label": "B (bottom)" },
+        { "value": "x", "label": "X (top)" },
+        { "value": "y", "label": "Y (left)" },
+        { "value": "l", "label": "L" },
+        { "value": "r", "label": "R" },
+        { "value": "zl", "label": "ZL" },
+        { "value": "zr", "label": "ZR" }
+      ]
+    },
+    {
       "key": "stick_deadzone", "section": "input", "group": "controls", "kind": "slider",
       "label": "Stick dead zone", "default": "8", "min": 0, "max": 50, "step": 1, "format": "%.0f", "unit": "%",
       "help": "Raise it if the camera or the character moves on its own."

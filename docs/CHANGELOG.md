@@ -53,6 +53,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   beside the right button and Back beside the bottom one, and the Enter hint beside a place on the map showed the
   right button. Both now show the button that does it. Thanks to @The-Gaymer for the report (#18). It needs the game
   built again by this version.
+- Battle buttons of their own: Controls has a row for each battle action (dodge, attack, strong attack, special
+  move, special actions, block, L and ZR, behind Show advanced options) that moves it to another button in battle
+  only, so dodge can be on R while the bottom button still goes back in the menus. The buttons are named where a
+  Switch controller has them. The battle's button hints still show the game's buttons. Thanks to @The-Gaymer for the
+  request (#20). It needs the game built again by this version.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own

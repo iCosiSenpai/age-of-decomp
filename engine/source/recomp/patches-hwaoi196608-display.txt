@@ -182,6 +182,17 @@ site hwaoi_confirm main 018ebc28 2a1f03e0 52800020
 # (w8 is written next by main+141ea94's first instruction) is the check's flag-free swap, then the original.
 site hwaoi_confirm main 0155c6bc 2a0003f3 51002408 53017d08 5ac01108 53057d08 2a080508 4a080000 2a0003f3
 
+# Battle buttons of their own (set hwaoi_battle; Age of Decomp, GitHub #20). The battle player's command mask
+# (main+f3f594) asks the button check main+141debc for the rows of table #46's battle groups 0x2d (17..26 X A B Y L R ZL
+# ZR LS RS, 59..66) and 0x2f (81..89): 19 B dodge, 18 A special move, 59 Y attack, 60 X strong attack, 64 R the
+# abilities' modifier, 21 L / 23 ZL, 24 ZR. At main+141dfa4 the check loads the row's pad button (byte 0, an index into the key
+# codes at main+235a950: 6 X, 7 B, 8 Y, 9 A, 10 L, 11 R, 12 ZL, 13 ZR, 14 LS, 15 RS); for a row of group 0x2d or 0x2f
+# the replacement reads that index through 32 bytes at page +0x200 instead (ov_input.c battle_table: identity but for
+# the battle buttons the player moved), so dodge can be on R while the menus keep B for back. Flag-free (the original
+# writes no flags); w10 and w11 are free there (next written at main+141e020, read only after).
+set hwaoi_battle TOTK_BATTLE_BINDS 0
+site hwaoi_battle main 0141dfa4 394002a9 394002a9 394006aa 5100b54a 121e794a 5ac0114a 53057d4a @page:x11 9108016b 3869496b 4b09016b 1b0a2569
+
 # The Sync Strike close-up (set hwaoi_display; Age of Decomp). The close-up draws two characters' hands into targets of
 # its own whose size comes from the game's data: 1600x900, the console's scene. With a larger scene its post-processing
 # (main+1c96c44's view, and the render graph's nodes) scales every region by close-up / scene size, so its exposure and
