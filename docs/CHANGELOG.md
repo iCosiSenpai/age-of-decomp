@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.0 (coming)
+## 0.4.0 (not released yet)
 
 ### Game
 - Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
@@ -17,6 +17,19 @@ logs to find and fix problems: please report what you see, with the newest `game
   game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
   on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
   request (#67).
+
+### Graphics
+- AMD Radeon cards on Windows no longer freeze the game a few minutes into play (code 70, "device lost", the whole
+  PC stalling for a moment). The cause was found in the shader translator. The game's lighting shader sends a pixel
+  that no light touches to a helper role, and that pixel goes on running. The translator ended that pixel instead.
+  AMD's Windows shader compiler then left out a check the game relies on. A few of those pixels came back into the
+  light loop, which then never ended. The translator now does what the console's GPU does, so the check stays.
+  This was shown with AMD's own shader compiler (from Radeon GPU Analyzer), which compiles the game's lighting shader
+  the same way for RX 7000, RX 9000 and Radeon 890M graphics. It was not played on a Radeon here. NVIDIA cards and
+  Linux (RADV) draw the same as before. Thank you @xdrew760x: your step-by-step search through the light types in
+  #55 led straight to it. Thanks also to @hellknight0000, @copy1857 and @maioro (#10), @benkra66 (#16),
+  @spankyjnco (#49), @whiterise93 (#50) and the players on RecompLauncher who sent logs from their RX 7900, RX 9070
+  and RX 9060 cards. The game's shaders are translated again once after this update.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own

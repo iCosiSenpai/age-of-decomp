@@ -145,6 +145,7 @@ static char xlate_exe[PATH_CAP];
 static uint8_t xlate_id[32];                               // translator identity (see the keys at the top)
 static int host_f64 = 1, host_set;                         // gfx_shader_set_host
 static uint32_t host_sbuf, host_sg[3] = {32, 32, 32}, host_gather;
+static int host_demote;                                    // gfx_shader_set_demote_host
 static uint32_t host_gs_sg;                               // must be supplied explicitly by the host
 static PlatOnce paths_once = PLAT_ONCE_INIT;
 
@@ -367,6 +368,23 @@ void gfx_shader_set_geometry_host(uint32_t subgroup) {
     uint8_t buf[40];
     memcpy(buf, xlate_id, 32), memcpy(buf + 32, "TKHG", 4), memcpy(buf + 36, &subgroup, 4);
     rt_sha256(buf, sizeof buf, xlate_id);
+}
+
+// KIL as on the hardware: the thread is demoted to a helper invocation and runs on to its EXIT (translator patch 0005).
+// As a terminating OpKill the code after a predicated KIL was unreachable for the killed pixels, and AMD's LLVM-based
+// Windows compiler dropped the guard that code holds; with derivatives in a later loop its whole-quad mode brought the
+// killed pixels back as helpers into a loop whose exit it had rewritten for live pixels only, and the GPU hung
+// (GitHub #16, #49, #50, #55: the clustered light shaders a67d1ff3b1c48393 and 14983078dc896281). Hosts without the
+// Vulkan 1.3 feature keep the discard and their own cache keys.
+void gfx_shader_set_demote_host(int demote) {
+    paths();
+    if (host_demote == !!demote) return;
+    if (n_requests || n_keys) rt_fatal("gfx_shader: demote host answer changed after initialization");
+    host_demote = !!demote;
+    uint8_t buf[36];
+    memcpy(buf, xlate_id, 32), memcpy(buf + 32, "TKHD", 4);
+    rt_sha256(buf, sizeof buf, xlate_id);
+    rt_log("gfx_shader: KIL is translated as a demote to a helper invocation");
 }
 
 // ---- the translator children
@@ -1578,6 +1596,7 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
     if (host_sbuf) o += sprintf(o, ",\"sbuf_align\":%u", host_sbuf);
     if (subgroup != 32) o += sprintf(o, ",\"subgroup\":%u", subgroup);
     if (host_gather) o += sprintf(o, ",\"gather_bias\":%u", host_gather);
+    if (host_demote) o += sprintf(o, ",\"demote\":true");
     o += sprintf(o, "},\"out\":\"");
     json_esc(&o, cache_dir);
     o += sprintf(o, "\"}");
