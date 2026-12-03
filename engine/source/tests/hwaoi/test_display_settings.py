@@ -337,6 +337,30 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual([read(7, 0x01, remap), read(9, 0x01, remap), read(7, 0x0d, remap)], [7, 9, 7])   # menus keep B
         self.assertEqual([read(b, 0x2d, list(range(32))) for b in range(27)], list(range(27)))
 
+    def test_camera_speed_scales_the_turn_rate_where_the_stick_readers_save_it(self):
+        """hwaoi_camera_speed (GitHub #19): main+1e9d320 (across) and main+1e9d700 (up and down) save the turn rate the
+        battle cameras give them (`fmov s9, s0` / `fmov s8, s0`); the set saves it times the float at page +0x220."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_camera_speed", names)
+        index = names.index("hwaoi_camera_speed")
+        self.assertEqual(table.sets[index], ("hwaoi_camera_speed", "TOTK_CAMERA_SPEED_PATCH", 0))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at, original, reg in ((0x1e9d348, 0x1e204009, "s9"), (0x1e9d72c, 0x1e204008, "s8")):
+            with self.subTest(site=hex(at)):
+                k, _, was = table.sites["main"][at]
+                self.assertEqual((k, was), (index, original))
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
+                                 [f"fmov {reg}, s0"])
+                _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                        for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)]
+                self.assertEqual(len(text), 3)
+                self.assertEqual(text[0].split(",")[0], "adrp x9")
+                self.assertEqual(int(text[0].split("#")[1], 16), table.page)
+                self.assertEqual(text[1:], ["ldr s1, [x9, #0x220]", f"fmul {reg}, s0, s1"])
+
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
         # factor (res_fov_live: TOTK_FOV / 100, 1.0 from res_init) into a free register through a scratch register and

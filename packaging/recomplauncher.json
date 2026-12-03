@@ -1834,12 +1834,12 @@
     {
       "id": "camera_speed",
       "label": "Camera speed",
-      "help": "Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed.",
+      "help": "How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast.",
       "group": "Controls",
       "slider": {
         "key": "camera_speed",
         "min": 60,
-        "max": 100,
+        "max": 300,
         "step": 5,
         "format": "%.0f"
       },

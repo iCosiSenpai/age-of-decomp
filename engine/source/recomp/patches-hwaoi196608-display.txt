@@ -193,6 +193,18 @@ site hwaoi_confirm main 0155c6bc 2a0003f3 51002408 53017d08 5ac01108 53057d08 2a
 set hwaoi_battle TOTK_BATTLE_BINDS 0
 site hwaoi_battle main 0141dfa4 394002a9 394002a9 394006aa 5100b54a 121e794a 5ac0114a 53057d4a @page:x11 9108016b 3869496b 4b09016b 1b0a2569
 
+# Camera speed (set hwaoi_camera_speed; Age of Decomp, GitHub #19). The game's input layer (main+141ed60) keeps each
+# stick clamped to [-1, 1] at +0xbc8..+0xbd4 of a player's 0xbe0-byte block (main+141f000..141f1f4), so a stick past
+# full deflection turns the camera no faster. The battle cameras (main+1eb85cc, main+1ecd65c) ask main+1e9d320 for the
+# horizontal turn and main+1e9d700 for the vertical one, each with the turn rate in s0 (their rate table times the
+# player's factor at +0x388); each reader takes the right stick as round(-127 x), gives nothing up to 68 of 127, ramps
+# to 1 at 127 and returns that times the rate. The rate is multiplied by the float at page +0x220 where each reader
+# saves it (`fmov s9, s0` / `fmov s8, s0`), so every deflection and the mouse turn the camera that many times as fast;
+# the game's dead zone and ramp stay. x9 and s1 are written before they are read there on every path. Flag-free.
+set hwaoi_camera_speed TOTK_CAMERA_SPEED_PATCH 0
+site hwaoi_camera_speed main 01e9d348 1e204009 @page:x9 bd422121 1e210809
+site hwaoi_camera_speed main 01e9d72c 1e204008 @page:x9 bd422121 1e210808
+
 # The Sync Strike close-up (set hwaoi_display; Age of Decomp). The close-up draws two characters' hands into targets of
 # its own whose size comes from the game's data: 1600x900, the console's scene. With a larger scene its post-processing
 # (main+1c96c44's view, and the render graph's nodes) scales every region by close-up / scene size, so its exposure and

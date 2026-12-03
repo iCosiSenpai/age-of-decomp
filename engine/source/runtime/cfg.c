@@ -183,7 +183,7 @@ static const CfgMeta metas[] = {
     {"PLAYER2_DEVICE", "auto", NULL, LIVE}, {"PLAYER2_TYPE", "pro", "pro|dual", LIVE},
     {"BINDS_PLAYER", "1", "1|2", LIVE},   // the player whose bindings the Controls tab remap rows edit
     {"STICK_DEADZONE", "8", "0..50", LIVE}, {"MOUSE_SENS", "1", "0..10", LIVE},
-    {"CAMERA_SPEED", "100", "60..100", LIVE},   // percent: the right stick as the game gets it (ov_input.c camera_scaled)
+    {"CAMERA_SPEED", "100", "60..300", LIVE},   // percent of the battle cameras' turn rate (ov_input.c camera_rate)
     // Battle buttons of their own (ov_input.c battle_table, patch set hwaoi_battle): the button the game's battle reads
     // for its A, B, ... (its special move, dodge, ...); "same" leaves it where the bindings above put it. Menus keep theirs.
     {"BATTLE_A", "same", "same|a|b|x|y|l|r|zl|zr", LIVE}, {"BATTLE_B", "same", "same|a|b|x|y|l|r|zl|zr", LIVE},

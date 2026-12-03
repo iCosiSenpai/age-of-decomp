@@ -78,7 +78,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `battle_l` | L in battle — The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both. | `same` Same button, `a` A (right), `b` B (bottom), `x` X (top), `y` Y (left), `l` L, `r` R, `zl` ZL, `zr` ZR | `same` |  |
 | `battle_zr` | ZR in battle — The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both. | `same` Same button, `a` A (right), `b` B (bottom), `x` X (top), `y` Y (left), `l` L, `r` R, `zl` ZL, `zr` ZR | `same` |  |
 | `stick_deadzone` | Stick dead zone — Raise it if the camera or the character moves on its own. | 0 – 50 (step 1) | `8` |  |
-| `camera_speed` | Camera speed — Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed. | 60 – 100 (step 5) | `100` |  |
+| `camera_speed` | Camera speed — How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast. | 60 – 300 (step 5) | `100` |  |
 | `motion` | Motion controls — Uses the controller's gyro and accelerometer where the game asks for motion. | `0` off, `1` on | `1` |  |
 | `rumble_strength` | Rumble strength — 0 turns rumble off. | 0 – 300 (step 10) | `130` |  |
 | `rumble_curve` | Rumble curve — Lower values make light rumble stronger; 1 is linear. | 0.2 – 1.5 (step 0.05) | `0.6` |  |

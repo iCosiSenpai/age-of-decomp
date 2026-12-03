@@ -317,7 +317,7 @@ export const zh: Record<string, string> = {
   "Minimize": "最小化",
   "Motion controls": "体感操作",
   "Motion": "体感",
-  "Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed.": "调低它可以让右摇杆和鼠标转动镜头更慢。100 % 是游戏原本的速度。",
+  "How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast.": "右摇杆和鼠标转动镜头的速度。100 % 是游戏原本的速度，300 % 为三倍速度。",
   "Mouse sensitivity": "鼠标灵敏度",
   "Move": "移动",
   "Native": "原生",

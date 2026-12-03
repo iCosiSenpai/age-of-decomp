@@ -316,7 +316,7 @@ export const it: Record<string, string> = {
   "Minimize": "Riduci a icona",
   "Motion controls": "Comandi di movimento",
   "Motion": "Movimento",
-  "Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed.": "Abbassala per girare la telecamera più lentamente con lo stick destro e il mouse. 100 % è la velocità del gioco.",
+  "How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast.": "Quanto velocemente lo stick destro e il mouse girano la telecamera. 100 % è la velocità del gioco, 300 % tre volte tanto.",
   "Mouse sensitivity": "Sensibilità del mouse",
   "Move": "Sposta",
   "Native": "Nativa",

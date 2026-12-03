@@ -120,23 +120,32 @@ static void ov_style_set(Cpu *c) {
     ret_x(c, p >= 0 && player_live(p) ? __atomic_load_n(&styles, __ATOMIC_RELAXED) & player_style(p) : 0);
 }
 
-// The right stick as the game gets it, times TOTK_CAMERA_SPEED percent (live; GitHub #19): a slower camera for the pad
-// and the mouse alike, applied after every device and the mouse camera merged. Only slower: past full deflection the
-// battle camera turns no faster (2026-11-26 test in the training field: 200 % turned as far as 100 %, 60 % about half
-// to two thirds; the stick reaches the camera through a clamp, plan&activity/research/input-camera-fov.md), so a
-// faster camera needs a patch of the game's camera speed. At least 60: the game's stick directions (codes 0xb0-0xb7,
-// which menus read) need more than half deflection.
-static int32_t camera_scaled(int32_t v) {
+// Camera speed: TOTK_CAMERA_SPEED percent (60..300, live; GitHub #19) of the battle cameras' turn rate. Patch set
+// hwaoi_camera_speed multiplies the rate the game's two stick readers get (main+1e9d320 across, main+1e9d700 up and
+// down) by the float at page +0x220, so the right stick and the mouse, which the game reads as the right stick, turn
+// the camera that many times as fast at every deflection, and the game's dead zone and ramp stay. The stick itself is
+// not scaled: the game clamps it to full deflection (main+141f000), and its readers give nothing below 68 of 127, so a
+// smaller stick turned the camera far slower than the percent said (up to 0.3.9). The set is on only away from 100.
+static int camera_pct(void) {
+    int want = cfg_int("TOTK_CAMERA_SPEED");
+    return want < 60 ? 60 : want > 300 ? 300 : want;
+}
+
+static void camera_rate(void) {
+    static int set = -2, done, logged = -1;
     static unsigned seen;
-    static volatile int pct = -1;
+    if (set == -2) set = rt_patch_set("hwaoi_camera_speed");
     unsigned ver = cfg_version();
-    int now = pct;
-    if (now < 0 || ver != seen) {
-        int want = cfg_int("TOTK_CAMERA_SPEED");
-        now = want < 60 ? 60 : want > 100 ? 100 : want;
-        pct = now, seen = ver;
-    }
-    return now == 100 ? v : (int32_t)((int64_t)v * now / 100);
+    if (set < 0 || (done && ver == seen)) return;
+    seen = ver, done = 1;
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    int pct = camera_pct();
+    float factor = (float)pct / 100.0f;
+    if (pct != 100) memcpy(page + 0x220, &factor, sizeof factor);   // before the switch: a site that sees it on reads it
+    rt_patch_switch(set, pct != 100);
+    if (pct == 100) memcpy(page + 0x220, &factor, sizeof factor);
+    if (logged != pct) logged = pct, rt_log("input: camera turn rate %d %%", pct);
 }
 
 // Battle buttons of their own (TOTK_BATTLE_<A|B|X|Y|L|R|ZL|ZR>, live; GitHub #20): patch set hwaoi_battle reads the
@@ -208,7 +217,6 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     if (want && p >= 0 && want == player_style(p) && (__atomic_load_n(&styles, __ATOMIC_RELAXED) & want) &&
         player_live(p) && input_poll_player(p, &s.buttons, &s.lx, &s.ly, &s.rx, &s.ry)) {
         s.attributes = ATTR_CONNECTED | (want == STYLE_JOY_DUAL ? ATTR_LEFT_CONNECTED | ATTR_RIGHT_CONNECTED : 0);
-        s.rx = camera_scaled(s.rx), s.ry = camera_scaled(s.ry);
     } else
         s.buttons = 0, s.lx = s.ly = s.rx = s.ry = 0;
     *out = s;
@@ -218,6 +226,7 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     if (confirm_set == -2) confirm_set = rt_patch_set("hwaoi_confirm");
     if (confirm_set >= 0) rt_patch_switch(confirm_set, input_confirm_bottom());
     battle_buttons();
+    camera_rate();
 }
 static void npad_states(Cpu *c, uint32_t want) {
     int max = (int)arg_x(c, 1);
