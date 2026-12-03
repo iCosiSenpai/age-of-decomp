@@ -198,6 +198,48 @@ static void battle_buttons(void) {
     }
 }
 
+// The button guides' icons (set hwaoi_guide; GitHub #18, #20): main+15d641c reads a guide icon's code through the
+// tables at page +0x400 (per label: 1 for the labels only battle guides show, read through the battle's table) and
+// +0x500 (the menus' codes) / +0x600 (the battle's). The menus' swaps A (^00) and B (^01) while they confirm with the
+// bottom button; the battle's gives a battle button moved by TOTK_BATTLE_* the code of the button that does it. The set
+// is on while either changes a code. confirm: input_confirm_bottom(), read at every controller read.
+static void guide_icons(int confirm) {
+    static const uint8_t battle_labels[] = {16, 20, 36, 58, 62, 65, 89};   // dodge, ..., block, special move, ...
+    static const struct { uint8_t button, code; } codes[] = {
+        {B_A, 0x00}, {B_B, 0x01}, {B_X, 0x02}, {B_Y, 0x03}, {B_L, 0x04}, {B_R, 0x07}, {B_ZL, 0x05}, {B_ZR, 0x08}};
+    static int set = -2, done, last_confirm;
+    static unsigned seen;
+    static uint8_t fight[256];
+    if (set == -2) set = rt_patch_set("hwaoi_guide");
+    if (set < 0) return;
+    unsigned ver = cfg_version();
+    if (done && ver == seen && confirm == last_confirm) return;
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    int moved = 0;
+    if (!done || ver != seen) {
+        for (int i = 0; i < 256; i++) fight[i] = (uint8_t)i;
+        for (size_t k = 0; k < sizeof codes / sizeof *codes; k++) {
+            int to = input_battle_button(codes[k].button);
+            for (size_t m = 0; m < sizeof codes / sizeof *codes; m++)
+                if (codes[m].button == to && to != codes[k].button) fight[codes[k].code] = codes[m].code;
+        }
+    }
+    for (int i = 0; i < 256; i++) moved |= fight[i] != i;
+    seen = ver, last_confirm = confirm, done = 1;
+    int on = confirm || moved;
+    if (on) {   // before the switch: a site that sees it on reads the tables
+        uint8_t kinds[256] = {0}, menus[256];
+        for (size_t k = 0; k < sizeof battle_labels; k++) kinds[battle_labels[k]] = 1;
+        for (int i = 0; i < 256; i++) menus[i] = (uint8_t)i;
+        if (confirm) menus[0x00] = 0x01, menus[0x01] = 0x00;
+        memcpy(page + 0x400, kinds, sizeof kinds);
+        memcpy(page + 0x500, menus, sizeof menus);
+        memcpy(page + 0x600, fight, sizeof fight);
+    }
+    rt_patch_switch(set, on);
+}
+
 // int GetNpadStates(<State> *out, int count, const NpadIdType &id): the newest state only. want: the style of the
 // overload, 0 for the single Joy-Con overloads (never connected).
 static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
@@ -221,7 +263,9 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     // input manager reads its actions from this state in the same frame.
     static int confirm_set = -2;
     if (confirm_set == -2) confirm_set = rt_patch_set("hwaoi_confirm");
-    if (confirm_set >= 0) rt_patch_switch(confirm_set, input_confirm_bottom());
+    int confirm = input_confirm_bottom();
+    if (confirm_set >= 0) rt_patch_switch(confirm_set, confirm);
+    guide_icons(confirm);
     battle_buttons();
     camera_rate();
 }

@@ -156,14 +156,20 @@ set hwaoi_confirm TOTK_CONFIRM_SWAP 0
 # Flag-free, as the generator wants (the original writes no flags): 1 in w8 only for 9 and 10 through clz of
 # (action - 9) >> 1, then w1 ^= 3.
 site hwaoi_confirm main 0141ded4 51000428 12001c28 51002508 53017d08 5ac01108 53057d08 2a080508 4a080021 51000428
-# The menus' button guide follows (same set). main+15d52c0 writes a guide's text ("\u3000<label>^NN", NN the icon:
-# ^00 = A, ^01 = B in every text of the game, battle's too) from three data tables: the guide's row (16 bytes: icon
-# ids in bytes 1..6, item ids in 7..12), the item's row (8 bytes: its label in byte 0) and the icon's row (4 bytes:
-# the icon code in byte 0). At main+15d641c it reads the icon code, with the label in w28 and w9..w11 free. The
-# replacement swaps ^00 and ^01 except for the two battle labels the guides show with them, 16 (dodge, B) and 62
-# (special attack, A): so "Choose^00 Back^01" become "Choose^01 Back^00" and the pictures (hud_prompts.c: the device's
-# buttons bound to A and B) show the bottom button for confirm. Flag-free.
-site hwaoi_confirm main 015d641c 39400108 39400108 53017d09 5ac01129 53057d29 521c038a 5ac0114a 53057d4a 521f138b 5ac0116b 53057d6b 2a0b014a 0a2a0129 4a090108
+# The button guides follow the menus' confirm and the battle's own buttons (set hwaoi_guide; GitHub #18 and #20).
+# main+15d52c0 writes a guide's text ("　<label>^NN", NN the icon: ^00 A, ^01 B, ^02 X, ^03 Y, ^04 L, ^07 R,
+# ^05 ZL, ^08 ZR in every text of the game, battle's too) from three data tables: the guide's row (16 bytes: icon ids
+# in bytes 1..6, item ids in 7..12), the item's row (8 bytes: its label in byte 0) and the icon's row (4 bytes: the
+# icon code in byte 0). At main+15d641c it reads the icon code, with the label in w28 and w9..w11 free. The
+# replacement reads the code through one of two 256-byte tables the runtime writes (ov_input.c guide_icons): the
+# battle's (page +0x600) for the labels only battle guides show (16 dodge, 20, 36, 58 block, 62 special move,
+# 65 special actions, 89; the byte of the label at page +0x400 is 1), else the menus' (page +0x500). The menus' swaps
+# ^00 and ^01 while they confirm with the bottom button ("Choose^00 Back^01" become "Choose^01 Back^00", and the
+# pictures, hud_prompts.c, show the bottom button for confirm); the battle's gives a moved battle button the code of
+# the button that does it (BATTLE_A=r: "^00 Special move" becomes "^07 Special move"). The set is on while either
+# changes something. Flag-free.
+set hwaoi_guide TOTK_GUIDE_ICONS 0
+site hwaoi_guide main 015d641c 39400108 39400108 @page:x9 91100129 12001f8a 386a492a 91040129 8b0a2129 38684928
 # The world map's hints by its cursor ("^00~0~Enter" beside a place, GitHub #18) are not the guide's: main+18eaa1c
 # writes each with main+15621ec(icon, &label), which puts "　^NN" before the label, once with icon 0 (A) and once
 # with 0x27. The five `mov w0, wzr` that give it icon 0 (each followed only by that call, no branch between) give 1

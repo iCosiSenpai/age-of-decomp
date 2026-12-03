@@ -174,7 +174,9 @@ on every maker's pad (`PAD_LAYOUT=auto`, `input_pad_layout_pick`; `xbox` = A at 
 in its combo list, dots and skill wheel, so only the first makes the button drawn the one to press); the menus'
 confirm on the bottom button of a pad of another maker than Nintendo (`CONFIRM_BUTTON=auto|bottom|right`; patch set
 `hwaoi_confirm`: the game's button check main+141debc answers its confirm action 9 with back's row 10 and the other
-way, and its button guide main+15d52c0 swaps the ^00 / ^01 icons except under the battle labels 16 and 62, the map's
+way, and its button guide main+15d52c0 swaps the ^00 / ^01 icons except under the battle labels (set `hwaoi_guide`: the
+icon code read through the menus' or the battle's table, `ov_input.c guide_icons`, which also shows moved battle
+buttons in the battle's hints), the map's
 cursor hints main+18eaa1c take icon ^01 and the controls panels' "button of an action" main+155c6ac swaps 9 and 10 too;
 `input.c input_confirm_bottom` switches it at every controller read; `plan&activity/research/confirm-back.md`); battle
 buttons of their own (`BATTLE_A|B|X|Y|L|R|ZL|ZR`, GitHub #20: patch set `hwaoi_battle` at main+141dfa4 reads a battle

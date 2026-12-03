@@ -242,30 +242,63 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(asked(0x109) & 0xff, 10)   # the check reads the action as a byte (uxtb)
         self.assertEqual([asked(a) for a in (0, 1, 8, 11, 17, 18, 19, 26, 99)], [0, 1, 8, 11, 17, 18, 19, 26, 99])
 
-    def test_confirm_swap_turns_the_guide_icons(self):
-        """hwaoi_confirm in the button guide (main+15d52c0): the icon code read at main+15d641c becomes ^01 for ^00
-        and ^00 for ^01, except under the battle labels 16 (dodge) and 62 (special attack); other icons stay."""
+    def test_guide_icons_read_through_the_menus_and_the_battles_tables(self):
+        """hwaoi_guide in the button guides (main+15d52c0; GitHub #18, #20): the icon code read at main+15d641c goes
+        through the menus' table (page +0x500) or, for the labels only battle guides show (a 1 at page +0x400 + label),
+        the battle's (page +0x600). With the tables runtime/ov_input.c guide_icons writes: the menus swap ^00 and ^01
+        while they confirm with the bottom button, and a battle button moved by BATTLE_* shows the button that does it;
+        dodge and the special move keep their buttons when only the menus swap."""
+        import re
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
         table = self.table()
-        index = [name for name, _, _ in table.sets].index("hwaoi_confirm")
-        k, words, original = table.sites["main"][0x15d641c]
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_guide", names)
+        index = names.index("hwaoi_guide")
+        self.assertEqual(table.sets[index], ("hwaoi_guide", "TOTK_GUIDE_ICONS", 0))
+        k, _, original = table.sites["main"][0x15d641c]
         self.assertEqual((k, original), (index, 0x39400108))   # ldrb w8, [x8]: the icon row's code
-        self.assertEqual(words[0], original)                   # the load runs first
+        _, words = table.for_module("main", 0x7000000000)[0x70015d641c]
         dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-        text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0x70015d641c)]
-        self.assertEqual(text, ["ldrb w8, [x8]", "lsr w9, w8, #1", "clz w9, w9", "lsr w9, w9, #5",
-                                "eor w10, w28, #0x10", "clz w10, w10", "lsr w10, w10, #5", "eor w11, w28, #0x3e",
-                                "clz w11, w11", "lsr w11, w11, #5", "orr w10, w10, w11", "bic w9, w9, w10",
-                                "eor w8, w8, w9"])
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x70015d641c + 4 * n)]
+        self.assertEqual(text[0], "ldrb w8, [x8]")             # the load runs first
+        self.assertEqual(text[1].split(",")[0], "adrp x9")
+        self.assertEqual(int(text[1].split("#")[1], 16), table.page)
+        self.assertEqual(text[2:], ["add x9, x9, #0x400", "and w10, w28, #0xff", "ldrb w10, [x9, w10, uxtw]",
+                                    "add x9, x9, #0x100", "add x9, x9, x10, lsl #8", "ldrb w8, [x9, w8, uxtw]"])
 
-        def zero(v):   # clz(v) >> 5
-            return (32 if v == 0 else 32 - v.bit_length()) >> 5
+        # the runtime's tables, from its source
+        src = (ROOT / "runtime/ov_input.c").read_text(encoding="utf-8")
+        body = src[src.index("static void guide_icons(int confirm)"):]
+        labels = [int(v) for v in re.search(r"battle_labels\[\] = \{([^}]*)\}", body).group(1).split(",")]
+        codes = {b: int(c, 16) for b, c in re.findall(r"\{B_(\w+), (0x[0-9a-f]+)\}", body.split("};")[1])}
+        self.assertEqual(codes, {"A": 0, "B": 1, "X": 2, "Y": 3, "L": 4, "R": 7, "ZL": 5, "ZR": 8})
+        self.assertTrue({16, 62} <= set(labels) and not {2, 3, 4, 18} & set(labels))   # Dodge, Special move; menus'
 
-        def shown(code, label):   # those instructions on the code (w8) under the label (w28)
-            return code ^ (zero(code >> 1) & ~(zero(label ^ 16) | zero(label ^ 62)) & 1)
-        self.assertEqual([shown(0, 18), shown(1, 2), shown(0, 4), shown(1, 3)], [1, 0, 1, 0])   # Choose, Back, Next, Cancel
-        self.assertEqual([shown(1, 16), shown(0, 62)], [1, 0])                                   # Dodge, Special attack
-        self.assertEqual([shown(c, 18) for c in (2, 3, 0x0a, 0x3a, 0xff)], [2, 3, 0x0a, 0x3a, 0xff])
+        def shown(code, label, confirm=False, moves=None):   # those instructions on the tables the runtime writes
+            page = bytearray(0x700)
+            for lab in labels:
+                page[0x400 + lab] = 1
+            page[0x500:0x600] = bytes(range(256))
+            if confirm:
+                page[0x500], page[0x501] = 1, 0
+            page[0x600:0x700] = bytes(range(256))
+            for b, to in (moves or {}).items():
+                page[0x600 + codes[b]] = codes[to]
+            x9 = 0x400
+            w10 = page[x9 + (label & 0xff)]
+            return page[x9 + 0x100 + (w10 << 8) + code]
+        # the menus confirm with the bottom button: Choose, Back, Next, Cancel swap; Dodge and Special move stay
+        self.assertEqual([shown(0, 18, True), shown(1, 2, True), shown(0, 4, True), shown(1, 3, True)], [1, 0, 1, 0])
+        self.assertEqual([shown(1, 16, True), shown(0, 62, True)], [1, 0])
+        self.assertEqual([shown(c, 18, True) for c in (2, 3, 0x0a, 0x3a, 0xff)], [2, 3, 0x0a, 0x3a, 0xff])
+        # battle buttons of their own: the special move on R, R's special actions on A; menus keep theirs
+        moves = {"A": "R", "R": "A"}
+        self.assertEqual([shown(0, 62, moves=moves), shown(7, 65, moves=moves), shown(1, 16, moves=moves)],
+                         [7, 0, 1])
+        self.assertEqual([shown(0, 18, moves=moves), shown(7, 18, moves=moves)], [0, 7])
+        # both: the battle's moves and the menus' swap each on their own labels
+        self.assertEqual([shown(0, 62, True, moves), shown(0, 18, True, moves)], [7, 1])
 
     def test_confirm_swap_turns_the_map_hints(self):
         """hwaoi_confirm on the world map's cursor hints (GitHub #18: "^00 Enter" beside a place): main+18eaa1c gives
