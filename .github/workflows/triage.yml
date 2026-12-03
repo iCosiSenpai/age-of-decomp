@@ -3,13 +3,16 @@ name: triage
 # Labels and one-time notes for new issues and pull requests (.github/scripts/triage.js): issue forms → recomplauncher,
 # windows, linux, steam-deck; a reminder when game files, keys or saves are posted; a request for a missing version or
 # log (needs-info, removed once the issue is edited with them); pull request labels from the changed paths.
-# pull_request_target runs the default branch's script with the API only: the pull request's code is never checked
-# out or run here.
+# The script is the default branch's, run with the API only: the pull request's code is never checked out or run here.
+# Pull requests use `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub's default policy blocks
+# pull_request_target in public repositories (the run does not start: "startup_failure"). The token of a pull request
+# from a fork or from Dependabot is read-only there, so the script labels this repository's own branches and leaves
+# those to be labelled by hand (https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 
 on:
   issues:
     types: [opened, edited, reopened]
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:

@@ -168,15 +168,22 @@ async function triagePull({ github, context, core }) {
   const have = (pr.labels || []).map((l) => l.name);
   const fresh = pathLabels(files.map((f) => f.filename)).filter((l) => !have.includes(l));
   if (fresh.length) {
-    await ensureLabels(github, owner, repo, fresh);
-    await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: fresh });
+    // A pull request from a fork or from Dependabot gets a read-only token under `pull_request`: no label then.
+    try {
+      await ensureLabels(github, owner, repo, fresh);
+      await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: fresh });
+    } catch (e) {
+      if (e.status !== 403) throw e;
+      core.notice(`pull request #${pr.number}: read-only token, labels left out: ${fresh.join(', ')}`);
+      return;
+    }
   }
   core.info(`pull request #${pr.number}: added ${fresh.join(', ') || 'no labels'}`);
 }
 
 async function run(args) {
   if (args.context.eventName === 'issues') return triageIssue(args);
-  if (args.context.eventName === 'pull_request_target') return triagePull(args);
+  if (args.context.eventName === 'pull_request') return triagePull(args);
 }
 
 module.exports = run;
