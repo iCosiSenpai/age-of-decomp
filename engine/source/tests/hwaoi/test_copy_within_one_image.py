@@ -148,7 +148,8 @@ def source(xfer_text):
     return PREAMBLE + sub + RESOLVE + body + MAIN
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),
+                     "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class CopyWithinOneImageTests(unittest.TestCase):
     def test_no_copy_reads_and_writes_the_same_texels(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-copy-one-image-") as tmp:

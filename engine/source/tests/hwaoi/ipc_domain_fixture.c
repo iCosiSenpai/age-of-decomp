@@ -11,6 +11,15 @@ static void fixture_check(int ok, int line, const char *what) {
 }
 #define TASSERT(x) fixture_check(!!(x), __LINE__, #x)
 
+// A setting in the environment as the runtime reads it; an empty value removes it, as _putenv_s does on Windows.
+static int set_env(const char *name, const char *value) {
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return *value ? setenv(name, value, 1) : unsetenv(name);
+#endif
+}
+
 #include "../../runtime/ipc.c"
 #include "../../runtime/chat.c"
 #include "../../runtime/gsv.c"
@@ -743,7 +752,7 @@ static void case_gsv_display_bad_endpoints(void) {
 }
 
 static void case_gsv_local_frame_policy(void) {
-    TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", "1") == 0);
+    TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", "1") == 0);
     IpcSession *root, *other;
     uint32_t handle = gsv_bootstrap(&root), second = gsv_bootstrap(&other);
     GsvUser *state = root->state, *other_state = other->state;
@@ -769,14 +778,14 @@ static void case_gsv_local_frame_policy(void) {
     TASSERT(gsv_policy_logs-logs_before==8 && gsv_tipc_logs-tipc_before==2);
     ipc_session_release(other); kern_handle_close(second);
     ipc_session_release(root); kern_handle_close(handle);
-    TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
+    TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
     empty_everything();
 }
 
 static void case_gsv_frame_policy_default(void) {
     const char *settings[] = {"", "0", "true", "01"};
     for (unsigned i = 0; i < sizeof(settings) / sizeof(settings[0]); i++) {
-        TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", settings[i]) == 0);
+        TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", settings[i]) == 0);
         IpcSession *root;
         uint32_t handle = gsv_bootstrap(&root), mode = 0x13c, message[64];
         wire_tipc(message, 1111, &mode, 4, 0, 0);
@@ -787,11 +796,11 @@ static void case_gsv_frame_policy_default(void) {
         TASSERT(!((GsvUser *)root->state)->graphics_frame_policy_set);
         ipc_session_release(root); kern_handle_close(handle); empty_everything();
     }
-    TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
+    TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
 }
 
 static void case_gsv_frame_policy_bad(void) {
-    TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", "1") == 0);
+    TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", "1") == 0);
     for (unsigned kind = 0; kind < 7; kind++) {
         IpcSession *root;
         uint32_t handle;
@@ -809,7 +818,7 @@ static void case_gsv_frame_policy_bad(void) {
         TASSERT(!response.data_size && !response.ncopy && !response.nmove);
         ipc_session_release(root); kern_handle_close(handle); empty_everything();
     }
-    TASSERT(_putenv_s("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
+    TASSERT(set_env("HWAOI_GSV_LOCAL_FRAME_POLICY", "") == 0);
 }
 
 int main(int argc, char **argv) {

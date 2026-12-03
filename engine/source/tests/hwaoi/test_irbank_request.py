@@ -3,7 +3,6 @@
 Reuses the existing CPU-only shader fixture. No translator/GPU/game is run.
 """
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -14,10 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
+CC = aod_toolchain.GPU_CC
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class IrBankRequestTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -31,10 +30,10 @@ class IrBankRequestTests(unittest.TestCase):
         cls.exe = cls.directory / "fixture.exe"
         runtime = ROOT / "runtime"
         command = [str(CC), "-std=gnu11", "-O1", "-ffunction-sections", "-fdata-sections",
-                   "-I", str(runtime), str(fixture), str(runtime / "sha256.c"),
-                   str(runtime / "platform/win32.c"), str(runtime / "platform/common.c"),
-                   "-Wl,--gc-sections", "-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr",
-                   "-lshell32", "-lwinmm", "-o", str(cls.exe)]
+                   *aod_toolchain.platform_include(cls.directory / "include"), "-I", str(runtime), str(fixture),
+                   str(runtime / "sha256.c"), str(runtime / "platform" / aod_toolchain.PLATFORM_C),
+                   str(runtime / "platform/common.c"), "-Wl,--gc-sections", *aod_toolchain.PLATFORM_LIBS,
+                   "-o", str(cls.exe)]
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if result.returncode:
             cls.tmp.cleanup()

@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = Path(os.environ.get("AOD_CC", str(aod_toolchain.CLANG)))
-DEPS = Path(os.environ.get("AOD_DEPS", str(aod_toolchain.DEPS / "include")))
+CC = Path(os.environ.get("AOD_CC", str(aod_toolchain.GPU_CC)))
+DEPS = Path(os.environ.get("AOD_DEPS", str(aod_toolchain.GPU_DEPS / "include")))
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -31,7 +31,11 @@ void rt_log(const char *fmt,...) {
 ''' + function(xfer, "static int combined_depth_stencil(") + function(xfer, "static void depth_copy_diag(") + r'''
 int main(int argc,char **argv) {
     CHECK(argc==2);
+#ifdef _WIN32
     _putenv_s("HWAOI_IMAGE_DIAG",argv[1]);
+#else
+    setenv("HWAOI_IMAGE_DIAG",argv[1],1);
+#endif
     VkExec ex={.copy_stride=8192};
     tex_t tex={.serial=23,.mem=(uint8_t *)(uintptr_t)0x12340000,
         .d={.format=NVN_FORMAT_DEPTH32F_STENCIL8,.target=NVN_TEXTURE_TARGET_2D_ARRAY,
@@ -232,7 +236,8 @@ int main(int argc,char **argv) {
     return preamble + sub + "\n".join(function(xfer, name) for name in funcs) + main
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang/Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),
+                     "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class DepthStencilCopyTests(unittest.TestCase):
     def test_bounded_opt_in_metadata_preserves_inputs(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-depth-xfer-") as tmp:

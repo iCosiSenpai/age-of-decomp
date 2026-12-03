@@ -59,6 +59,24 @@ GPU_CXX = GPU_CC.with_name("clang++.exe" if WINDOWS else "clang++")
 GPU_DEPS = DEPS if WINDOWS else Path(os.environ.get("HWAOI_TEST_DEPS") or "/usr")   # include/ (vulkan, vk_mem_alloc.h)
 GLSLANG = _tool("HWAOI_TEST_GLSLANG", Path("F:/GCC/ucrt64/bin/glslangValidator.exe"), "glslangValidator")
 VULKAN_LIBS = ["-lvulkan-1"] if WINDOWS else ["-lvulkan", "-lm", "-lpthread"]
+LIBM = [] if WINDOWS else ["-lm"]   # <math.h> functions are in libm on Linux, in the C runtime on Windows
+
+# The runtime's platform layer for a test that links it, and what it links against.
+PLATFORM_C = "win32.c" if WINDOWS else "linux.c"
+PLATFORM_LIBS = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-lwinmm"] if WINDOWS
+                 else ["-ldl", "-pthread", "-lm"])
+
+
+def platform_include(folder: Path) -> list:
+    """-I arguments to put first when compiling the platform layer. linux.c sets the clipboard through SDL, which these
+    tests neither need nor have (CI's engine-tests): an inline stand-in in `folder` on Linux, nothing on Windows."""
+    if WINDOWS:
+        return []
+    (folder / "SDL3").mkdir(parents=True, exist_ok=True)
+    (folder / "SDL3" / "SDL_clipboard.h").write_text(
+        "#include <stdbool.h>\n"
+        "static inline bool SDL_SetClipboardText(const char *text) { (void)text; return false; }\n")
+    return ["-I", str(folder)]
 EXE = ".exe" if WINDOWS else ""
 
 

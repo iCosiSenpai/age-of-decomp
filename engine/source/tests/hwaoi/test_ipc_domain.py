@@ -1,5 +1,4 @@
 """Compile actual IPC/chat C with synthetic kernel mocks; no game data is used."""
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,17 +8,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CLANG = aod_toolchain.CLANG
+CLANG = aod_toolchain.GPU_CC
+# The game's own link (link-time optimisation, PE exports left out) where the toolchain has it: Windows.
+LINK = ["-flto", "-Wl,--exclude-all-symbols"] if aod_toolchain.WINDOWS else []
 
 
-@unittest.skipUnless(os.name == "nt" and CLANG.is_file(), "Windows Clang required")
+@unittest.skipUnless(CLANG.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class IpcDomainTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix="ipc-domain-")
         cls.executable = Path(cls.temporary.name) / "ipc-domain.exe"
-        command = [str(CLANG), "-std=gnu11", "-O1", "-flto", "-march=x86-64-v3", "-ffunction-sections",
-                   "-fdata-sections", "-Wl,--gc-sections", "-Wl,--exclude-all-symbols", "-I", str(ROOT / "runtime"),
+        command = [str(CLANG), "-std=gnu11", "-O1", "-march=x86-64-v3", "-ffunction-sections", "-fdata-sections",
+                   "-Wl,--gc-sections", *LINK, "-I", str(ROOT / "runtime"),
                    str(ROOT / "tests/hwaoi/ipc_domain_fixture.c"), "-o", str(cls.executable)]
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if result.returncode:
