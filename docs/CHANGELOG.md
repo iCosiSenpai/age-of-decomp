@@ -58,12 +58,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   only, so dodge can be on R while the bottom button still goes back in the menus. The buttons are named where a
   Switch controller has them. The battle's button hints still show the game's buttons. Thanks to @The-Gaymer for the
   request (#20). It needs the game built again by this version.
-- Camera speed goes up to 300 % in the launcher's Controls: the right stick and the mouse turn the camera up to three
-  times as fast. The setting now sets how fast the game turns the camera, at every stick position. Below 100 % it is
-  now really that share of the speed: up to 0.3.9 it scaled the stick, and the game does not turn the camera until
-  the stick is more than half way, so 60 % turned it far slower than that. Checked here: at 200 % one push of the
-  stick turns the camera as far as two pushes at 100 %. Age of Decomp's menu in the game still offers 60 to 100 %.
-  Thanks to @The-Gaymer for the request (#19). It needs the game built again by this version.
+- Camera speed goes up to 300 % in the launcher's Controls and in Age of Decomp's menu in the game: the right stick and
+  the mouse turn the camera up to three times as fast. The setting now sets how fast the game turns the camera, at every
+  stick position. Below 100 % it is now really that share of the speed: up to 0.3.9 it scaled the stick, and the game
+  does not turn the camera until the stick is more than half way, so 60 % turned it far slower than that. Checked here:
+  at 200 % one push of the stick turns the camera as far as two pushes at 100 %. Thanks to @The-Gaymer for the request
+  (#19). It needs the game built again by this version.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
