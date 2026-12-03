@@ -1,0 +1,205 @@
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs
+index 4b28f38..ec264ff 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Glsl/Instructions/InstGenHelper.cs
+@@ -64,6 +64,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Glsl.Instructions
+             Add(Instruction.Cosine,                   InstType.CallUnary,      "cos");
+             Add(Instruction.Ddx,                      InstType.CallUnary,      "dFdx");
+             Add(Instruction.Ddy,                      InstType.CallUnary,      "dFdy");
++            Add(Instruction.DemoteToHelperInvocation, InstType.OpNullary,      "demote");
+             Add(Instruction.Discard,                  InstType.OpNullary,      "discard");
+             Add(Instruction.Divide,                   InstType.OpBinary,       "/",               1);
+             Add(Instruction.EmitVertex,               InstType.CallNullary,    "EmitVertex");
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+index 23b0184..2cbd5d9 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -80,6 +80,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             Add(Instruction.Cosine,                   GenerateCosine);
+             Add(Instruction.Ddx,                      GenerateDdx);
+             Add(Instruction.Ddy,                      GenerateDdy);
++            Add(Instruction.DemoteToHelperInvocation, GenerateDemoteToHelperInvocation);
+             Add(Instruction.Discard,                  GenerateDiscard);
+             Add(Instruction.Divide,                   GenerateDivide);
+             Add(Instruction.EmitVertex,               GenerateEmitVertex);
+@@ -504,6 +505,14 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             return GenerateUnaryFP32(context, operation, context.Delegates.DPdy);
+         }
+ 
++        private static OperationResult GenerateDemoteToHelperInvocation(CodeGenContext context, AstOperation operation)
++        {
++            context.AddCapability(Capability.DemoteToHelperInvocationEXT);
++            context.AddExtension("SPV_EXT_demote_to_helper_invocation");
++            context.DemoteToHelperInvocationEXT();
++            return OperationResult.Invalid;
++        }
++
+         private static OperationResult GenerateDiscard(CodeGenContext context, AstOperation operation)
+         {
+             context.Kill();
+@@ -1707,6 +1716,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+         private static OperationResult GenerateLoadOrStore(CodeGenContext context, AstOperation operation, bool isStore)
+         {
++            // HWAoI: the HelperInvocation built-in need not change after a demote (SPV_EXT_demote_to_helper_invocation),
++            // so S2R SR_THREAD_KILL asks for the current state.
++            if (!isStore && context.HostCapabilities.SupportsDemoteToHelperInvocation &&
++                operation.StorageKind == StorageKind.Input &&
++                operation.GetSource(0) is AstOperand ioOperand && ioOperand.Type == OperandType.Constant &&
++                (IoVariable)ioOperand.Value == IoVariable.ThreadKill)
++            {
++                context.AddCapability(Capability.DemoteToHelperInvocationEXT);
++                context.AddExtension("SPV_EXT_demote_to_helper_invocation");
++                return new OperationResult(AggregateType.Bool, context.IsHelperInvocationEXT(context.TypeBool()));
++            }
++
+             SpvInstruction pointer = GetStoragePointer(context, operation, out AggregateType varType);
+ 
+             if (isStore)
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs
+index 45250a4..51a6dab 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs
+@@ -280,6 +280,19 @@ namespace Ryujinx.Graphics.Shader.Decoders
+ 
+                 op = InstTable.GetOp(address, opCode);
+ 
++                // HWAoI (2026-12-03): KIL demotes the thread to a helper invocation and execution goes on with the next
++                // instruction (the compiler places an EXIT where the thread is to stop; Eden's Maxwell frontend treats
++                // KIL the same way). Translated as a terminating discard, the code after a predicated KIL became
++                // unreachable for the killed invocations, and AMD's LLVM-based compiler removed the guards that code
++                // holds: with derivatives later in the shader, its whole-quad mode brought the killed pixels back as
++                // helpers into a loop whose exit had been rewritten for live invocations only, and the GPU hung
++                // (fs a67d1ff3b1c48393, GitHub #55). With host support KIL is an ordinary instruction: it does not end
++                // the block, and the next instruction follows it.
++                if (op.Name == InstName.Kil && KilDemotes(definitions, gpuAccessor))
++                {
++                    op = new InstOp(op.Address, op.RawOpCode, op.Name, op.Emitter, op.Props & ~InstProps.Bra);
++                }
++
+                 if (op.Props.HasFlag(InstProps.TexB))
+                 {
+                     context.SetUsedFeature(FeatureFlags.Bindless);
+@@ -498,6 +511,11 @@ namespace Ryujinx.Graphics.Shader.Decoders
+             }
+         }
+ 
++        public static bool KilDemotes(ShaderDefinitions definitions, IGpuAccessor gpuAccessor)
++        {
++            return definitions.Stage == ShaderStage.Fragment && gpuAccessor.QueryHostSupportsDemoteToHelperInvocation();
++        }
++
+         public static bool IsUnconditionalBranch(ref InstOp op)
+         {
+             return IsUnconditional(ref op) && op.Props.HasFlag(InstProps.Bra);
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs b/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+index 1515119..f933718 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -394,6 +394,19 @@ namespace Ryujinx.Graphics.Shader
+             return true;
+         }
+ 
++        /// <summary>
++        /// Queries whether the host supports demoting fragment invocations to helper invocations
++        /// (SPV_EXT_demote_to_helper_invocation, Vulkan 1.3 shaderDemoteToHelperInvocation).
++        /// </summary>
++        /// <remarks>
++        /// HWAoI: with it, KIL is translated as the hardware runs it: the invocation becomes a helper and goes on.
++        /// </remarks>
++        /// <returns>True if the GPU and driver supports demote to helper invocation, false otherwise</returns>
++        bool QueryHostSupportsDemoteToHelperInvocation()
++        {
++            return false;
++        }
++
+         /// <summary>
+         /// Queries host GPU shader viewport mask output support.
+         /// </summary>
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFlowControl.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFlowControl.cs
+index e863288..c333a80 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFlowControl.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFlowControl.cs
+@@ -191,7 +191,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         {
+             context.GetOp<InstKil>();
+ 
+-            context.Discard();
++            // HWAoI: the decision the decoder made for this KIL (Decoder.KilDemotes).
++            if (Decoder.KilDemotes(context.TranslatorContext.Definitions, context.TranslatorContext.GpuAccessor))
++            {
++                context.DemoteToHelperInvocation();
++            }
++            else
++            {
++                context.Discard();
++            }
+         }
+ 
+         public static void Pbk(EmitterContext context)
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs b/ryujinx/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+index 8df623a..713756e 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+@@ -61,6 +61,7 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+         Cosine,
+         Ddx,
+         Ddy,
++        DemoteToHelperInvocation,
+         Discard,
+         Divide,
+         EmitVertex,
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs
+index 6750738..af53655 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/EmitterContextInsts.cs
+@@ -226,6 +226,11 @@ namespace Ryujinx.Graphics.Shader.Translation
+             context.Add(Instruction.Copy, d, a);
+         }
+ 
++        public static Operand DemoteToHelperInvocation(this EmitterContext context)
++        {
++            return context.Add(Instruction.DemoteToHelperInvocation);
++        }
++
+         public static Operand Discard(this EmitterContext context)
+         {
+             return context.Add(Instruction.Discard);
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
+index bfd85c1..8f0b9ac 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/HostCapabilities.cs
+@@ -3,6 +3,7 @@ namespace Ryujinx.Graphics.Shader.Translation
+     class HostCapabilities
+     {
+         public readonly bool ReducedPrecision;
++        public readonly bool SupportsDemoteToHelperInvocation;
+         public readonly bool SupportsFragmentShaderInterlock;
+         public readonly bool SupportsFragmentShaderOrderingIntel;
+         public readonly bool SupportsGeometryShaderPassthrough;
+@@ -23,8 +24,10 @@ namespace Ryujinx.Graphics.Shader.Translation
+             bool supportsShaderFloat64,
+             bool supportsShaderNonUniformIndexing,
+             bool supportsTextureShadowLod,
+-            bool supportsViewportMask)
++            bool supportsViewportMask,
++            bool supportsDemoteToHelperInvocation = false)
+         {
++            SupportsDemoteToHelperInvocation = supportsDemoteToHelperInvocation;
+             ReducedPrecision = reducedPrecision;
+             SupportsFragmentShaderInterlock = supportsFragmentShaderInterlock;
+             SupportsFragmentShaderOrderingIntel = supportsFragmentShaderOrderingIntel;
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+index 67deaef..1b8115c 100644
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -396,7 +396,8 @@ namespace Ryujinx.Graphics.Shader.Translation
+                 GpuAccessor.QueryHostSupportsShaderFloat64(),
+                 GpuAccessor.QueryHostSupportsShaderNonUniformIndexing(),
+                 GpuAccessor.QueryHostSupportsTextureShadowLod(),
+-                GpuAccessor.QueryHostSupportsViewportMask());
++                GpuAccessor.QueryHostSupportsViewportMask(),
++                Decoder.KilDemotes(Definitions, GpuAccessor));
+ 
+             CodeGenParameters parameters = new CodeGenParameters(attributeUsage, definitions, resourceManager.Properties, hostCapabilities, GpuAccessor, Options.TargetApi);
+ 

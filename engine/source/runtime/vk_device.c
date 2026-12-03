@@ -481,6 +481,9 @@ static int create_device(void) {
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    // Required by Vulkan 1.3 and enabled with the rest of the supported chain: the translator makes KIL a demote to a
+    // helper invocation, as the hardware runs it (translator patch 0005, GitHub #55).
+    g_vk.has_demote = c->f13.shaderDemoteToHelperInvocation;
     {
         const char *e = cfg_get("TOTK_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;

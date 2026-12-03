@@ -64,3 +64,28 @@ descriptor is a buffer texture. `tools/xlate/Program.cs` (not a patch: it is
 this fork's file) also maps combined texture handles (c[2]+0x20..0x120) to slots
 as the host's `handle_slot` does; before, graphics shaders never received a type
 answer at all.
+
+## 0005: KIL demotes to a helper invocation
+
+On NVIDIA hardware `KIL` turns the thread into a helper invocation and execution
+goes on with the next instruction; the shader compiler places an `EXIT` after
+it where the thread is to stop (HWAoI's deferred-light shaders: `@!P0 KIL`, then
+`@!P0` zero outputs and `@!P0 EXIT`, then the light loop). Eden's Maxwell
+frontend translates it the same way. Upstream emits a terminating `OpKill` and
+ends the block, so the code after a predicated `KIL` is unreachable for the
+killed invocations. AMD's LLVM-based compiler (Windows driver, LLPC) then
+removed the guard that code holds; because the light loop takes derivatives,
+its whole-quad mode brought the killed pixels back as helper lanes into a loop
+whose exit test it had rewritten to `counter == count`, and a count of 0 spun
+for 2^32 iterations: the Radeon GPU hang of GitHub #16/#49/#50/#55. Shown with
+AMD's own `amdllpc` (Radeon GPU Analyzer 2.15) on fs a67d1ff3b1c48393 for
+gfx1100, gfx1150 and gfx1201 (`plan&activity/research/radeon-hang-2026-12-03.md`).
+
+When the job says `"demote": true` (the host has Vulkan 1.3
+`shaderDemoteToHelperInvocation`), a fragment-stage `KIL` no longer ends its
+block, the decoder follows it to the next instruction, and it is emitted as
+`OpDemoteToHelperInvocationEXT` (SPV_EXT_demote_to_helper_invocation).
+`S2R SR_THREAD_KILL` then reads `OpIsHelperInvocationEXT`, since the
+`HelperInvocation` built-in need not change after a demote. Without the job
+field nothing changes. Original code; the behaviour follows Eden's
+`structured_control_flow.cpp` / `control_flow.cpp` (read only, not copied).
