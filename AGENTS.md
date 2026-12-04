@@ -109,7 +109,8 @@ crates/aod-nup/    NUP reader crate (+ `aod-nup info|check|build-id` CLI)
 engine/            source/ (the engine: compiler/ recomp/ runtime/ tools/ tests/ docs/ config/games/ = the game profile),
                    ORIGIN.md (where it came from, whose work, licence), tests/ (our own C tests)
 packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` and `--play …` → aod-cli, else the launcher's
-                   window after a WebKitGTK check; .desktop; build-launcher.sh: the two programs on Ubuntu 22.04),
+                   window with its own WebKitGTK 4.1 + GTK 3 in usr/; .desktop; build-launcher.sh: the two programs
+                   on Ubuntu 22.04; bundle-window.sh: the window's libraries from there as window.tar, GitHub #51),
                    licenses/ (licence texts of bundled parts whose package has none, libvpx and Ninja: `engine.py
                    toolchain` adds them to the bundle's licences and stops when one is missing)
 tools/             engine.py, release.py, fetch_refs.py, check_content.py, catalog_fmt.py, menu_texts.py,
@@ -173,20 +174,33 @@ on every maker's pad (`PAD_LAYOUT=auto`, `input_pad_layout_pick`; `xbox` = A at 
 in its combo list, dots and skill wheel, so only the first makes the button drawn the one to press); the menus'
 confirm on the bottom button of a pad of another maker than Nintendo (`CONFIRM_BUTTON=auto|bottom|right`; patch set
 `hwaoi_confirm`: the game's button check main+141debc answers its confirm action 9 with back's row 10 and the other
-way, and its button guide main+15d52c0 swaps the ^00 / ^01 icons except under the battle labels 16 and 62;
-`input.c input_confirm_bottom` switches it at every controller read; `plan&activity/research/confirm-back.md`); the game's own
+way, and its button guide main+15d52c0 swaps the ^00 / ^01 icons except under the battle labels (set `hwaoi_guide`: the
+icon code read through the menus' or the battle's table, `ov_input.c guide_icons`, which also shows moved battle
+buttons in the battle's hints), the map's
+cursor hints main+18eaa1c take icon ^01 and the controls panels' "button of an action" main+155c6ac swaps 9 and 10 too;
+`input.c input_confirm_bottom` switches it at every controller read; `plan&activity/research/confirm-back.md`); battle
+buttons of their own (`BATTLE_A|B|X|Y|L|R|ZL|ZR`, GitHub #20: patch set `hwaoi_battle` at main+141dfa4 reads a battle
+row's pad button, groups 0x2d and 0x2f of table #46, through 32 bytes at page +0x200 that `ov_input.c battle_table`
+writes; `input.c input_battle_button` is the one reading of those keys, and `hud_prompts.c plan_battle` draws a moved
+button's picture on the battle-only sheets, the HUD's and the skill wheel's; the glyph set keeps its own); the infinite rupees cheat (`CHEAT_RUPEES`, GitHub #65: set `aod_cheat_rupees` leaves out the store of the 9 inlined rupee spends, `str w9, [x8, #8]` after a clamp to 9,999,999; the 6 adds stay); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
+set `hwaoi_camera_speed` multiplies the turn rate the battle cameras give their stick readers main+1e9d320 / 1e9d700
+by the float at page +0x220, `ov_input.c camera_rate`; the stick itself is not scaled); the game's own
 button pictures drawn again for the device in use and its
 bindings (`runtime/hud_prompts.c`: the game's three textures with button pictures, each known by its SHA-256 (its
 glyph set, the battle HUD's sheet, the skill wheel's sheet, whose letters are colour in the wheel's discs), are redrawn when
 `vk_texture.c` uploads them and again when the device, a binding or `BUTTON_PROMPTS=auto|xbox|playstation|nintendo|game`
-changes; our own drawings and Roboto Medium only; `tests/hwaoi/test_hud_prompts.py` draws them without the game, and
-`TOTK_TEST_PAD=0,0,0,0` gives a real start a gamepad; the rules are in `docs/CONTROLLERS.md`); the 2D layer above
+changes; the tutorials' 1024x512 screenshots with button discs in them too, 159 pictures by SHA-256 with 625 discs and
+plain letters in `runtime/hud_prompts_shots.h`, made by the TUTORIAL-SHOTS research tools from the player's dump
+(`plan&activity/research/tools/tutorial-shots/`), painted over in colour and their BC3 colour blocks encoded again; our own drawings and Roboto Medium only; `tests/hwaoi/test_hud_prompts.py` draws them without the game, and
+`TOTK_TEST_PAD=0,0,0,0` gives a real start a gamepad (`TEST_PAD=` empty: the keyboard); the rules are in `docs/CONTROLLERS.md`); the 2D layer above
 1080p (`recomp/patches-hwaoi196608-display.txt`, set `hwaoi_ui_canvas`: the game's 2D recorder gets its quads,
 rectangles and lines scaled by the output's height over 1080 (sets `hwaoi_ui_quads`, `hwaoi_ui_shapes`), and the text
 texture the menus share is laid out at the canvas's own scale (set `hwaoi_ui_text`, GitHub #23: main+b2cedc / b2cee4);
 `docs/hwaoi/ui-canvas-notes.md`); 21:9 and 32:9 game resolutions (2560x1080, 3440x1440, 3840x1600, 5120x1440; GitHub
 #8: the canvas is 1080 high and of the output's shape, `hwaoi_display_canvas`, the map's quads move right by
-`hwaoi_display_quad_offset` at page +0xc0, the HUD stays in the 16:9 middle; the presented window's three textures,
+`hwaoi_display_quad_offset` at page +0xc0, the HUD stays in the 16:9 middle unless `HUD_POSITION=edges`: set `hwaoi_hud_edges` at main+affe80, where a pane's
+matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) and the minimap's frames by side, dx at page
++0x700 from `resolution.c res_hud_live`, GitHub #44; the presented window's three textures,
 3840x2160 in the game, are as wide as a wider output, `hwaoi_display_window` at page +0x90, read where the graphics
 system's descriptor gets its largest window, main+6fd25c, 6fd974 and 19eb054); the field
 of view (set `fov`, GitHub #21: the factor at page +0x3c times the angle where the frustum reads it, main+2cf234, and in
@@ -312,15 +326,17 @@ empty folder, so `prepare.rs set_aside_early_files` moves the settings into the 
 `put_back_kept_files` moves them back when the build is over, however it ends, and again before a Play. Any other
 file in an unbuilt game folder stops the setup with its name (exit 4). An update in place keeps the built folder
 (RecompLauncher's unpack leaves what is not a release's file), which the engine then builds again where it is.
-The developer hub's "Launcher features" shows 4 of 6 for this manifest, on purpose. "Checks the player's copy" counts
-only `game.dumps` (known dumps by size + CRC32) or `game.check.ids` (`profile_covers` in RecompLauncher's `lib.rs`,
-still so in beta 68: an input's `check` is not counted): it needs the deprecated `game` section and a list of good
-`.nup` files that nobody has (two good dumps of the same game are different files: on 2026-11-22 a base + update dump
-and a dump with the 1.0.3 update record alone passed every check and built the same game); our check stays in
-`prepare`. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
+The developer hub's "Launcher features" showed 4 of 6 for this manifest up to RecompLauncher's cfc9d3c (2026-12-03,
+#1012): "Checks the player's copy" (Verified Copies) counted only `game.dumps` or `game.check.ids`. Since then it counts
+`dumps`, `check.ids`, `check.nup_build_id` or `check.n64_id` on the game input (`profile.rs knows_the_copy`), so our
+`nup` input's `nup_build_id` earns it: 5 of 6 with a launcher of that main or newer. No `dumps` list: two good dumps of
+the same game are different files (on 2026-11-22 a base + update dump and a dump with the 1.0.3 update record alone
+passed every check and built the same game); the full check stays in `prepare`. The game folder's `mods` (GitHub #67)
+is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide after 548992e, #1016): RecompLauncher makes
+the folder when it opens it, and the setup moves it aside with the saves before a first build. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
 `{"graphics": "vulkan"}` since 2026-11-23, for a first test: the start program is the launcher's window, so
 RecompLauncher cannot work the API out by itself; with a look that fails here, go back to `allowed: false` + a reason. "Mods" needs a Thunderstore or GameBanana section with one of RecompLauncher's loaders (`nrm`,
-`otr`, `hmm`), and the game has no mod loader. Add neither just to get the tick.
+`otr`, `hmm`), and the game has no mod loader of that kind: add no such source just to get the tick.
 
 ## Controllers
 
@@ -357,8 +373,10 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
   upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
-  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`); a GPU test whose fixture
-  cannot create a Vulkan instance there skips and says so (`aod_toolchain.skip_without_vulkan`).
+  `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`) after building the shader
+  translator (`engine.py translator`; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
+  skipping without it, `aod_toolchain.XLATE`); a GPU test whose fixture cannot create a Vulkan instance there skips
+  and says so (`aod_toolchain.skip_without_vulkan`).
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go

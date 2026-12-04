@@ -5,7 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 #include "nvn_api.h"
 #include "nvn_reclaim.h"
 #include "platform/platform.h"
@@ -46,10 +52,17 @@ void nvn_called(uint8_t *seen,const char *name) {(void)seen;(void)name;}
 void nvn_mode_trace(unsigned kind,uint64_t cb,uint64_t h,uint32_t value,uint64_t submit) {
     (void)kind;(void)cb;(void)h;(void)value;(void)submit;
 }
+#ifdef _WIN32
 void plat_mutex_lock(PlatMutex *p) {AcquireSRWLockExclusive((PSRWLOCK)p);}
 void plat_mutex_unlock(PlatMutex *p) {ReleaseSRWLockExclusive((PSRWLOCK)p);}
 void plat_mutex_lock_shared(PlatMutex *p) {AcquireSRWLockShared((PSRWLOCK)p);}
 void plat_mutex_unlock_shared(PlatMutex *p) {ReleaseSRWLockShared((PSRWLOCK)p);}
+#else   // one thread here: the callbacks run synchronously, so the locks have nothing to exclude
+void plat_mutex_lock(PlatMutex *p) {(void)p;}
+void plat_mutex_unlock(PlatMutex *p) {(void)p;}
+void plat_mutex_lock_shared(PlatMutex *p) {(void)p;}
+void plat_mutex_unlock_shared(PlatMutex *p) {(void)p;}
+#endif
 uint64_t gfx_replayed_submits(void) {return replayed;}
 const GfxBackend *gfx_backend(void) {rt_fatal("unexpected GPU wait");return NULL;}
 const char *cfg_get(const char *name) {(void)name;return NULL;}
@@ -57,7 +70,15 @@ void nvn_program_memory_stats(NvnMemoryStats *out) {(void)out;}
 int nvn_reclaim_submit(void *p,uint64_t n,uint64_t b,void(*fn)(void*)){(void)p;(void)n;(void)b;(void)fn;return 0;}
 void nvn_reclaim_stats(NvnReclaimStats *out){memset(out,0,sizeof *out);}
 void rt_log(const char *fmt,...) {(void)fmt;}
+#ifdef _WIN32
 uint64_t plat_now_ns(void) { return GetTickCount64()*1000000ull; }
+#else
+uint64_t plat_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+#endif
 int plat_mem_readable(uint64_t addr,uint64_t size) {(void)addr;(void)size;return 0;}
 void rt_fatal(const char *fmt,...) {
     va_list ap;va_start(ap,fmt);vfprintf(stderr,fmt,ap);va_end(ap);fputc('\n',stderr);exit(73);
@@ -207,23 +228,34 @@ static void packed_records(void) {
     replayed=nvn_submit_count();retire(&command,storage,sizeof storage);CHECK(!stats().copies&&!stats().zombies);
     CALL(nvnCommandBufferFinalize,U(&command));
 }
+// A page made unreadable and readable again, to show that a submission reads nothing of a record's body.
+#ifdef _WIN32
+static size_t page_size(void) {SYSTEM_INFO info;GetSystemInfo(&info);return info.dwPageSize;}
+static int page_access(void *p,size_t n,int readable) {
+    static DWORD old;DWORD ignored;
+    return readable ? VirtualProtect(p,n,old,&ignored) : VirtualProtect(p,n,PAGE_NOACCESS,&old);
+}
+#else
+static size_t page_size(void) {return (size_t)sysconf(_SC_PAGESIZE);}
+static int page_access(void *p,size_t n,int readable) {return !mprotect(p,n,readable ? PROT_READ|PROT_WRITE : PROT_NONE);}
+#endif
 static void immediate_submission(void) {
     NVNcommandBuffer command;uint8_t control[64];initialize(&command,control,sizeof control);
     CALL(nvnCommandBufferBeginRecording,U(&command));
     for(unsigned i=0;i<1000;i++)CALL(nvnCommandBufferBindTexture,U(&command),4,i%128,(uint64_t)i);
     uint64_t handle=CALL(nvnCommandBufferEndRecording,U(&command));
-    SYSTEM_INFO info;GetSystemInfo(&info);size_t page=info.dwPageSize;
+    size_t page=page_size();
     void *protected_page=(void *)(((uintptr_t)handle+page-1)&~(uintptr_t)(page-1));
     CHECK((uintptr_t)protected_page>(uintptr_t)handle&&
           (uintptr_t)protected_page+page<(uintptr_t)handle+nvn_handle_bytes(handle));
-    DWORD old;CHECK(VirtualProtect(protected_page,page,PAGE_NOACCESS,&old));
+    CHECK(page_access(protected_page,page,0));
     // Immediate records have no submit-time CPU reads. This protects the body,
     // not the prefix/index; replay would still need the original readable body.
     CHECK(!nvn_submit_capture_fences(&handle,1));
     nvn_submit_prepare(&handle,1);
     uint64_t queued=0;nvn_submit_prepare_async(&handle,&queued,1);CHECK(queued==handle);
     CHECK(!nvn_submit_capture_fences(&handle,1));
-    DWORD ignored;CHECK(VirtualProtect(protected_page,page,old,&ignored));
+    CHECK(page_access(protected_page,page,1));
     const op_hdr *h=(const op_hdr *)(uintptr_t)(handle+8);NvnOpScratch scratch;
     const p_bind_handles *b=nvn_op_normalize(h,&scratch);CHECK(b&&b->h[0]==0&&!b->src&&b->n==1);
     replayed=nvn_submit_count();retire(&command,control,sizeof control);

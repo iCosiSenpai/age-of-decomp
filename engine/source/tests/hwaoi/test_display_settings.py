@@ -242,30 +242,246 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(asked(0x109) & 0xff, 10)   # the check reads the action as a byte (uxtb)
         self.assertEqual([asked(a) for a in (0, 1, 8, 11, 17, 18, 19, 26, 99)], [0, 1, 8, 11, 17, 18, 19, 26, 99])
 
-    def test_confirm_swap_turns_the_guide_icons(self):
-        """hwaoi_confirm in the button guide (main+15d52c0): the icon code read at main+15d641c becomes ^01 for ^00
-        and ^00 for ^01, except under the battle labels 16 (dodge) and 62 (special attack); other icons stay."""
+    def test_guide_icons_read_through_the_menus_and_the_battles_tables(self):
+        """hwaoi_guide in the button guides (main+15d52c0; GitHub #18, #20): the icon code read at main+15d641c goes
+        through the menus' table (page +0x500) or, for the labels only battle guides show (a 1 at page +0x400 + label),
+        the battle's (page +0x600). With the tables runtime/ov_input.c guide_icons writes: the menus swap ^00 and ^01
+        while they confirm with the bottom button, and a battle button moved by BATTLE_* shows the button that does it;
+        dodge and the special move keep their buttons when only the menus swap."""
+        import re
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_guide", names)
+        index = names.index("hwaoi_guide")
+        self.assertEqual(table.sets[index], ("hwaoi_guide", "TOTK_GUIDE_ICONS", 0))
+        k, _, original = table.sites["main"][0x15d641c]
+        self.assertEqual((k, original), (index, 0x39400108))   # ldrb w8, [x8]: the icon row's code
+        _, words = table.for_module("main", 0x7000000000)[0x70015d641c]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x70015d641c + 4 * n)]
+        self.assertEqual(text[0], "ldrb w8, [x8]")             # the load runs first
+        self.assertEqual(text[1].split(",")[0], "adrp x9")
+        self.assertEqual(int(text[1].split("#")[1], 16), table.page)
+        self.assertEqual(text[2:], ["add x9, x9, #0x400", "and w10, w28, #0xff", "ldrb w10, [x9, w10, uxtw]",
+                                    "add x9, x9, #0x100", "add x9, x9, x10, lsl #8", "ldrb w8, [x9, w8, uxtw]"])
+
+        # the runtime's tables, from its source
+        src = (ROOT / "runtime/ov_input.c").read_text(encoding="utf-8")
+        body = src[src.index("static void guide_icons(int confirm)"):]
+        labels = [int(v) for v in re.search(r"battle_labels\[\] = \{([^}]*)\}", body).group(1).split(",")]
+        codes = {b: int(c, 16) for b, c in re.findall(r"\{B_(\w+), (0x[0-9a-f]+)\}", body.split("};")[1])}
+        self.assertEqual(codes, {"A": 0, "B": 1, "X": 2, "Y": 3, "L": 4, "R": 7, "ZL": 5, "ZR": 8})
+        self.assertTrue({16, 62} <= set(labels) and not {2, 3, 4, 18} & set(labels))   # Dodge, Special move; menus'
+
+        def shown(code, label, confirm=False, moves=None):   # those instructions on the tables the runtime writes
+            page = bytearray(0x700)
+            for lab in labels:
+                page[0x400 + lab] = 1
+            page[0x500:0x600] = bytes(range(256))
+            if confirm:
+                page[0x500], page[0x501] = 1, 0
+            page[0x600:0x700] = bytes(range(256))
+            for b, to in (moves or {}).items():
+                page[0x600 + codes[b]] = codes[to]
+            x9 = 0x400
+            w10 = page[x9 + (label & 0xff)]
+            return page[x9 + 0x100 + (w10 << 8) + code]
+        # the menus confirm with the bottom button: Choose, Back, Next, Cancel swap; Dodge and Special move stay
+        self.assertEqual([shown(0, 18, True), shown(1, 2, True), shown(0, 4, True), shown(1, 3, True)], [1, 0, 1, 0])
+        self.assertEqual([shown(1, 16, True), shown(0, 62, True)], [1, 0])
+        self.assertEqual([shown(c, 18, True) for c in (2, 3, 0x0a, 0x3a, 0xff)], [2, 3, 0x0a, 0x3a, 0xff])
+        # battle buttons of their own: the special move on R, R's special actions on A; menus keep theirs
+        moves = {"A": "R", "R": "A"}
+        self.assertEqual([shown(0, 62, moves=moves), shown(7, 65, moves=moves), shown(1, 16, moves=moves)],
+                         [7, 0, 1])
+        self.assertEqual([shown(0, 18, moves=moves), shown(7, 18, moves=moves)], [0, 7])
+        # both: the battle's moves and the menus' swap each on their own labels
+        self.assertEqual([shown(0, 62, True, moves), shown(0, 18, True, moves)], [7, 1])
+
+    def test_confirm_swap_turns_the_map_hints(self):
+        """hwaoi_confirm on the world map's cursor hints (GitHub #18: "^00 Enter" beside a place): main+18eaa1c gives
+        main+15621ec(icon, &label) icon 0 (A) through five `mov w0, wzr`; while the set is on they give 1 (B)."""
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
         table = self.table()
         index = [name for name, _, _ in table.sets].index("hwaoi_confirm")
-        k, words, original = table.sites["main"][0x15d641c]
-        self.assertEqual((k, original), (index, 0x39400108))   # ldrb w8, [x8]: the icon row's code
-        self.assertEqual(words[0], original)                   # the load runs first
         dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-        text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0x70015d641c)]
-        self.assertEqual(text, ["ldrb w8, [x8]", "lsr w9, w8, #1", "clz w9, w9", "lsr w9, w9, #5",
-                                "eor w10, w28, #0x10", "clz w10, w10", "lsr w10, w10, #5", "eor w11, w28, #0x3e",
-                                "clz w11, w11", "lsr w11, w11, #5", "orr w10, w10, w11", "bic w9, w9, w10",
-                                "eor w8, w8, w9"])
+        for at in (0x18eb224, 0x18eb304, 0x18eb4a0, 0x18eb974, 0x18ebc28):
+            with self.subTest(site=hex(at)):
+                self.assertIn(at, table.sites["main"])
+                k, words, original = table.sites["main"][at]
+                self.assertEqual((k, original), (index, 0x2a1f03e0))   # mov w0, wzr
+                text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), at)]
+                self.assertEqual(text, ["mov w0, #1"])
 
-        def zero(v):   # clz(v) >> 5
-            return (32 if v == 0 else 32 - v.bit_length()) >> 5
+    def test_confirm_swap_moves_the_controls_panel_labels(self):
+        """hwaoi_confirm in the controls panels (GitHub #18: Options > Controls showed "Choose" beside A and "Back"
+        beside B with the menus confirming on B): main+155c6ac(action), the button a label goes beside, answers 9 with
+        the button of 10 and 10 with the button of 9, like the button check; other actions keep theirs."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [name for name, _, _ in table.sets].index("hwaoi_confirm")
+        self.assertIn(0x155c6bc, table.sites["main"])
+        k, words, original = table.sites["main"][0x155c6bc]
+        self.assertEqual((k, original), (index, 0x2a0003f3))   # mov w19, w0: the action, before main+141ea94
+        self.assertEqual(words[-1], original)                  # the original instruction runs last
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0x700155c6bc)]
+        self.assertEqual(text, ["sub w8, w0, #9", "lsr w8, w8, #1", "clz w8, w8", "lsr w8, w8, #5",
+                                "orr w8, w8, w8, lsl #1", "eor w0, w0, w8", "mov w19, w0"])
 
-        def shown(code, label):   # those instructions on the code (w8) under the label (w28)
-            return code ^ (zero(code >> 1) & ~(zero(label ^ 16) | zero(label ^ 62)) & 1)
-        self.assertEqual([shown(0, 18), shown(1, 2), shown(0, 4), shown(1, 3)], [1, 0, 1, 0])   # Choose, Back, Next, Cancel
-        self.assertEqual([shown(1, 16), shown(0, 62)], [1, 0])                                   # Dodge, Special attack
-        self.assertEqual([shown(c, 18) for c in (2, 3, 0x0a, 0x3a, 0xff)], [2, 3, 0x0a, 0x3a, 0xff])
+        def asked(action):   # those instructions on the action in w0 (its callers load it with ldrb)
+            t = ((action - 9) & 0xffffffff) >> 1
+            one = (32 if t == 0 else 32 - t.bit_length()) >> 5
+            return action ^ (one | one << 1)
+        self.assertEqual([asked(a) for a in (9, 10)], [10, 9])
+        self.assertEqual([asked(a) for a in (0, 1, 8, 11, 12, 35, 59, 99, 255)], [0, 1, 8, 11, 12, 35, 59, 99, 255])
+
+    def test_battle_buttons_read_the_battle_rows_through_the_page(self):
+        """hwaoi_battle (GitHub #20): at main+141dfa4 the button check loads a row's pad button (ldrb w9, [x21]); for
+        a row of the battle groups 0x2d and 0x2f it is read through the 32 bytes at page +0x200, other rows keep it."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_battle", names)
+        index = names.index("hwaoi_battle")
+        self.assertEqual(table.sets[index], ("hwaoi_battle", "TOTK_BATTLE_BINDS", 0))
+        k, _, original = table.sites["main"][0x141dfa4]
+        self.assertEqual((k, original), (index, 0x394002a9))   # ldrb w9, [x21]: the row's pad button
+        _, words = table.for_module("main", 0x7000000000)[0x700141dfa4]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x700141dfa4 + 4 * n)]
+        page = table.page
+        self.assertEqual(text[:6], ["ldrb w9, [x21]", "ldrb w10, [x21, #1]", "sub w10, w10, #0x2d",
+                                    "and w10, w10, #0xfffffffd", "clz w10, w10", "lsr w10, w10, #5"])
+        self.assertEqual(text[6].split(",")[0], "adrp x11")
+        self.assertEqual(int(text[6].split("#")[1], 16), page)
+        self.assertEqual(text[7:], ["add x11, x11, #0x200", "ldrb w11, [x11, w9, uxtw]", "sub w11, w11, w9",
+                                    "madd w9, w11, w10, w9"])
+
+        def read(button, group, remap):   # those instructions on a row (byte 0 button, byte 1 group)
+            battle = (32 if ((group - 0x2d) & 0xfffffffd) == 0 else 32 - ((group - 0x2d) & 0xfffffffd).bit_length()) >> 5
+            return (button + (remap[button] - button) * battle) & 0xffffffff
+        remap = list(range(32))
+        remap[7], remap[11] = 11, 13   # the battle's B (dodge) on R, its R (abilities) on ZR
+        self.assertEqual([read(7, 0x2d, remap), read(11, 0x2d, remap), read(11, 0x2f, remap)], [11, 13, 13])
+        self.assertEqual([read(7, 0x01, remap), read(9, 0x01, remap), read(7, 0x0d, remap)], [7, 9, 7])   # menus keep B
+        self.assertEqual([read(b, 0x2d, list(range(32))) for b in range(27)], list(range(27)))
+
+    def test_camera_speed_scales_the_turn_rate_where_the_stick_readers_save_it(self):
+        """hwaoi_camera_speed (GitHub #19): main+1e9d320 (across) and main+1e9d700 (up and down) save the turn rate the
+        battle cameras give them (`fmov s9, s0` / `fmov s8, s0`); the set saves it times the float at page +0x220."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_camera_speed", names)
+        index = names.index("hwaoi_camera_speed")
+        self.assertEqual(table.sets[index], ("hwaoi_camera_speed", "TOTK_CAMERA_SPEED_PATCH", 0))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at, original, reg in ((0x1e9d348, 0x1e204009, "s9"), (0x1e9d72c, 0x1e204008, "s8")):
+            with self.subTest(site=hex(at)):
+                k, _, was = table.sites["main"][at]
+                self.assertEqual((k, was), (index, original))
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
+                                 [f"fmov {reg}, s0"])
+                _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                        for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)]
+                self.assertEqual(len(text), 3)
+                self.assertEqual(text[0].split(",")[0], "adrp x9")
+                self.assertEqual(int(text[0].split("#")[1], 16), table.page)
+                self.assertEqual(text[1:], ["ldr s1, [x9, #0x220]", f"fmul {reg}, s0, s1"])
+
+    def test_infinite_rupees_leaves_out_the_store_of_every_spend(self):
+        """aod_cheat_rupees (GitHub #65): the 9 inlined rupee spends of main (`subs w9, w9, wN`, a floor at 0, the cap
+        9,999,999, then `str w9, [x8, #8]`) lose their store; off unless CHEAT_RUPEES is on, and nothing else moves."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("aod_cheat_rupees", names)
+        index = names.index("aod_cheat_rupees")
+        self.assertEqual(table.sets[index], ("aod_cheat_rupees", "TOTK_CHEAT_RUPEES", 0))
+        spends = [0x132dbec, 0x1451f70, 0x1465698, 0x1465ad8, 0x1471284, 0x1471ed4, 0x14726d4, 0x147bcf8, 0x14fdbcc]
+        self.assertEqual(sorted(at for at, row in table.sites["main"].items() if row[0] == index), spends)
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at in spends:
+            with self.subTest(site=hex(at)):
+                _, _, was = table.sites["main"][at]
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
+                                 ["str w9, [x8, #8]"])
+                _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                self.assertEqual([f"{i.mnemonic}" for n, w in enumerate(words)
+                                  for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)], ["nop"])
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        self.assertIn('{"CHEAT_RUPEES", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
+
+    def test_hud_edges_move_the_battle_screens_side_parts(self):
+        """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
+        main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
+        or of the minimap's container (a NULL_all_inout with 11 children) whose visual centre is more than T from the
+        middle; others keep theirs. The block at page +0x700 is what runtime/resolution.c res_hud_live writes."""
+        import re
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("hwaoi_hud_edges", names)
+        index = names.index("hwaoi_hud_edges")
+        self.assertEqual(table.sets[index], ("hwaoi_hud_edges", "TOTK_HUD_EDGES", 0))
+        k, _, original = table.sites["main"][0xaffe80]
+        self.assertEqual((k, original), (index, 0x6e0c04a3))   # mov v3.s[1], v5.s[0]: the anchor's y beside its x
+        _, words = table.for_module("main", 0x7000000000)[0x7000affe80]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x7000affe80 + 4 * n)]
+        self.assertEqual(text[0].split(",")[0], "adrp x11")
+        self.assertEqual(int(text[0].split("#")[1], 16), table.page)
+        self.assertEqual(text[1:], [
+            "add x11, x11, #0x700", "ldr w9, [x10, #0xc0]", "ldr w12, [x10, #0x40]", "ldr w13, [x11, #0x10]",
+            "eor w13, w9, w13", "ldr w14, [x11, #0x14]", "eor w14, w12, w14", "orr w13, w13, w14", "clz w13, w13",
+            "lsr w13, w13, #5", "ldr w14, [x11, #0x18]", "eor w9, w9, w14", "ldr w14, [x11, #0x1c]",
+            "eor w12, w12, w14", "orr w9, w9, w12", "clz w9, w9", "lsr w9, w9, #5", "orr w9, w9, w13",
+            "scvtf s18, w9", "ldr s19, [x11]", "fmul s18, s18, s19", "ldr x12, [x19, #0xe8]",
+            "ldr s16, [x12, #0x30]", "ldrsh w12, [x19, #0xf0]", "scvtf s17, w12", "ldrb w12, [x19, #0x10c]",
+            "lsr w12, w12, #4", "mov w13, #1", "sub w12, w13, w12", "scvtf s19, w12", "fmul s19, s19, s17",
+            "fmov s17, #0.50000000", "fmadd s16, s19, s17, s16", "ldr s17, [x11, #4]", "fsub s19, s16, s17",
+            "fadd s16, s16, s17", "ldr s17, [x11, #8]", "fmul s19, s19, s17", "fnmul s16, s16, s17",
+            "fmov s17, #1.00000000", "fminnm s19, s19, s17", "fminnm s16, s16, s17", "movi d17, #0000000000000000",
+            "fmaxnm s19, s19, s17", "fmaxnm s16, s16, s17", "fsub s19, s19, s16", "fmadd s3, s19, s18, s3",
+            "mov v3.s[1], v5.s[0]"])
+
+        # the runtime's block, from its source
+        src = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        body = src[src.index("static void res_hud_live(void)"):]
+        block = re.search(r"hud = \{\s*dx, ([0-9.]+)f, ([0-9.]+)f, 0\.0f, (0x[0-9a-f]+)u, (\d+),[^\n]*\n\s*"
+                          r"(0x[0-9a-f]+)u, (\d+)\}", body)
+        threshold, steep = float(block.group(1)), float(block.group(2))
+        parents = [(int(block.group(3), 16), int(block.group(4))), (int(block.group(5), 16), int(block.group(6)))]
+        self.assertEqual((threshold, parents), (300.0, [(0x3a8b6d26, 59), (0x7585dfb3, 11)]))
+        root_hash, root_children = parents[0]
+
+        def anchor_x(x, width, origin, dx, parent_hash=root_hash, parent_children=root_children, s3=0.0):
+            """those instructions: s3 + side * dx for the battle screen's child at x of this width and own anchor."""
+            cond = 1.0 if (parent_hash, parent_children) in parents else 0.0
+            centre = x + (1 - origin) * width * 0.5
+            right = max(min((centre - threshold) * steep, 1.0), 0.0)
+            left = max(min(-(centre + threshold) * steep, 1.0), 0.0)
+            return s3 + (right - left) * cond * dx
+        dx = 330.0   # 3440x1440: a 2580-unit canvas
+        self.assertEqual(anchor_x(-842, 132, 1, dx), -dx)    # 03_battle_parts_main_gauge_00, anchored at its centre
+        self.assertEqual(anchor_x(-960, 980, 0, dx), -dx)    # main_vmes, anchored at its left edge: centre -470
+        self.assertEqual(anchor_x(960, 416, 2, dx), dx)      # win_rupee, anchored at its right edge: centre 752
+        self.assertEqual(anchor_x(-452, 904, 0, dx), 0.0)    # main_vmes_air: its centre is the middle
+        self.assertEqual(anchor_x(0, 1920, 1, dx), 0.0)      # the full-screen parts (ko count, ...)
+        self.assertEqual(anchor_x(178, 96, 1, dx), 0.0)      # action_cooltime, near the middle
+        self.assertEqual(anchor_x(-842, 132, 1, 0.0), 0.0)   # 16:9 or HUD_POSITION=middle
+        self.assertEqual(anchor_x(-842, 132, 1, dx, parent_children=28), 0.0)   # another layout's root
+        self.assertEqual(anchor_x(-842, 132, 1, dx, parent_hash=0xf16e3ba5), 0.0)   # under a scl_root, not a NULL_root
+        minimap = dict(parent_hash=0x7585dfb3, parent_children=11)   # the minimap's NULL_all_inout
+        self.assertEqual(anchor_x(750, 50, 1, dx, **minimap), dx)        # NULL_minimap_l / _s: its frames
+        self.assertEqual(anchor_x(0, 640, 1, dx, **minimap), 0.0)        # NULL_minimap_pause: the pause screen's map
+        self.assertEqual(anchor_x(750, 50, 1, dx, parent_hash=0x7585dfb3, parent_children=2), 0.0)   # other inouts
 
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the

@@ -1,5 +1,4 @@
 """Synthetic descriptors exercise actual tex_info_full and opt-in observation without changing bindings."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
-DEPS = aod_toolchain.DEPS / "include"
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS / "include"
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
@@ -66,7 +65,11 @@ static VkImageView storage_dummy(int index,int code) {(void)index;(void)code;ret
     main = r'''
 int main(int argc,char **argv) {
     CHECK(argc==2);const char *mode=argv[1];
+#ifdef _WIN32
     _putenv_s("HWAOI_IMAGE_DIAG",strstr(mode,"off") ? "0" : "1");
+#else
+    setenv("HWAOI_IMAGE_DIAG",strstr(mode,"off") ? "0" : "1",1);
+#endif
     Z.samp=(VkSampler)(uintptr_t)11;Z.samp_shadow=(VkSampler)(uintptr_t)22;
     for(int i=0;i<DV_COUNT;i++)Z.img[i].view=(VkImageView)(uintptr_t)(100+i);
     VkExec ex={.tex_pool={.addr=0x10000,.count=16}};
@@ -129,7 +132,8 @@ int main(int argc,char **argv) {
             function(full, "static void tex_info_full(") + main)
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file() and DEPS.is_dir(), "Windows Clang and Vulkan headers required")
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(),
+                     "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
 class ImageBindingDiagnosticTests(unittest.TestCase):
     def test_actual_binding_is_preserved_with_bounded_opt_in_diagnostics(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-image-diag-") as tmp:

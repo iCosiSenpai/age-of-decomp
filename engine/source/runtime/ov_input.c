@@ -19,6 +19,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
+#include "input_map.h"
 #include "ov.h"
 #include "platform/platform.h"
 
@@ -120,23 +121,123 @@ static void ov_style_set(Cpu *c) {
     ret_x(c, p >= 0 && player_live(p) ? __atomic_load_n(&styles, __ATOMIC_RELAXED) & player_style(p) : 0);
 }
 
-// The right stick as the game gets it, times TOTK_CAMERA_SPEED percent (live; GitHub #19): a slower camera for the pad
-// and the mouse alike, applied after every device and the mouse camera merged. Only slower: past full deflection the
-// battle camera turns no faster (2026-11-26 test in the training field: 200 % turned as far as 100 %, 60 % about half
-// to two thirds; the stick reaches the camera through a clamp, plan&activity/research/input-camera-fov.md), so a
-// faster camera needs a patch of the game's camera speed. At least 60: the game's stick directions (codes 0xb0-0xb7,
-// which menus read) need more than half deflection.
-static int32_t camera_scaled(int32_t v) {
+// Camera speed: TOTK_CAMERA_SPEED percent (60..300, live; GitHub #19) of the battle cameras' turn rate. Patch set
+// hwaoi_camera_speed multiplies the rate the game's two stick readers get (main+1e9d320 across, main+1e9d700 up and
+// down) by the float at page +0x220, so the right stick and the mouse, which the game reads as the right stick, turn
+// the camera that many times as fast at every deflection, and the game's dead zone and ramp stay. The stick itself is
+// not scaled: the game clamps it to full deflection (main+141f000), and its readers give nothing below 68 of 127, so a
+// smaller stick turned the camera far slower than the percent said (up to 0.3.9). The set is on only away from 100.
+static int camera_pct(void) {
+    int want = cfg_int("TOTK_CAMERA_SPEED");
+    return want < 60 ? 60 : want > 300 ? 300 : want;
+}
+
+static void camera_rate(void) {
+    static int set = -2, done, logged = -1;
     static unsigned seen;
-    static volatile int pct = -1;
+    if (set == -2) set = rt_patch_set("hwaoi_camera_speed");
     unsigned ver = cfg_version();
-    int now = pct;
-    if (now < 0 || ver != seen) {
-        int want = cfg_int("TOTK_CAMERA_SPEED");
-        now = want < 60 ? 60 : want > 100 ? 100 : want;
-        pct = now, seen = ver;
+    if (set < 0 || (done && ver == seen)) return;
+    seen = ver, done = 1;
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    int pct = camera_pct();
+    float factor = (float)pct / 100.0f;
+    if (pct != 100) memcpy(page + 0x220, &factor, sizeof factor);   // before the switch: a site that sees it on reads it
+    rt_patch_switch(set, pct != 100);
+    if (pct == 100) memcpy(page + 0x220, &factor, sizeof factor);
+    if (logged != pct) logged = pct, rt_log("input: camera turn rate %d %%", pct);
+}
+
+// Battle buttons of their own (TOTK_BATTLE_<A|B|X|Y|L|R|ZL|ZR>, live; GitHub #20): patch set hwaoi_battle reads the
+// pad button of every battle row of the game's button table (groups 0x2d and 0x2f) through 32 bytes at page +0x200,
+// indexed by the game's button index (main+235a950: 6 X, 7 B, 8 Y, 9 A, 10 L, 11 R, 12 ZL, 13 ZR). The table is the
+// identity but for the buttons the player moved: BATTLE_B=r makes the battle's B (dodge) answer to R while the menus'
+// B still goes back. The set is on only while a button is moved. Returns whether any is.
+static int battle_table(uint8_t table[32]) {
+    static const uint8_t index[16] = {[B_A] = 9, [B_B] = 7, [B_X] = 6, [B_Y] = 8,   // B_* -> the game's button index
+                                      [B_L] = 10, [B_R] = 11, [B_ZL] = 12, [B_ZR] = 13};
+    static const uint8_t moved_buttons[] = {B_A, B_B, B_X, B_Y, B_L, B_R, B_ZL, B_ZR};
+    int moved = 0;
+    for (int i = 0; i < 32; i++) table[i] = (uint8_t)i;
+    for (size_t k = 0; k < sizeof moved_buttons; k++) {
+        int b = moved_buttons[k], to = input_battle_button(b);   // input.c: TOTK_BATTLE_<b>
+        if (to != b) table[index[b]] = index[to], moved = 1;
     }
-    return now == 100 ? v : (int32_t)((int64_t)v * now / 100);
+    return moved;
+}
+
+static void battle_buttons(void) {
+    static int set = -2, done;
+    static unsigned seen;
+    if (set == -2) set = rt_patch_set("hwaoi_battle");
+    unsigned ver = cfg_version();
+    if (set < 0 || (done && ver == seen)) return;
+    seen = ver, done = 1;
+    uint8_t table[32];
+    int moved = battle_table(table);
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    if (moved) memcpy(page + 0x200, table, sizeof table);   // before the switch: a site that sees it on reads the table
+    rt_patch_switch(set, moved);
+    if (!moved) memcpy(page + 0x200, table, sizeof table);
+    static int logged = -1;
+    if (logged != moved) {
+        logged = moved;
+        if (moved) {
+            char line[160];
+            int n = 0;
+            static const char *const label[16] = {[6] = "X", [7] = "B", [8] = "Y", [9] = "A", [10] = "L", [11] = "R",
+                                                  [12] = "ZL", [13] = "ZR"};
+            for (int i = 6; i <= 13; i++)
+                if (table[i] != i && n < (int)sizeof line - 16)
+                    n += snprintf(line + n, sizeof line - (size_t)n, "%s%s->%s", n ? ", " : "", label[i], label[table[i]]);
+            rt_log("input: battle buttons of their own: %s (menus keep theirs)", line);
+        } else
+            rt_log("input: battle buttons as the bindings put them");
+    }
+}
+
+// The button guides' icons (set hwaoi_guide; GitHub #18, #20): main+15d641c reads a guide icon's code through the
+// tables at page +0x400 (per label: 1 for the labels only battle guides show, read through the battle's table) and
+// +0x500 (the menus' codes) / +0x600 (the battle's). The menus' swaps A (^00) and B (^01) while they confirm with the
+// bottom button; the battle's gives a battle button moved by TOTK_BATTLE_* the code of the button that does it. The set
+// is on while either changes a code. confirm: input_confirm_bottom(), read at every controller read.
+static void guide_icons(int confirm) {
+    static const uint8_t battle_labels[] = {16, 20, 36, 58, 62, 65, 89};   // dodge, ..., block, special move, ...
+    static const struct { uint8_t button, code; } codes[] = {
+        {B_A, 0x00}, {B_B, 0x01}, {B_X, 0x02}, {B_Y, 0x03}, {B_L, 0x04}, {B_R, 0x07}, {B_ZL, 0x05}, {B_ZR, 0x08}};
+    static int set = -2, done, last_confirm;
+    static unsigned seen;
+    static uint8_t fight[256];
+    if (set == -2) set = rt_patch_set("hwaoi_guide");
+    if (set < 0) return;
+    unsigned ver = cfg_version();
+    if (done && ver == seen && confirm == last_confirm) return;
+    uint8_t *page = rt_patch_page();
+    if (!page) return;
+    int moved = 0;
+    if (!done || ver != seen) {
+        for (int i = 0; i < 256; i++) fight[i] = (uint8_t)i;
+        for (size_t k = 0; k < sizeof codes / sizeof *codes; k++) {
+            int to = input_battle_button(codes[k].button);
+            for (size_t m = 0; m < sizeof codes / sizeof *codes; m++)
+                if (codes[m].button == to && to != codes[k].button) fight[codes[k].code] = codes[m].code;
+        }
+    }
+    for (int i = 0; i < 256; i++) moved |= fight[i] != i;
+    seen = ver, last_confirm = confirm, done = 1;
+    int on = confirm || moved;
+    if (on) {   // before the switch: a site that sees it on reads the tables
+        uint8_t kinds[256] = {0}, menus[256];
+        for (size_t k = 0; k < sizeof battle_labels; k++) kinds[battle_labels[k]] = 1;
+        for (int i = 0; i < 256; i++) menus[i] = (uint8_t)i;
+        if (confirm) menus[0x00] = 0x01, menus[0x01] = 0x00;
+        memcpy(page + 0x400, kinds, sizeof kinds);
+        memcpy(page + 0x500, menus, sizeof menus);
+        memcpy(page + 0x600, fight, sizeof fight);
+    }
+    rt_patch_switch(set, on);
 }
 
 // int GetNpadStates(<State> *out, int count, const NpadIdType &id): the newest state only. want: the style of the
@@ -155,7 +256,6 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     if (want && p >= 0 && want == player_style(p) && (__atomic_load_n(&styles, __ATOMIC_RELAXED) & want) &&
         player_live(p) && input_poll_player(p, &s.buttons, &s.lx, &s.ly, &s.rx, &s.ry)) {
         s.attributes = ATTR_CONNECTED | (want == STYLE_JOY_DUAL ? ATTR_LEFT_CONNECTED | ATTR_RIGHT_CONNECTED : 0);
-        s.rx = camera_scaled(s.rx), s.ry = camera_scaled(s.ry);
     } else
         s.buttons = 0, s.lx = s.ly = s.rx = s.ry = 0;
     *out = s;
@@ -163,7 +263,11 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     // input manager reads its actions from this state in the same frame.
     static int confirm_set = -2;
     if (confirm_set == -2) confirm_set = rt_patch_set("hwaoi_confirm");
-    if (confirm_set >= 0) rt_patch_switch(confirm_set, input_confirm_bottom());
+    int confirm = input_confirm_bottom();
+    if (confirm_set >= 0) rt_patch_switch(confirm_set, confirm);
+    guide_icons(confirm);
+    battle_buttons();
+    camera_rate();
 }
 static void npad_states(Cpu *c, uint32_t want) {
     int max = (int)arg_x(c, 1);

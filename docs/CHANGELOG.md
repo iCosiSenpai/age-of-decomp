@@ -7,6 +7,120 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.0 (2026-12-04)
+
+### Game
+- Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
+  folder as `mods/<mod name>/romfs/…` (with RecompLauncher, the install folder's `game/mods`, which its Open Mods
+  Folder button opens), the layout emulators use, and its files are played in place of the game's own, or added. A mod
+  copied from an emulator together with its title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
+  game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
+  on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
+  request (#67).
+- A cheat, off by default: Infinite rupees (Game settings, in the launcher and in RecompLauncher). Upgrading weapons,
+  buying and the other costs leave your rupees as they are, and the rupees you earn are still added. Right after a
+  purchase the forge's counter can still show the price taken, until it reads the rupees again. Checked here at the
+  forge: with the cheat on, two weapon upgrades of 400 rupees left the 3164 rupees as they were and selling an alloy
+  then made them 3264; with it off, one upgrade took 400. Thanks to @GiseleLafontaine for the request (#65). It needs
+  the game built again by this version.
+
+### Graphics
+- AMD Radeon cards on Windows no longer freeze the game a few minutes into play (code 70, "device lost", the whole
+  PC stalling for a moment). The cause was found in the shader translator. The game's lighting shader sends a pixel
+  that no light touches to a helper role, and that pixel goes on running. The translator ended that pixel instead.
+  AMD's Windows shader compiler then left out a check the game relies on. A few of those pixels came back into the
+  light loop, which then never ended. The translator now does what the console's GPU does, so the check stays.
+  This was shown with AMD's own shader compiler (from Radeon GPU Analyzer), which compiles the game's lighting shader
+  the same way for RX 7000, RX 9000 and Radeon 890M graphics. It was not played on a Radeon here. NVIDIA cards and
+  Linux (RADV) draw the same as before. Thank you @xdrew760x: your step-by-step search through the light types in
+  #55 led straight to it. Thanks also to @hellknight0000, @copy1857 and @maioro (#10), @benkra66 (#16),
+  @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
+  sent logs from their RX 7900, RX 9070 and RX 9060 cards. It needs the game built again by this version, and the
+  game's shaders are translated again once after that.
+- RTX 5060 Ti and RTX 5060 Laptop cards with NVIDIA's 591 drivers lost the device (code 70) when the first battle
+  started, every time, in the same compute shader of the game's particle effects. In one of that shader's loops, the
+  test that ends it read a value that nothing had set yet: the shader translator kept the game's registers in
+  variables that started undefined, and the loop taken by some effects ended only if the driver happened to read that
+  value one way. Every such variable now starts at zero, so the loop ends the same way on every driver. Not run with
+  a 591 driver here; on this PC's RTX 5070 Ti (driver 621.47) the title screen and a battle in the training field play
+  as before. Players with the same cards on drivers 617 and 621 report on RecompLauncher that the game runs, so
+  updating the NVIDIA driver is worth doing too.
+  Thanks to @LeePoseidon for the six logs and the test that skipped that one shader (#64), and to @calamitousage for
+  the first report (#45). It needs the game built again by this version.
+- Opening the in-game menu no longer stalls the game and can no longer crash it in AMD's driver. With a game
+  resolution chosen in the settings (not Automatic), the menu worked out what Automatic would pick, for its Display
+  page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
+  log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
+  run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
+- The in-game menu gets ready when the game starts, so it should open more often when the graphics card's memory
+  fills up later (not yet tried on a card whose memory is really full).
+- If the menu still cannot open, the game keeps running with your controls, and a note says how to try again and what
+  frees memory: at the top of the picture when it can be drawn, and in the window's title.
+- After a new window size, the menu keeps its letters when memory is too full to make new ones. Found while following
+  @ApArtGirlBrock's report (#71, thank you); whether this was what closed the game there is not known yet: a log from
+  this version will tell.
+- With the graphics card's memory full, the picture no longer switches between two colour looks from frame to frame;
+  its colours may look slightly off until memory frees up.
+- With DLSS or DLAA, turning the camera around a character, or a character moving across the picture, no longer leaves
+  dark copies of its outline behind it. A character running in the dark still stays solid, as since 0.3.6. Found
+  reproducing @Shiko-Tre's report (#35, thank you) in the first mission's cave; a player on RecompLauncher saw the
+  trails with DLSS and not with FSR on 2026-11-28 (thank you). Checked in the scene of #35 too, the first scene of a new
+  game with the camera circling Zelda: the copies were there before and are gone.
+- In a small window on a screen set to a large scale (1280 × 720 at 200 %), the in-game menu's tabs no longer run
+  under its version line. Found in this version's review.
+- When the graphics card refuses a frame or a new window size (its memory full), the game skips it and tries again
+  instead of slowing to a frame every five seconds or closing. Found in this version's review; not seen in a player's
+  log. These menu and picture changes were tried on an NVIDIA card only, not yet on AMD or Linux.
+- HUD position (Display, in the launcher and on the game menu's Screen page): with a 21:9 or 32:9 game resolution,
+  Edges puts the battle HUD's hearts, gauges, character portraits, combo list and button hints at the screen's left
+  edge, and its minimap (with its icons, enemy dots and objective), objectives and item and message windows at the
+  right, instead of the 16:9 middle. Menus, movies, the world map and the names and markers over units are not
+  moved. Middle, the game's way, is the default; a change shows from the next battle, and at 16:9 it changes nothing.
+  Checked here in the training field and a story battle at 2560 × 1080, 3440 × 1440 and 5120 × 1440. Thanks to
+  @JiangYunWeiShu for the request (#44). It needs the game built again by this version.
+
+### Controllers
+- With the menus confirming with the bottom button (Xbox, PlayStation and other controllers, or Confirm button in
+  menus: Bottom button), two places still showed the console's buttons. The Controls panel in the Options put Choose
+  beside the right button and Back beside the bottom one, and the Enter hint beside a place on the map showed the
+  right button. Both now show the button that does it. Thanks to @The-Gaymer for the report (#18). It needs the game
+  built again by this version.
+- Battle buttons of their own: Controls has a row for each battle action (dodge, attack, strong attack, special
+  move, special actions, block, L and ZR, behind Show advanced options) that moves it to another button in battle
+  only, so dodge can be on R while the bottom button still goes back in the menus. The buttons are named where a
+  Switch controller has them. The list of hints at the side of the screen, the special actions wheel and the battle
+  HUD's button discs show the button you moved an action to. Thanks to @The-Gaymer for the request (#20). It needs
+  the game built again by this version.
+- Camera speed goes up to 300 % in the launcher's Controls and in Age of Decomp's menu in the game: the right stick and
+  the mouse turn the camera up to three times as fast. The setting now sets how fast the game turns the camera, at every
+  stick position. Below 100 % it is now really that share of the speed: up to 0.3.9 it scaled the stick, and the game
+  does not turn the camera until the stick is more than half way, so 60 % turned it far slower than that. Checked here:
+  at 200 % one push of the stick turns the camera as far as two pushes at 100 %. Thanks to @The-Gaymer for the request
+  (#19). It needs the game built again by this version.
+- The pictures in the game's tutorials show the buttons of the controller you use, or your keys, as the rest of the
+  game does. They are screenshots of the game with its button discs in them: the hints under a menu, the item bar's
+  discs, the skill wheel's, the combo list's, the four buttons beside the HUD's skills. 625 buttons in 159 pictures,
+  every language's, are drawn again in their own colours when a picture is shown. Still Switch buttons there: ZR, L
+  and R in their rounded boxes, and the skill wheel when all four of its letters are faint. Thanks to a player on
+  RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
+  It needs the game built again by this version.
+
+### Launcher
+- When the setup stops early, the saves it found in the game folder go back where they were, and the settings it found
+  there are not carried to another game folder. Found in this version's review.
+- The setup no longer says the game is ready while saves it set aside are still outside the game folder. If they cannot
+  go back (another program has them open), the page turns amber and says where they are, in your language, with a
+  button that opens that folder: close that program and press Put the saves back.
+- Home's quick settings are one line each: the full advice stays on the Display page.
+- The System page no longer shows an empty "Anonymous diagnostics" section when this build has no diagnostics service.
+
+### Linux and Steam Deck
+- The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
+  WebKitGTK 4.1 and GTK 3, taken from Ubuntu 22.04, and uses only the graphics driver, X11 or Wayland and the fonts of
+  the PC. The download is about 60 MB larger. Checked here on a Linux without GTK and WebKitGTK: the window opens and
+  the file chooser works; not tried on a Steam Deck here. Thanks to @zetto32-hash, who reported it (#51), and to
+  @pyromancer5, who confirmed it on 0.3.9.
+
 ## 0.3.9 (2026-12-02)
 
 The game you built keeps playing. The launcher offers to build it again for this version's engine (RecompLauncher

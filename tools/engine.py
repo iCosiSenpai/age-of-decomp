@@ -852,6 +852,8 @@ def cmd_toolchain(_args) -> None:
 def cmd_translator(args) -> None:
     dotnet = TC / "DotNet" / "dotnet.exe" if WIN else Path(shutil.which("dotnet") or "dotnet")
     python = TC / "python" / ("python.exe" if WIN else "bin/python3")
+    if not WIN and not python.is_file():
+        python = Path(sys.executable)   # no Linux toolchain (CI's test job): the builder needs only the stdlib
     env = dict(os.environ, PYTHONUTF8="1", HWAOI_NUGET_CACHE=str(TC / "NuGet"))
     env.pop("HWAOI_TOOLS", None)
     if XLATE_OUT.exists():
@@ -859,6 +861,66 @@ def cmd_translator(args) -> None:
     run([python, "-E", "-s", ENGINE / "tools" / "build_xlate_hwaoi.py", "--dotnet", dotnet, "--out", XLATE_OUT,
          "--online", "--no-vendor-reference"], cwd=ENGINE, env=env)
     log(f"translator in {XLATE_OUT}")
+
+
+def translator_stale() -> str:
+    """The sources the translator in XLATE_OUT was built from that differ from engine/source now, named, or why its
+    build report cannot tell (missing, cut short, a field missing or of another kind: the translator counts as stale
+    then); "" when none differ, or when there is no translator at all (stage says it is missing).
+    build_xlate_hwaoi.py records a digest of each in build-report.json. Without this check
+    `stage` packed whatever translator was there (on 2026-12-03 a build of 2026-11-21, from patch 0003 as it was before
+    0.3.9) and `status` called it ok."""
+    report = XLATE_OUT / "build-report.json"
+    if not (XLATE_OUT / XLATE_EXE).is_file():
+        return ""   # no translator at all: stage says it is missing
+    # The builder copies the program before it writes its report: a build that stopped in between has none.
+    try:
+        built = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "no complete build report (an interrupted build?)"
+    # Every field the check needs must be there and of its kind: before, a missing one was skipped (a report with the
+    # patch list alone passed whatever the builder was) and a report that was not an object stopped stage with a trace.
+    if not isinstance(built, dict) or built.get("status") != "pass":
+        return "a build report that does not say pass"
+    inputs, deployed = built.get("inputs"), built.get("deployment_files")
+    needed = ("builder_sha256", "smoke_source_sha256", "typed_storage_probe_sha256", "upstream_source_identity")
+    if not isinstance(inputs, dict) or not isinstance(deployed, dict) or not deployed or not isinstance(
+            inputs.get("hwaoi_patches"), list) or any(not isinstance(inputs.get(k), str) for k in needed) or any(
+            not isinstance(e, dict) or not isinstance(e.get("name"), str) or not isinstance(e.get("sha256"), str)
+            for e in inputs["hwaoi_patches"]):
+        return "a build report without the sources and files it was made from"
+    tools = ENGINE / "tools"
+
+    def digest(path: Path) -> str:
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
+    changed = []
+    for key, path in (("builder_sha256", tools / "build_xlate_hwaoi.py"), ("smoke_source_sha256", tools / "xlate_smoke.py"),
+                      ("typed_storage_probe_sha256", ENGINE / "tests" / "typed_storage_address_probe.cs")):
+        if not path.is_file() or inputs[key] != digest(path):
+            changed.append(path.name + ("" if path.is_file() else " (missing)"))
+    recorded = {e["name"]: e["sha256"] for e in inputs["hwaoi_patches"]}
+    current = {p.name: digest(p) for p in (tools / "xlate" / "hwaoi-patches").glob("*.patch")}
+    changed += sorted(name for name in recorded.keys() | current.keys() if recorded.get(name) != current.get(name))
+    upstream = tools / "build_xlate.py"   # tools/xlate's Program.cs and project, its patches, tools/vendor/ryujinx
+    if not upstream.is_file():
+        changed.append("build_xlate.py (missing)")
+    else:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("aod_build_xlate", upstream)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if module.identity(defined_float_minmax=bool(inputs.get("defined_float_minmax"))) != inputs["upstream_source_identity"]:
+            changed.append("the upstream translator sources (tools/xlate, tools/vendor/ryujinx)")
+    # The files stage packs are the ones the build made and checked: each with its digest, and no other (the report
+    # itself is written after the digests are taken).
+    present = {p.relative_to(XLATE_OUT).as_posix() for p in XLATE_OUT.rglob("*") if p.is_file()} - {"build-report.json"}
+    altered = sorted(name for name in deployed.keys() | present
+                     if name not in present or name not in deployed or digest(XLATE_OUT / name) != deployed[name])
+    if altered:
+        changed.append("its files (" + ", ".join(altered[:3]) + (", ..." if len(altered) > 3 else "") + ")")
+    return ", ".join(changed)
 
 
 # ── staging the portable bundle ──────────────────────────────────────────────────────────────────────────────────────
@@ -921,6 +983,10 @@ def cmd_stage(args) -> None:
     for need in needs:
         if not need.is_file():
             die(f"missing {need}: run toolchain / translator first")
+    stale = translator_stale()
+    if stale:
+        die(f"the translator in {XLATE_OUT} was built from other sources than engine/source has now ({stale}): "
+            "run `py tools/engine.py translator` first")
     if STAGE.is_symlink():   # the stage kept on another drive (WSL: ext4 instead of the shared NTFS folder): emptied
         if any(STAGE.iterdir()) and not (STAGE / "bundle.json").is_file() and not (STAGE / "source").is_dir():
             die(f"{STAGE} links to {STAGE.resolve()}, which holds something that is not a staged bundle")
@@ -1032,7 +1098,8 @@ def cmd_status(_args) -> None:
     rows = [("toolchain", "ok" if (TC / "llvm/bin/clang.exe" if WIN else bundle_python(TC)).exists() else "missing"),
             ("engine source", f"{sum(1 for _ in source_files())} files" if ENGINE.is_dir() else "missing"),
             ("staged engine", bundle.get("source_revision", "missing")[:12] + (" (dirty)" if bundle.get("dirty") else "")),
-            ("translator", "ok" if (XLATE_OUT / XLATE_EXE).is_file() else "missing"),
+            ("translator", ("stale: " + stale if (stale := translator_stale()) else "ok")
+             if (XLATE_OUT / XLATE_EXE).is_file() else "missing"),
             ("bundle", "ok" if (STAGE / "bundle.json").is_file() else "missing")]
     for k, v in rows:
         print(f"{k:16s} {v}")

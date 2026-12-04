@@ -1,0 +1,91 @@
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs b/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -443,6 +443,18 @@
+         }
+ 
+         /// <summary>
++        /// HWAoI: the numeric type of a sampled texture's format, given as a format of that type: R32Uint for an
++        /// unsigned integer format, R32Sint for a signed one, Unknown for float, normalized and unknown formats.
++        /// </summary>
++        /// <param name="handle">Texture handle</param>
++        /// <param name="cbufSlot">Constant buffer slot for the texture handle</param>
++        /// <returns>R32Uint, R32Sint or Unknown</returns>
++        TextureFormat QuerySamplerFormat(int handle, int cbufSlot = -1)
++        {
++            return TextureFormat.Unknown;
++        }
++
++        /// <summary>
+         /// Gets the size in bytes of a bound constant buffer for the current shader stage.
+         /// </summary>
+         /// <param name="slot">The number of the constant buffer to get the size from</param>
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -243,7 +243,15 @@
+ 
+             if (!isImage)
+             {
+-                format = TextureFormat.Unknown;
++                // HWAoI: Ampere's TLD returns an integer format's texels as integers (raw register bits); Vulkan leaves a
++                // fetch through a float sampled type from an integer view undefined. The texture is declared with the
++                // format's numeric type (R32Uint / R32Sint stand for unsigned / signed integer, Unknown for float).
++                format = _gpuAccessor.QuerySamplerFormat(handle, cbufSlot) switch
++                {
++                    TextureFormat.R32Uint => TextureFormat.R32Uint,
++                    TextureFormat.R32Sint => TextureFormat.R32Sint,
++                    _ => TextureFormat.Unknown,
++                };
+             }
+ 
+             SetBindingPair setAndBinding = GetTextureOrImageBinding(
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -182,8 +182,11 @@
+                         _ => throw new InvalidOperationException($"Invalid sampler type \"{sampler.Type & SamplerType.Mask}\"."),
+                     };
+ 
++                    // HWAoI: an integer texture (TextureDefinition.Format R32Uint / R32Sint) gets an integer sampled type.
++                    AggregateType sampledType = sampler.Format == TextureFormat.Unknown ? AggregateType.FP32 : sampler.Format.GetComponentType();
++
+                     imageType = context.TypeImage(
+-                        context.TypeFP32(),
++                        context.GetType(sampledType),
+                         dim,
+                         sampler.Type.HasFlag(SamplerType.Shadow),
+                         sampler.Type.HasFlag(SamplerType.Array),
+diff --git a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+--- a/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/ryujinx/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -1460,6 +1460,17 @@
+ 
+             SpvInstruction resultType = colorIsVector ? context.TypeVector(context.TypeFP32(), 4) : context.TypeFP32();
+ 
++            // HWAoI: an integer texture is read with its integer sampled type and its texels are bitcast, so the shader's
++            // registers hold the same bits Ampere's TLD writes for an integer format.
++            AggregateType sampledType = context.Properties.Textures.TryGetValue(texOp.GetTextureSetAndBinding(), out TextureDefinition definition) &&
++                definition.Format != TextureFormat.Unknown ? definition.Format.GetComponentType() : AggregateType.FP32;
++            SpvInstruction floatResultType = resultType;
++
++            if (sampledType != AggregateType.FP32)
++            {
++                resultType = colorIsVector ? context.TypeVector(context.GetType(sampledType), 4) : context.GetType(sampledType);
++            }
++
+             if (intCoords)
+             {
+                 image = context.Image(declaration.ImageType, image);
+@@ -1504,6 +1515,11 @@
+                 result = context.ImageSampleImplicitLod(resultType, image, pCoords, operandsMask, operands);
+             }
+ 
++            if (sampledType != AggregateType.FP32)
++            {
++                result = context.Bitcast(floatResultType, result);
++            }
++
+             AggregateType swizzledResultType = AggregateType.FP32;
+ 
+             if (colorIsVector)

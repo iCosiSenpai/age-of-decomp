@@ -225,3 +225,21 @@ canvas units. Window captures of the Map screen and the minimap at 3840x2160 aga
   count. The fix has to be at the game-thread 2D batcher that writes the icon rows (see the notes above), not in the
   window pass. Capture method used: a temporary swapchain capture in present_image (menu_shot path), every 150th frame,
   with battle-slow2.txt (the Map screen appears when the replay loses sync at 4K).
+
+## The battle HUD at the screen's edges (2026-12-03, GitHub #44)
+
+`HUD_POSITION=edges` (set `hwaoi_hud_edges`, recomp/patches-hwaoi196608-display.txt). A layout pane (0x210 bytes for a
+NULL pane: vtable +0, name +0xb0, name hash +0xc0, parent +0xd0, its own SRT at [+0xe8], int16 size +0xf0, anchor
+bytes +0x10c (own) and +0x10d (in the parent; high nibble x: 0 left edge, 1 centre, 2 right edge), child count +0x40,
+children +0x48) gets its matrix once, when its layout is built, from its vtable's +0x1a0 (main+affbc0): its translation
+plus its anchor's offset in the parent (from the parent's size), in s3 at main+affe80. The battle screen's parts (59
+children of one 1920x1080 NULL_root) are all anchored at that root's centre with offsets up to 960, so widening the
+root does not move them (tried: every root's width written to 2580 in a running battle). The set adds dx (page +0x700,
+(canvas width - 1920) / 2) for a part whose visual centre (its x plus half its width toward its own anchor) is more
+than 300 to the right, -dx for more than 300 to the left. Checked at 2560x1080, 3440x1440 and 5120x1440 in the
+training field: hearts, gauges, portraits, the combo list and its hints at the left edge; the centre banner, the unit
+markers and the Options menu where they were. The minimap is a layout of its own: its frames NULL_minimap_l and _s (x
+750) are children of the only NULL_all_inout with 11 children (hash 7585dfb3), the set's second parent; the pause
+screen's minimap there is centred and stays. Its icons, enemy dots, gates and objective (2D recorder quads) are placed
+from the frame's matrix, so they follow it with no change to hwaoi_display_quad_offset; the world map's quads are not
+moved (story battle "Un momento di riflessione" at 3440x1440).

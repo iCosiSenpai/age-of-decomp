@@ -42,11 +42,17 @@ pub struct Event {
     pub elapsed_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta_s: Option<f64>,
+    /// An error the launcher words itself, in the player's language (`text` stays the English one): "saves-not-back",
+    /// with `path`, the folder the saves wait in (the build itself is complete).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl Event {
     fn new(kind: &'static str) -> Event {
-        Event { kind, stage: None, fraction: None, text: None, line: None, elapsed_s: None, eta_s: None }
+        Event { kind, stage: None, fraction: None, text: None, line: None, elapsed_s: None, eta_s: None, code: None, path: None }
     }
 }
 
@@ -176,10 +182,39 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
     if output.join("hwaoi-compiler.json").is_file() || !output.is_dir() || output.parent().is_none() {
         return Ok(()); // an engine build folder (updates are the engine's business), or nothing there yet
     }
+    // A step that fails after something moved undoes it before the error goes up: the saves and logs go back from
+    // `kept_dir` (before, they stayed there, away from the place the game and RecompLauncher's backups read, until a
+    // later setup), and the pending settings get back their bytes from before this step (before, a failed step left this
+    // folder's early settings in them, for the next setup of any game folder).
+    struct Undo<'a> {
+        output: &'a Path,
+        moved: bool,
+        pending: Option<(PathBuf, Option<Vec<u8>>)>,
+    }
+    impl Drop for Undo<'_> {
+        fn drop(&mut self) {
+            if self.moved {
+                for line in put_back_kept_files(self.output) {
+                    eprintln!("Age of Decomp: {line}");
+                }
+            }
+            if let Some((path, before)) = self.pending.take() {
+                let undone = match before {
+                    Some(bytes) => fs::write(&path, bytes),
+                    None => fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+                };
+                if let Err(e) = undone {
+                    eprintln!("Age of Decomp: the pending settings {} could not be put back as they were ({e})", path.display());
+                }
+            }
+        }
+    }
+    let mut undo = Undo { output, moved: false, pending: None };
     let io = |e: std::io::Error| e.to_string();
     let ini = paths::game_ini(output);
     let saves = output.join("work").join("saves");
     let logs = paths::game_logs_dir(output);
+    let mods = paths::game_mods_dir(output);
     let (mut early_ini, mut has_saves, mut has_logs) = (false, false, false);
     let mut others = Vec::new();
     let mut stack = vec![output.to_path_buf()];
@@ -191,8 +226,8 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
             if kind.is_symlink() {
                 others.push(p); // a link is the player's own arrangement: never followed, never moved
             } else if kind.is_dir() {
-                if p == saves {
-                    has_saves = true; // the whole folder is the player's: it moves as it is
+                if p == saves || p == mods {
+                    has_saves = true; // the whole folder is the player's (saves, mods): it moves as it is
                 } else if p == logs {
                     has_logs = true;
                 } else {
@@ -226,7 +261,8 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
     if has_saves || has_logs {
         let kept = kept_dir(output);
         fs::create_dir_all(&kept).map_err(io)?;
-        for (from, name) in [(&saves, "saves"), (&logs, "logs")] {
+        undo.moved = true;
+        for (from, name) in [(&saves, "saves"), (&mods, "mods"), (&logs, "logs")] {
             if !from.is_dir() {
                 continue;
             }
@@ -239,17 +275,27 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
             fs::rename(from, &to).map_err(io)?;
         }
         eprintln!(
-            "Age of Decomp: the game folder had saves or logs before its first build; they wait in {} and go back \
-             when the build is over",
+            "Age of Decomp: the game folder had saves, mods or logs before its first build; they wait in {} and go \
+             back when the build is over",
             kept.display()
         );
     }
     if let (Some(early), Some(pending)) = (early, pending.as_mut()) {
         crate::settings::carry(&early, pending); // the newer choice wins; a key without a row here goes along
-        pending.save(&paths.pending_ini()).map_err(|e| e.to_string())?;
+        let path = paths.pending_ini();
+        let before = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        undo.pending = Some((path.clone(), before));
+        pending.save(&path).map_err(|e| e.to_string())?;
         fs::remove_file(&ini).map_err(io)?;
     }
     prune_empty_dirs(output, output);
+    // set aside for the build: put_back_kept_files brings them back when it is over, merge_pending the settings
+    undo.moved = false;
+    undo.pending = None;
     Ok(())
 }
 
@@ -303,6 +349,22 @@ pub fn put_back_kept_files(output: &Path) -> Vec<String> {
             });
         }
     }
+    let (from, to) = (kept.join("mods"), paths::game_mods_dir(output));
+    if from.is_dir() {
+        if holds_files(&to) {
+            told.push(format!(
+                "the mods that were in the game folder before its first build stay in {}: the folder has mods of its \
+                 own now",
+                from.display()
+            ));
+        } else {
+            let _ = crate::saves::remove_empty_tree(&to);
+            told.push(match fs::rename(&from, &to) {
+                Ok(()) => format!("the mods that were in the game folder before its first build are back in {}", to.display()),
+                Err(e) => format!("the mods put aside for the build could not go back ({e}): they are in {}", from.display()),
+            });
+        }
+    }
     let (from, to) = (kept.join("logs"), paths::game_logs_dir(output));
     if from.is_dir() {
         if !to.exists() && fs::rename(&from, &to).is_ok() {
@@ -321,7 +383,34 @@ pub fn put_back_kept_files(output: &Path) -> Vec<String> {
     told
 }
 
-/// Puts the saves and logs back when `run` is over, on every way out of it.
+/// Puts back what waits in `kept_dir` before a finished build says it is ready (the marker, the `done` event, exit 0):
+/// saves that could not go back into a folder that holds none fail the setup with their place, so RecompLauncher's
+/// backups and the game never start without them; a setup run again puts them back. Saves kept aside because the
+/// folder has saves of its own are not a failure (the message says where they are). Returns what to tell the player.
+fn put_back_before_ready(output: &Path) -> Result<Vec<String>, String> {
+    let told = put_back_kept_files(output);
+    let left = kept_dir(output).join("saves");
+    if left.is_dir() && !holds_files(&output.join("work").join("saves")) {
+        return Err(format!(
+            "The game was built, but the saves put aside for the build could not go back: they are safe in {}. Close \
+             any program that may have them open (a cloud sync or backup tool, the game), then run the setup again: it \
+             puts them back first.",
+            left.display()
+        ));
+    }
+    Ok(told)
+}
+
+/// Puts back what waits in `kept_dir` of a folder the engine has built into (it holds `hwaoi-compiler.json`), before
+/// the engine runs there again: a setup that stopped on saves it could not put back (`put_back_before_ready`), or that
+/// was killed after its build began, left them there, and a run that then fails or is cancelled would keep them from
+/// the game a while longer. A folder not built yet keeps them aside: `set_aside_early_files` and the engine need it
+/// empty. Returns what to tell the player.
+fn put_back_into_built_folder(output: &Path) -> Vec<String> {
+    if output.join("hwaoi-compiler.json").is_file() { put_back_kept_files(output) } else { Vec::new() }
+}
+
+/// Puts the saves, mods and logs back when `run` is over, on every way out of it.
 struct PutBack<'a>(&'a Path);
 
 impl Drop for PutBack<'_> {
@@ -398,8 +487,13 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     paths::prune_logs(&paths.logs(), "prepare", paths::LOGS_KEPT - 1);
     let log_path = paths.logs().join(format!("prepare-{}.log", paths::stamp()));
     let log = Arc::new(Mutex::new(std::fs::File::create(&log_path).map_err(|e| e.to_string())?));
+    for line in put_back_into_built_folder(&job.output) {
+        let _ = writeln!(log.lock().unwrap(), "Age of Decomp: {line}");
+        eprintln!("Age of Decomp: {line}");
+    }
 
     let mut cmd = Command::new(&python);
+    paths::pc_env(&mut cmd);
     // -X utf8: -E leaves PYTHONUTF8 out, and the engine's output is read as UTF-8
     cmd.arg("-E").arg("-s").arg("-X").arg("utf8").arg(engine.join("source/compiler/backend.py")).arg("build");
     cmd.arg("--bundle").arg(&engine).arg("--nup").arg(absolute(&job.nup)?).arg("--output").arg(absolute(&job.output)?);
@@ -512,6 +606,26 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     control.pid.store(0, Ordering::SeqCst);
     let cancelled = control.cancel.swap(false, Ordering::SeqCst);
     if status.success() && complete {
+        // The saves go back before the build says it is ready: before, the marker and `done` came first and a save
+        // that could not go back stayed in kept_dir behind an exit 0.
+        match put_back_before_ready(&job.output) {
+            Ok(told) => {
+                for line in told {
+                    let _ = writeln!(log.lock().unwrap(), "Age of Decomp: {line}");
+                    eprintln!("Age of Decomp: {line}");
+                }
+            }
+            Err(msg) => {
+                let _ = writeln!(log.lock().unwrap(), "Age of Decomp: {msg}");
+                let mut e = Event::new("error");
+                e.text = Some(msg.clone());
+                e.stage = Some(stage);
+                e.code = Some("saves-not-back");
+                e.path = Some(kept_dir(&job.output).join("saves").display().to_string());
+                sink(e);
+                return Err(msg);
+            }
+        }
         let cfg = Config { output: Some(job.output.to_string_lossy().into_owned()), ..Config::default() };
         crate::settings::merge_pending(&cfg, paths)?;
         let part = marker.with_extension(format!("{}.part", std::process::id()));
@@ -702,6 +816,86 @@ mod early_settings_tests {
         std::fs::write(paths::saves_dir(game).join("account.uid"), "0123456789abcdef").unwrap();
         std::fs::create_dir_all(paths::saves_dir(game).join("cache")).unwrap();
         (ini, save, log)
+    }
+
+    // A step after the saves and logs moved fails (the early settings file cannot be removed: another program holds it
+    // open for reading without sharing its deletion): the saves and logs are back in the game folder when the error
+    // comes, and the pending settings, shared by every game folder of this data folder, are as they were before the
+    // step: their old bytes, or no file when there was none.
+    #[cfg(windows)]
+    #[test]
+    fn a_failure_after_the_move_puts_saves_and_logs_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for pending_before in [Some("; another folder's\nvolume = 10\n"), None] {
+            let root = temp("early-undo");
+            let (data, game) = (root.join("data"), root.join("game"));
+            let p = paths_in(&data);
+            let (ini, save, log) = early_folder(&game);
+            if let Some(text) = pending_before {
+                std::fs::create_dir_all(p.pending_ini().parent().unwrap()).unwrap();
+                std::fs::write(p.pending_ini(), text).unwrap();
+            }
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&ini).unwrap(); // FILE_SHARE_READ only
+            let failed = set_aside_early_files(&p, &game);
+            drop(held);
+            assert!(failed.is_err(), "the settings file that cannot be removed must stop the step");
+            assert_eq!(std::fs::read_to_string(&save).unwrap(), "a save");
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "not built yet");
+            assert!(!kept_dir(&game).exists(), "nothing waits beside the folder");
+            assert_eq!(std::fs::read_to_string(&ini).unwrap(), "fps_limit=30\n");
+            match pending_before {
+                Some(text) => assert_eq!(std::fs::read_to_string(p.pending_ini()).unwrap(), text),
+                None => assert!(!p.pending_ini().exists(), "a failed step leaves no pending settings behind"),
+            }
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    // After the build, a save that cannot go back (a file of it held open without delete sharing) stops the setup
+    // before it says it is ready, naming the place the saves wait in; once free, the next put-back brings them home.
+    #[cfg(windows)]
+    #[test]
+    fn saves_that_cannot_go_back_stop_the_setup_before_it_is_ready() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp("early-stuck");
+        let (data, game) = (root.join("data"), root.join("game"));
+        let p = paths_in(&data);
+        let (_ini, save, _log) = early_folder(&game);
+        set_aside_early_files(&p, &game).unwrap();
+        std::fs::create_dir_all(game.join("work/build")).unwrap(); // what the engine made meanwhile
+        std::fs::write(game.join("hwaoi-compiler.json"), "{}").unwrap();
+        let waiting = kept_dir(&game).join("saves/hwaoi196608/save/ed7e40e4/DATA.BIN");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&waiting).unwrap();
+        let failed = put_back_before_ready(&game);
+        drop(held);
+        let msg = failed.expect_err("saves left aside must stop the setup");
+        assert!(msg.contains(&kept_dir(&game).join("saves").display().to_string()), "{msg}");
+        assert_eq!(std::fs::read_to_string(&waiting).unwrap(), "a save");
+        let told = put_back_before_ready(&game).expect("free again: the saves go back");
+        assert!(told.iter().any(|l| l.contains("are back in")), "{told:?}");
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), "a save");
+        assert!(!kept_dir(&game).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // The next setup of a built folder puts the waiting saves back before the engine runs (a run that then fails or is
+    // cancelled no longer keeps them away); a folder not built yet keeps them aside for the engine's empty folder.
+    #[test]
+    fn a_built_folder_takes_its_waiting_saves_back_before_the_engine_runs() {
+        let root = temp("early-built-back");
+        let (data, game) = (root.join("data"), root.join("game"));
+        let p = paths_in(&data);
+        let (_, save, _) = early_folder(&game);
+        set_aside_early_files(&p, &game).unwrap();
+        assert!(put_back_into_built_folder(&game).is_empty(), "not built yet: the saves stay aside");
+        assert!(kept_dir(&game).join("saves").is_dir() && !save.exists());
+        std::fs::create_dir_all(game.join("work/build")).unwrap(); // the engine built, then the setup stopped
+        std::fs::write(game.join("hwaoi-compiler.json"), "{}").unwrap();
+        let told = put_back_into_built_folder(&game);
+        assert!(told.iter().any(|l| l.contains("are back in")), "{told:?}");
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), "a save");
+        assert!(!kept_dir(&game).exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -9,7 +9,9 @@
 //   job: { "key", "stage": "vs|gs|ps|cs", "code": path (graphics = 0x50-byte SPH + instructions, compute = instructions), "c1": hex,
 //          "tex": {slot: type}, "img": {slot: {type, fmt}}, "attr": {loc: float|sint|uint}, "fout": {idx: float|sint|uint},
 //          "local": [x, y, z], "shared": bytes, "debug": bool, "reduced": bool, "softfloat64": bool,
-//          "sbuf_align": int, "subgroup": int }
+//          "sbuf_align": int, "subgroup": int, "demote": bool }
+//   "demote": true when the host can demote fragment invocations to helpers (Vulkan 1.3 shaderDemoteToHelperInvocation):
+//   KIL is then translated as the hardware runs it (HWAoI translator patch 0005), else as a terminating discard.
 //   GS additionally requires "geometry_version": 1 and "gs_input": "points|lines|lines_adjacency|triangles|triangles_adjacency".
 //   Portable passthrough GS requires geometry_version 2 and gs_passthrough_skip: eight uint32 hardware skip words.
 //   Its initial subset is one triangle invocation, Position and whole user vec4 attributes, without explicit output writes.
@@ -196,10 +198,22 @@ static class SwshXlate
             return t switch
             {
                 "1d" => SamplerType.Texture1D, "1darray" => SamplerType.Texture1D | SamplerType.Array,
-                "buffer" => SamplerType.TextureBuffer, "2d" => SamplerType.Texture2D, "2darray" => SamplerType.Texture2D | SamplerType.Array,
+                "buffer" or "buffer_uint" or "buffer_sint" => SamplerType.TextureBuffer, "2d" => SamplerType.Texture2D, "2darray" => SamplerType.Texture2D | SamplerType.Array,
                 "2dms" => SamplerType.Texture2D | SamplerType.Multisample, "2dmsarray" => SamplerType.Texture2D | SamplerType.Multisample | SamplerType.Array,
                 "3d" => SamplerType.Texture3D, "cube" => SamplerType.TextureCube, "cubearray" => SamplerType.TextureCube | SamplerType.Array,
                 _ => SamplerType.Texture2D,
+            };
+        }
+        // HWAoI (translator patch 0007): "buffer_uint" / "buffer_sint" is a buffer texture whose format is an unsigned /
+        // signed integer one. Ampere's TLD returns its texels as integers; the texture is declared with that numeric type
+        // (Vulkan leaves a float-typed fetch from an integer view undefined) and the texels are passed on as the same bits.
+        public TextureFormat QuerySamplerFormat(int handle, int cbufSlot = -1)
+        {
+            int slot = TexSlot(handle, cbufSlot);
+            if (slot >= 0) TexQueried.Add(slot);
+            return (slot >= 0 ? Get("tex", slot) : null) switch
+            {
+                "buffer_uint" => TextureFormat.R32Uint, "buffer_sint" => TextureFormat.R32Sint, _ => TextureFormat.Unknown,
             };
         }
         public TextureFormat QueryTextureFormat(int handle, int cbufSlot = -1)
@@ -258,6 +272,7 @@ static class SwshXlate
         public int QueryHostStorageBufferOffsetAlignment() => _job["sbuf_align"] is JsonNode n ? (int)n : 1;
         // "subgroup": n: lanes per subgroup when the host cannot pin 32 (AMD GCN/Vega run 64): ballots and votes span n lanes.
         public int QueryHostSubgroupSize() => _job["subgroup"] is JsonNode n ? (int)n : 32;
+        public bool QueryHostSupportsDemoteToHelperInvocation() => _job["demote"] is JsonNode n && (bool)n;
         // The translator's own warnings (a global access with no storage buffer found, ...), with DMSH_STACK set.
         public void Log(string message) { if (Environment.GetEnvironmentVariable("DMSH_STACK") != null) Console.Error.WriteLine(message); }
     }

@@ -23,7 +23,8 @@ def function(source, signature):
     return source[start:end]
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Existing Windows Clang required")
+@unittest.skipUnless(os.name == "nt" and CC.is_file(),
+                     "Windows only: the Windows space reader (win32.c), with the Windows Clang (aod_toolchain.CLANG)")
 class SaveCapacityTests(unittest.TestCase):
     def test_capacity_identity_outputs_errors_and_native_volume(self):
         fs = (ROOT / "runtime/fs_host.c").read_text(encoding="utf-8")

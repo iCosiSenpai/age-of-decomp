@@ -34,7 +34,8 @@ typedef struct VkCtx {
     int has_custom_border_color, has_eds, has_eds2, has_eds3, has_vertex_input_dynamic_state,
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
-        has_astc_ldr;                       // textureCompressionASTC_LDR (enabled when reported)
+        has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
+        has_demote;                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
         has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
@@ -94,6 +95,7 @@ void vk_crumbs_release(void);
 // thread that records cb may call it: never into a replay part while the recorder thread owns it (vk_rec.h).
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n);
 void vk_crumbs_report(void);         // logs the two codes and what they name, and with draw crumbs the draws between
+void vk_crumbs_exit_log(void);       // TOTK_DRAW_CRUMBS_WATCH's count (vk_crumbs.c), at the game's end
 // A crumb per draw and per compute dispatch (TOTK_DRAW_CRUMBS=1): what one of them is, kept for that report.
 typedef struct {
     uint32_t no;                     // the draw's number (vk_crumbs_draw sets it)
@@ -160,6 +162,7 @@ int vk_hdr_active(void);
 int vk_hdr_offered(void);   // the window's surface offers HDR10 (whatever TOTK_HDR says): 1, 0, -1 before a swapchain
 VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int srgb, const int crop[4]);
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
+int vk_hdr_ui_prepare(uint32_t w, uint32_t h);   // the same target made ahead of the menu's opening
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
 void vk_hdr_release(void);   // before the device goes away
@@ -170,6 +173,8 @@ void vk_present_frame(uint32_t fg_frame);
 // vkDeviceWaitIdle for the runtime (vk_device.c): through Streamline while frame generation runs, whose own thread
 // presents on queues of its own (aod_dlss.h). The caller holds the queue lock, as for vkDeviceWaitIdle.
 VkResult vk_device_idle(VkDevice device);
+// A shutdown wait failed with the device still there: vk_shutdown destroys no Vulkan object (vk_device.c).
+void vk_device_keep_objects(void);
 // Every submission to ctx->gfx_queue (and xfer_queue when shared) takes this lock; vk_present_image and the swapchain
 // rebuild do. Recursive.
 void vk_queue_lock(void);
@@ -249,10 +254,12 @@ enum { VK_MUSE_VB, VK_MUSE_IB, VK_MUSE_UBO, VK_MUSE_SSBO, VK_MUSE_IND, VK_MUSE_C
 void vk_mem_count(int cls, int use, uint64_t bytes);
 // TOTK_TRACE=perf dirty census (vk_memory.c): the replay notes each imported pool it binds as a vertex, index, uniform,
 // storage or indirect buffer; at the start of every submit the pages the CPU wrote in such pools since the previous
-// submit are counted from the shared page generations and logged as `mem: dirty` every 60 frames. Nothing when tracing
-// is off: VK_MEM_BOUND is one flag test at the call site.
-void vk_mem_bound_note(void *pool);
-#define VK_MEM_BOUND(sp) do { if ((rt_trace & RT_TRACE_PERF) && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
+// submit are counted from the shared page generations and logged as `mem: dirty` every 60 frames. The bound range
+// [offset, offset + bytes) of the span (bytes 0: a length only the GPU knows) also goes into the hot set of the large
+// imported pools (`mem: hot`, vk_mem_census). Nothing when tracing is off: VK_MEM_BOUND is one flag test at the call site.
+void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes);
+#define VK_MEM_BOUND(sp, n) \
+    do { if ((rt_trace & RT_TRACE_PERF) && (sp).pool) vk_mem_bound_note((sp).pool, (sp).offset, (n)); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
 // device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
@@ -612,6 +619,7 @@ int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vert
 // colour target formats (fs). Other fields are left as they are; either pointer may be NULL.
 void vk_pipeline_answers(const VkPipeState *s, GfxShaderAnswers *vs, GfxShaderAnswers *fs);
 int vk_pipeline_tex_type(int nvn_target);      // NVN_TEXTURE_TARGET_* -> GFX_TEX_* (GfxShaderAnswers.tex_type)
+int vk_pipeline_format_type(VkFormat f);       // GFX_TYPE_* a shader reads a colour format as (UINT, SINT or FLOAT)
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i);   // colour write mask of target i the pipeline uses
 VkPrimitiveTopology vk_pipeline_topology(int nvn_prim);   // quads -> triangle list, line loop -> strip: the replay
                                                           // rewrites those draws; polygon -> fan

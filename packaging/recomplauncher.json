@@ -127,7 +127,7 @@
     {
       "id": "output_res",
       "label": "Game resolution",
-      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the HUD and menus stay in the 16:9 middle. A size your card has too little memory for can stop the game while it loads. Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
+      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads. Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
       "group": "Display",
       "choices": [
         {
@@ -187,6 +187,29 @@
       ],
       "defaults": {
         "output_res": "auto"
+      }
+    },
+    {
+      "id": "hud_position",
+      "label": "HUD position",
+      "help": "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, as the game draws it. Edges: the hearts, gauges, combo list and hints at the left edge, the minimap and the item and message windows at the right. Menus, movies and the names over units stay as they are. A change shows from the next battle. At 16:9 it changes nothing.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Middle",
+          "set": {
+            "hud_position": "middle"
+          }
+        },
+        {
+          "label": "Edges",
+          "set": {
+            "hud_position": "edges"
+          }
+        }
+      ],
+      "defaults": {
+        "hud_position": "middle"
       }
     },
     {
@@ -1102,6 +1125,29 @@
       }
     },
     {
+      "id": "cheat_rupees",
+      "label": "Infinite rupees",
+      "help": "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_rupees": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_rupees": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_rupees": "0"
+      }
+    },
+    {
       "id": "volume",
       "label": "Master volume",
       "help": "Above 100 % boosts quiet speakers.",
@@ -1288,6 +1334,534 @@
       }
     },
     {
+      "id": "battle_a",
+      "label": "Special move in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_a": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_a": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_a": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_a": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_a": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_a": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_a": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_a": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_a": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_a": "same"
+      }
+    },
+    {
+      "id": "battle_b",
+      "label": "Dodge in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_b": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_b": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_b": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_b": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_b": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_b": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_b": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_b": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_b": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_b": "same"
+      }
+    },
+    {
+      "id": "battle_y",
+      "label": "Attack in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_y": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_y": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_y": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_y": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_y": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_y": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_y": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_y": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_y": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_y": "same"
+      }
+    },
+    {
+      "id": "battle_x",
+      "label": "Strong attack in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_x": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_x": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_x": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_x": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_x": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_x": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_x": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_x": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_x": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_x": "same"
+      }
+    },
+    {
+      "id": "battle_r",
+      "label": "Special actions in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_r": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_r": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_r": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_r": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_r": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_r": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_r": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_r": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_r": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_r": "same"
+      }
+    },
+    {
+      "id": "battle_zl",
+      "label": "Block in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_zl": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_zl": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_zl": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_zl": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_zl": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_zl": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_zl": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_zl": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_zl": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_zl": "same"
+      }
+    },
+    {
+      "id": "battle_l",
+      "label": "L in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_l": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_l": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_l": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_l": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_l": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_l": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_l": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_l": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_l": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_l": "same"
+      }
+    },
+    {
+      "id": "battle_zr",
+      "label": "ZR in battle",
+      "help": "The button that does this in battle, named where a Switch controller has it. Same button: where the bindings put it. Menus keep their buttons. If you take a button another battle action uses, move that one too, or the button does both.",
+      "group": "Controls",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Same button",
+          "set": {
+            "battle_zr": "same"
+          }
+        },
+        {
+          "label": "A (right)",
+          "set": {
+            "battle_zr": "a"
+          }
+        },
+        {
+          "label": "B (bottom)",
+          "set": {
+            "battle_zr": "b"
+          }
+        },
+        {
+          "label": "X (top)",
+          "set": {
+            "battle_zr": "x"
+          }
+        },
+        {
+          "label": "Y (left)",
+          "set": {
+            "battle_zr": "y"
+          }
+        },
+        {
+          "label": "L",
+          "set": {
+            "battle_zr": "l"
+          }
+        },
+        {
+          "label": "R",
+          "set": {
+            "battle_zr": "r"
+          }
+        },
+        {
+          "label": "ZL",
+          "set": {
+            "battle_zr": "zl"
+          }
+        },
+        {
+          "label": "ZR",
+          "set": {
+            "battle_zr": "zr"
+          }
+        }
+      ],
+      "defaults": {
+        "battle_zr": "same"
+      }
+    },
+    {
       "id": "stick_deadzone",
       "label": "Stick dead zone",
       "help": "Raise it if the camera or the character moves on its own.",
@@ -1306,12 +1880,12 @@
     {
       "id": "camera_speed",
       "label": "Camera speed",
-      "help": "Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed.",
+      "help": "How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast.",
       "group": "Controls",
       "slider": {
         "key": "camera_speed",
         "min": 60,
-        "max": 100,
+        "max": 300,
         "step": 5,
         "format": "%.0f"
       },
@@ -1883,6 +2457,11 @@
       {
         "path": "{install}/game/logs"
       }
+    ],
+    "mods": [
+      {
+        "path": "{install}/game/mods"
+      }
     ]
   },
   "actions": [
@@ -1897,6 +2476,12 @@
       "label": "Logs",
       "help": "The game's logs, for bug reports.",
       "open": "logs"
+    },
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "help": "Fan translations and other mods: put each one here as <mod name>/romfs/...",
+      "open": "mods"
     }
   ],
   "exit_codes": {

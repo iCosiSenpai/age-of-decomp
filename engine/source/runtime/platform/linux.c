@@ -631,6 +631,26 @@ int plat_dir_exists(const char *path) {
     return !stat(path, &st) && S_ISDIR(st.st_mode);
 }
 
+int plat_dir_list(const char *path, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx) {
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int n = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int is_dir = e->d_type == DT_DIR;
+        if (e->d_type == DT_UNKNOWN || e->d_type == DT_LNK) {   // file systems that do not say: ask stat (links followed)
+            char full[PATH_MAX];
+            struct stat st;
+            is_dir = snprintf(full, sizeof full, "%s/%s", path, e->d_name) < (int)sizeof full && !stat(full, &st) &&
+                     S_ISDIR(st.st_mode);
+        }
+        n++;
+        if (!fn(ctx, e->d_name, is_dir)) break;
+    }
+    closedir(d);
+    return n;
+}
+
 int plat_full_path(const char *path, char *out, size_t cap) {
     if (path[0] == '/') return snprintf(out, cap, "%s", path) < (int)cap;
     char cwd[PATH_MAX];

@@ -28,7 +28,9 @@ int gfx_window_focused(void);
 // ---- shader service client (gfx_shader.c)
 enum { GFX_STAGE_VS, GFX_STAGE_TCS, GFX_STAGE_TES, GFX_STAGE_GS, GFX_STAGE_FS, GFX_STAGE_CS };
 enum { GFX_TEX_1D = 1, GFX_TEX_1D_ARRAY, GFX_TEX_BUFFER, GFX_TEX_2D, GFX_TEX_2D_ARRAY, GFX_TEX_2D_MS,
-       GFX_TEX_2D_MS_ARRAY, GFX_TEX_3D, GFX_TEX_CUBE, GFX_TEX_CUBE_ARRAY };   // gfx_shader.c tex_names order
+       GFX_TEX_2D_MS_ARRAY, GFX_TEX_3D, GFX_TEX_CUBE, GFX_TEX_CUBE_ARRAY,
+       GFX_TEX_BUFFER_UINT, GFX_TEX_BUFFER_SINT };   // gfx_shader.c tex_names order; the last two: a buffer texture of an
+                                                   // unsigned / signed integer format (translator patch 0007)
 enum { GFX_TYPE_FLOAT, GFX_TYPE_SINT, GFX_TYPE_UINT };
 enum { GFX_GEOMETRY_NONE, GFX_GEOMETRY_POINTS, GFX_GEOMETRY_LINES, GFX_GEOMETRY_LINES_ADJACENCY,
        GFX_GEOMETRY_TRIANGLES, GFX_GEOMETRY_TRIANGLES_ADJACENCY };
@@ -46,7 +48,8 @@ typedef struct {                                           // the translator's a
 typedef struct GfxShader GfxShader;                        // SPIR-V words + parsed reflection; owned by the cache
 void gfx_shader_nvn2_dump(const uint8_t *control, const uint8_t *code);   // DKB_SHADER_DUMP (gfx_shader.c)
 void gfx_shader_nvn2_dump_failure(const uint8_t *control, const uint8_t *code); // DKB_SHADER_FAILURE_DUMP
-int gfx_shader_is_nvn2(const uint8_t *control);                          // NVN 2 control block (gfx_shader.c)
+int gfx_shader_is_nvn2(const uint8_t *control);
+int gfx_shader_format_type(int format);   // GfxShaderRes.format (Ryujinx TextureFormat) -> GFX_TYPE_* (gfx_shader.c)                          // NVN 2 control block (gfx_shader.c)
 int gfx_shader_nvn2_sizes(const uint8_t *control, uint32_t *ctl_size, uint32_t *length); // validated header extents
 uint64_t gfx_shader_nvn2_hash(const uint8_t *control, const uint8_t *code);   // DKB_SHADER_DUMP name, 0 if not NVN 2
 uint64_t nvn2_origin(const uint8_t *code);   // that name of the NVN 2 stage a lowered code buffer came from, or 0
@@ -72,6 +75,8 @@ void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys
 void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits);
 // Both host setters precede shader requests. GS has no subgroup default; repeated identical setup is harmless.
 void gfx_shader_set_geometry_host(uint32_t subgroup);
+// shaderDemoteToHelperInvocation: KIL becomes a demote to a helper invocation instead of a terminating discard.
+void gfx_shader_set_demote_host(int demote);
 const uint8_t *gfx_shader_key(const GfxShader *s);          // the 32-byte cache key (stable while the translator is)
 const uint8_t *gfx_shader_input_id(const GfxShader *s);     // the 32-byte input id (stable across translators)
 // By input id from memory or disk; xlate 1 also translates it from its stored inputs. NULL if absent.

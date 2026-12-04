@@ -452,6 +452,8 @@ int vk_pipeline_tex_type(int target) {
 }
 
 // Numeric type of a colour format as a shader sees it: GFX_TYPE_*.
+static int format_type(VkFormat f);
+int vk_pipeline_format_type(VkFormat f) { return format_type(f); }
 static int format_type(VkFormat f) {
     switch (f) {
     case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8_UINT: case VK_FORMAT_R8G8B8A8_UINT:

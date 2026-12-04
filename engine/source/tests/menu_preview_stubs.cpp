@@ -42,6 +42,7 @@ void rt_log(const char *fmt, ...) {
 }
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
+void vk_device_fault_report(VkResult) {}
 void res_sizes(unsigned out[2], unsigned scene[2]) {
     out[0] = scene[0] = 1920;
     out[1] = scene[1] = 1080;
@@ -56,6 +57,7 @@ int frame_step_restart_needed(void) {
 }
 void gfx_window_apply_settings(void) {}
 void gfx_window_request_close(void) { preview_quit = true; }
+void gfx_window_note(const char *note) { fprintf(stderr, "window note: %s\n", note ? note : "(none)"); }
 // The Restart button shows only when the launcher restarts the game (AOD_RESTART_EXIT), as gfx_present.c.
 int gfx_restart_available(void) { const char *v = getenv("AOD_RESTART_EXIT"); return v && atoi(v) > 0 && atoi(v) < 255; }
 void gfx_request_restart(void) { if (gfx_restart_available()) preview_restart = preview_quit = true; }

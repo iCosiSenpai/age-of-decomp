@@ -4,7 +4,8 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readIssue, pathLabels, sections } = require('./triage.js');
+const triage = require('./triage.js');
+const { readIssue, pathLabels, sections } = triage;
 const { issueBody, reviewedSha } = require('./recomplauncher-guide.js');
 
 const crash = (fields) => Object.entries(fields).map(([k, v]) => `### ${k}\n\n${v}`).join('\n\n');
@@ -64,9 +65,19 @@ test('feature requests are never asked for logs', () => {
 });
 
 test('game files, keys and save archives are noticed', () => {
-  const r = readIssue('Here: [game.nsp](https://x/game.nsp), my prod.keys and ' +
+  const r = readIssue('Here: [game.nsp](https://x/game.nsp), [keys](https://x/prod.keys) and ' +
     '[Hyrule.save.zip](https://github.com/user-attachments/files/35083954/Hyrule.Warriors.Age.of.Calamity.save.zip)', ['enhancement']);
   assert.deepStrictEqual(r.files, ['game files', 'keys', 'saves']);
+});
+
+test('a pasted key is noticed', () => {
+  const r = readIssue('header_key = ' + '0'.repeat(32), ['bug']);
+  assert.deepStrictEqual(r.files, ['keys']);
+});
+
+test('naming the .nup or prod.keys is not posting them', () => {
+  const r = readIssue('Built locally from my own .nup (update NCM 196608); I never needed prod.keys or a .xci.', ['bug']);
+  assert.deepStrictEqual(r.files, []);
 });
 
 test('a log file name is not a game file', () => {
@@ -95,4 +106,49 @@ test('the guide issue lists each change once', () => {
   ]);
   assert.match(body, /2026-11-20 \[bbbbbbb\]\(https:\/\/example\.invalid\/b\) Saves: say where \(docs\/DEVELOPERS\.md\)/);
   assert.match(body, /packaging\/recomplauncher-guide\.txt/);
+});
+
+// A fake of the parts of github-script's `github` and `core` the pull request path uses.
+function fakeGithub({ readOnly = false } = {}) {
+  const calls = [];
+  const denied = () => { const e = new Error('Resource not accessible by integration'); e.status = 403; throw e; };
+  const github = {
+    calls,
+    paginate: async (fn, args) => fn(args),
+    rest: {
+      pulls: { listFiles: (args) => { calls.push(['listFiles', args.pull_number]); return [{ filename: 'engine/source/runtime/vk.h' }]; } },
+      issues: {
+        getLabel: async (args) => { calls.push(['getLabel', args.name]); if (readOnly) denied(); return {}; },
+        createLabel: async () => denied(),
+        addLabels: async (args) => { calls.push(['addLabels', args.labels]); if (readOnly) denied(); return {}; },
+      },
+    },
+  };
+  const notes = [];
+  const core = { info: (m) => notes.push(['info', m]), notice: (m) => notes.push(['notice', m]) };
+  return { github, core, notes };
+}
+const pullContext = (eventName) => ({
+  eventName, repo: { owner: 'o', repo: 'r' }, payload: { action: 'synchronize', pull_request: { number: 75, labels: [] } },
+});
+
+// GitHub's default policy blocks pull_request_target in public repositories since 2026-12-02 (the run does not start),
+// so triage.yml runs on pull_request and the script must label from that event.
+test('a pull_request event labels the pull request from its paths', async () => {
+  const { github, core } = fakeGithub();
+  await triage({ github, context: pullContext('pull_request'), core });
+  assert.deepStrictEqual(github.calls.find((c) => c[0] === 'addLabels'), ['addLabels', ['engine']]);
+});
+
+test('a read-only token (fork or Dependabot) leaves the labels out without failing', async () => {
+  const { github, core, notes } = fakeGithub({ readOnly: true });
+  await triage({ github, context: pullContext('pull_request'), core });
+  assert.ok(notes.some(([kind, m]) => kind === 'notice' && /read-only token/.test(m)));
+});
+
+test('the workflow does not use pull_request_target', () => {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'workflows', 'triage.yml'), 'utf8');
+  const on = text.slice(text.indexOf('\non:'), text.indexOf('\npermissions:'));
+  assert.ok(!/pull_request_target/.test(on), 'pull_request_target does not start in a public repository');
+  assert.match(on, /\n  pull_request:/);
 });

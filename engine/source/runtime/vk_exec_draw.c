@@ -360,7 +360,7 @@ static struct {
     int ready;
     VkBuffer zbuf;
     VmaAllocation zalloc;
-    VkBufferView zview;
+    VkBufferView zview, zview_uint, zview_sint;   // the zero texel buffer as float, unsigned and signed integer texels
     VkSampler samp, samp_shadow;
     struct { VkImage image; VmaAllocation alloc; VkImageView view, sview; } img[DV_COUNT];
 } Z;
@@ -454,6 +454,10 @@ static void dummies_init(void) {
     VkBufferViewCreateInfo bv = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = Z.zbuf,
                                  .format = VK_FORMAT_R32G32B32A32_SFLOAT, .range = ZERO_BYTES};
     if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
+    bv.format = VK_FORMAT_R32G32B32A32_UINT;
+    if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview_uint) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
+    bv.format = VK_FORMAT_R32G32B32A32_SINT;
+    if (vkCreateBufferView(c->device, &bv, NULL, &Z.zview_sint) != VK_SUCCESS) rt_fatal("vk: zero buffer view failed");
     samp_par sp;
     memset(&sp, 0, sizeof sp);
     sp.lod_max = 1000.0f;
@@ -499,6 +503,8 @@ void vk_exec_draw_shutdown(void) {
     texel_views_shutdown(c);
     if (Z.ready) {
         vkDestroyBufferView(c->device, Z.zview, NULL);
+        vkDestroyBufferView(c->device, Z.zview_uint, NULL);
+        vkDestroyBufferView(c->device, Z.zview_sint, NULL);
         vmaDestroyBuffer(c->vma, Z.zbuf, Z.zalloc);
     }
     memset(&Z, 0, sizeof Z);
@@ -1153,12 +1159,18 @@ static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock 
     int hv;
     const VkTexImage *img = h ? vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv) : NULL;
     if (img) return (uint8_t)gfx_type_of(img, &v, hv);
-    // A buffer texture has no image: answering 0 translated its texel fetches as 2D reads of a dummy image.
+    // A buffer texture has no image: answering 0 translated its texel fetches as 2D reads of a dummy image. An integer
+    // format is answered as such (GFX_TEX_BUFFER_UINT / _SINT): the translator then declares the texture with that
+    // sampled type, as Vulkan asks of a fetch from an integer view (VUID-vkCmdDraw-format-07753), and passes its texels
+    // on as the same bits Ampere's TLD returns (translator patch 0007). texel_view makes the view in tex_vk_format's
+    // format, so the answer and the view agree.
     uint64_t addr;
     int format;
     uint32_t elements;
-    return h && vk_texture_slot_buffer_locked(&ex->tex_pool, (int)(h & 0xfffff), &addr, &format, &elements)
-               ? GFX_TEX_BUFFER : 0;
+    if (!h || !vk_texture_slot_buffer_locked(&ex->tex_pool, (int)(h & 0xfffff), &addr, &format, &elements)) return 0;
+    TexVkFormat tf;
+    int t = tex_vk_format(format, &tf) ? vk_pipeline_format_type(tf.vk) : GFX_TYPE_FLOAT;
+    return t == GFX_TYPE_UINT ? GFX_TEX_BUFFER_UINT : t == GFX_TYPE_SINT ? GFX_TEX_BUFFER_SINT : GFX_TEX_BUFFER;
 }
 
 // The answers of stage st for the slots in mask; the types of other slots stay zero.
@@ -1287,7 +1299,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
         if (written) vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
         count_use(sp.cls, use, n);
-        VK_MEM_BOUND(sp);
+        VK_MEM_BOUND(sp, n);
         return 1;
     }
     if (sp.alloc || direct_only) return 0;
@@ -2682,7 +2694,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                     uint64_t h = img ? (slot >= 0 && slot < 32 ? ex->img[st][slot] : 0)
                                      : (slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0);
                     VkBufferView view = texel_view(ex, h, img);
-                    if (view == VK_NULL_HANDLE) view = Z.zview;
+                    if (view == VK_NULL_HANDLE) {   // zeros, read with the numeric type the shader declares
+                        int t = gfx_shader_format_type(r->format);
+                        view = t == GFX_TYPE_UINT ? Z.zview_uint : t == GFX_TYPE_SINT ? Z.zview_sint : Z.zview;
+                    }
                     o[k].w[0] = 0, o[k].w[1] = 0, o[k].w[2] = 0;
                     o[k].view = view;
                     if (need_w) bv[nd + k] = view;
@@ -2897,7 +2912,7 @@ static void bind_vertex_buffers(VkExec *ex) {
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
     if (rt_trace & RT_TRACE_PERF)
         for (int b = 0; b < 17; b++)
-            if (vpool[b]) vk_mem_bound_note(vpool[b]);
+            if (vpool[b]) vk_mem_bound_note(vpool[b], vo[b], vsz[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
     B.vb_valid = 1;
 }
@@ -3560,7 +3575,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
-        VK_MEM_BOUND(sp);
+        VK_MEM_BOUND(sp, bytes);
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
@@ -3591,8 +3606,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     // An imported pool's GPU address is its host address (bind_range reads it the same way); device memory is not.
     if (!ip.alloc && vk_sync_noting()) vk_sync_note_args(d->ind);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_BOUND(ip);
-    VK_MEM_BOUND(ib);
+    VK_MEM_BOUND(ip, sizeof(VkDrawIndexedIndirectCommand));
+    VK_MEM_BOUND(ib, 0);   // the count is the GPU's
 }
 
 // Non-indexed indirect arguments may be GPU-written. Native Vulkan topologies
@@ -3712,7 +3727,7 @@ static int quads_convert(VkExec *ex, const p_draw_ind *d, VkQuadIndirect *out) {
         return quads_fallback_log(QF_PREPARE, -1, d->ind), 0;
     QB.fence = ex->fence, QB.n = 0;
     for (uint32_t i = 0; i < m; i++) {
-        VK_MEM_BOUND(sources[i]);
+        VK_MEM_BOUND(sources[i], sizeof(VkDrawIndirectCommand));
         vk_mem_count(sources[i].cls, VK_MUSE_IND, sizeof(VkDrawIndirectCommand));
         if (i && ok[i]) QB.op[QB.n] = kept[i], QB.conv[QB.n++] = conv[i];
     }
@@ -3809,7 +3824,7 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
     ex->recorded++;
     note_work(ex, 1, 0);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndirectCommand));
-    VK_MEM_BOUND(ip);
+    VK_MEM_BOUND(ip, sizeof(VkDrawIndirectCommand));
 }
 
 // ---- dispatch and uniform buffer updates
@@ -3892,7 +3907,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     ex->recorded++;
     note_work(ex, 3, 0);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDispatchIndirectCommand));
-    VK_MEM_BOUND(ip);
+    VK_MEM_BOUND(ip, sizeof(VkDispatchIndirectCommand));
     if (vk_dump_armed) vk_dump_dispatch(ex, cs, p, info, &(p_dispatch){0, 0, 0, d->caller});
 }
 

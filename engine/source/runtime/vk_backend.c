@@ -356,6 +356,8 @@ static void replay_log(uint64_t frame, int total) {
 void gfx_exit_log(void) {
     static int32_t done;
     if (gfx_replay_async() && r_started && !plat_xchg32(&done, 1)) replay_log(game_frames, 1);
+    static int32_t crumbs;
+    if (!plat_xchg32(&crumbs, 1)) vk_crumbs_exit_log();
 }
 
 static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {

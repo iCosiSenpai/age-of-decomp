@@ -268,6 +268,9 @@ int plat_random(void *out, size_t n);     // cryptographically random bytes; 1 o
 // ---- files. Paths are UTF-8 with either separator; each implementation converts to what the OS wants.
 int plat_file_exists(const char *path);                   // 1 for a file (not a directory)
 int plat_dir_exists(const char *path);                    // 1 for a directory
+// Calls fn once for each entry of the directory path ("." and ".." left out), with its name and 1 for a directory;
+// fn returns 0 to stop. Returns -1 when the directory cannot be read, else the number of entries passed to fn.
+int plat_dir_list(const char *path, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx);
 // path made absolute against the working directory (not resolved further); 0 when it does not fit cap.
 int plat_full_path(const char *path, char *out, size_t cap);
 void plat_file_mkdir_p(const char *path);                 // creates every missing directory of path, itself included

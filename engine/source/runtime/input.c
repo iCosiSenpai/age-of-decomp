@@ -1027,6 +1027,21 @@ int input_rumble_preview(void) {
 
 int input_keyboard_active(void) { return (int)plat_cas32(&kb_active, 0, 0); }
 
+int input_battle_button(int b) {
+    static const struct { const char *key; int8_t button; } keys[] = {
+        {"TOTK_BATTLE_A", B_A}, {"TOTK_BATTLE_B", B_B}, {"TOTK_BATTLE_X", B_X}, {"TOTK_BATTLE_Y", B_Y},
+        {"TOTK_BATTLE_L", B_L}, {"TOTK_BATTLE_R", B_R}, {"TOTK_BATTLE_ZL", B_ZL}, {"TOTK_BATTLE_ZR", B_ZR}};
+    static const struct { const char *name; int8_t button; } names[] = {
+        {"a", B_A}, {"b", B_B}, {"x", B_X}, {"y", B_Y}, {"l", B_L}, {"r", B_R}, {"zl", B_ZL}, {"zr", B_ZR}};
+    for (size_t k = 0; k < sizeof keys / sizeof *keys; k++) {
+        if (keys[k].button != b) continue;
+        const char *v = cfg_value(keys[k].key);
+        for (size_t n = 0; v && n < sizeof names / sizeof *names; n++)
+            if (!strcmp(v, names[n].name)) return names[n].button;
+    }
+    return b;
+}
+
 void input_prompt_state(InputPromptState *o) {
     memset(o, 0, sizeof *o);
     o->keyboard = 1;
@@ -1057,6 +1072,10 @@ void input_prompt_state(InputPromptState *o) {
         }
     }
     plat_mutex_unlock(&lock);
+    for (int b = 0; b < 16; b++) {
+        int to = input_battle_button(b);
+        o->battle[b] = to == b ? 0 : (uint8_t)(to + 1);
+    }
 }
 
 // Any thread (the window's): not under lock; the time is stored atomically, the hint moves by one event at most.

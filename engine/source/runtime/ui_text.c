@@ -44,6 +44,12 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_ON] = "On", [UI_MENU_OFF] = "Off", [UI_MENU_AUTO] = "Automatic",
     [UI_MENU_SET_BY_ENV] = "set by environment variable",
     [UI_MENU_SAVE_FAILED] = "could not save settings",
+    [UI_MENU_NOT_OPENED] = "Menu could not open (graphics memory may be full): Esc, F1 or the controller's two middle buttons together try again; a lower game resolution or upscaling frees memory",
+    [UI_MENU_CLOSED_UNDRAWN] = "Menu closed (graphics memory may be full): Esc, F1 or the controller's two middle buttons together open it again; a lower game resolution or upscaling frees memory",
+    [UI_MENU_NOTICE_NOT_OPENED] = "Menu could not open: video memory may be full.",
+    [UI_MENU_NOTICE_CLOSED] = "Menu closed: video memory may be full.",
+    [UI_MENU_NOTICE_RETRY] = "%s: try again · in the launcher, a lower game resolution or upscaling frees memory",
+    [UI_MENU_NOTICE_KEYS] = "Esc or F1",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Fullscreen", [UI_MENU_WINDOWED] = "Windowed", [UI_MENU_FULLSCREEN_MODE] = "Fullscreen", [UI_MENU_FULLSCREEN_DESC] = "Fills the screen with the game; F11 toggles it.",
     [UI_MENU_WINDOW_SIZE] = "Window size", [UI_MENU_WINDOW_SIZE_DESC] = "Size of the game window when not fullscreen.",
@@ -67,9 +73,17 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Automatic takes your screen's "
                                 "size when the graphics card has the memory for it. Higher sizes use more GPU time and "
                                 "video memory; Upscaling (below) is the lighter way to a sharp 4K picture. A 21:9 or "
-                                "32:9 size shows more of the world at the sides, while the HUD and menus stay in the "
-                                "16:9 middle. The window's size is a separate setting.",
+                                "32:9 size shows more of the world at the sides, while the menus stay in the 16:9 "
+                                "middle, and the battle HUD too unless HUD position is Edges. The window's size is a "
+                                "separate setting.",
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatic (%u × %u)",
+    [UI_MENU_HUD_POSITION] = "HUD position",
+    [UI_MENU_HUD_POSITION_DESC] = "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, "
+                                  "as the game draws it. Edges: the hearts, gauges, combo list and hints at the left "
+                                  "edge, the minimap and the item and message windows at the right. Menus, movies and "
+                                  "the names over units stay as they are. A change shows from the next battle. At 16:9 "
+                                  "it changes nothing.",
+    [UI_MENU_HUD_MIDDLE] = "Middle", [UI_MENU_HUD_EDGES] = "Edges",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Above 1920 x 1080 the game needs "
                                 "more video memory and GPU time. A wider size (21:9) widens the camera's view and moves "
@@ -237,7 +251,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MOUSE_SENS] = "Mouse camera sensitivity",
     [UI_MENU_MOUSE_SENS_DESC] = "How fast the mouse turns the camera.",
     [UI_MENU_CAMERA_SPEED] = "Camera speed",
-    [UI_MENU_CAMERA_SPEED_DESC] = "Lower it to turn the camera more slowly with the right stick and the mouse. 100 % is the game's own speed.",
+    [UI_MENU_CAMERA_SPEED_DESC] = "How fast the right stick and the mouse turn the camera. 100 % is the game's own speed, 300 % three times as fast.",
     [UI_MENU_PLAYERS] = "Players and console",
     [UI_BINDS_PLAYER] = "Bindings for",
     [UI_BINDS_PLAYER_DESC] = "Whose buttons the rows below change. Each player has their own bindings, for their keyboard "
@@ -441,6 +455,12 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_ON] = "Вкл.", [UI_MENU_OFF] = "Выкл.", [UI_MENU_AUTO] = "Автоматически",
     [UI_MENU_SET_BY_ENV] = "задано переменной окружения",
     [UI_MENU_SAVE_FAILED] = "не удалось сохранить настройки",
+    [UI_MENU_NOT_OPENED] = "Меню не открылось (видеопамять может быть заполнена): Esc, F1 или две средние кнопки геймпада вместе — ещё раз; память освободит меньшее разрешение или апскейлинг",
+    [UI_MENU_CLOSED_UNDRAWN] = "Меню закрылось (видеопамять может быть заполнена): Esc, F1 или две средние кнопки геймпада вместе откроют его снова; память освободит меньшее разрешение или апскейлинг",
+    [UI_MENU_NOTICE_NOT_OPENED] = "Меню не открылось: видеопамять может быть заполнена.",
+    [UI_MENU_NOTICE_CLOSED] = "Меню закрылось: видеопамять может быть заполнена.",
+    [UI_MENU_NOTICE_RETRY] = "%s: ещё раз · в лаунчере память освободит меньшее разрешение или апскейлинг",
+    [UI_MENU_NOTICE_KEYS] = "Esc или F1",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Полный экран", [UI_MENU_WINDOWED] = "В окне", [UI_MENU_FULLSCREEN_MODE] = "Полный экран", [UI_MENU_FULLSCREEN_DESC] = "Игра на весь экран; F11 переключает режим.",
     [UI_MENU_WINDOW_SIZE] = "Размер окна", [UI_MENU_WINDOW_SIZE_DESC] = "Размер окна игры вне полноэкранного режима.",
@@ -465,8 +485,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. «Автоматически» берёт размер вашего "
                                 "экрана, если у видеокарты хватает памяти. Большие размеры требуют больше времени GPU и "
                                 "видеопамяти; «Апскейлинг» (ниже) — более лёгкий путь к чёткой картинке 4K. Размер "
-                                "21:9 или 32:9 показывает больше мира по бокам, а HUD и меню остаются в центральной "
-                                "части 16:9. Размер окна задаётся отдельно.",
+                                "21:9 или 32:9 показывает больше мира по бокам, а меню остаются в центральной части "
+                                "16:9, боевой интерфейс тоже, если «Положение HUD» не «По краям». Размер окна задаётся "
+                                "отдельно.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
                                 "видеопамяти и времени GPU. Более широкий размер (21:9) расширяет обзор камеры и "
@@ -600,7 +621,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MOUSE_SENS] = "Чувствительность мыши",
     [UI_MENU_MOUSE_SENS_DESC] = "Как быстро мышь поворачивает камеру.",
     [UI_MENU_CAMERA_SPEED] = "Скорость камеры",
-    [UI_MENU_CAMERA_SPEED_DESC] = "Уменьшите, чтобы правый стик и мышь поворачивали камеру медленнее. 100 % — скорость самой игры.",
+    [UI_MENU_CAMERA_SPEED_DESC] = "Как быстро правый стик и мышь поворачивают камеру. 100 % — скорость самой игры, 300 % — в три раза быстрее.",
     [UI_MENU_PLAYERS] = "Игроки и консоль",
     [UI_BINDS_PLAYER] = "Назначения для",
     [UI_BINDS_PLAYER_DESC] = "Чьи кнопки меняют строки ниже. У каждого игрока свои назначения; выберите эту строку, чтобы "
@@ -771,6 +792,13 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OV_UNMEASURED] = "Нет замера",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Автоматически (%u × %u)",
+    [UI_MENU_HUD_POSITION] = "Положение HUD",
+    [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9 (21:9, 32:9). «В центре»: боевой интерфейс в центральной части "
+                                  "16:9, как его рисует игра. «По краям»: сердца, шкалы, список комбо и подсказки у "
+                                  "левого края, мини-карта и окна предметов и сообщений у правого. Меню, ролики и имена "
+                                  "над отрядами не меняются. Изменение видно со следующей битвы. При 16:9 ничего не "
+                                  "меняется.",
+    [UI_MENU_HUD_MIDDLE] = "В центре", [UI_MENU_HUD_EDGES] = "По краям",
     [UI_MENU_TEMPORAL] = "Апскейлинг",
     [UI_MENU_TEMPORAL_DESC] = "Собирает 3D-картинку из нескольких кадров: края чище, а при желании 3D-сцена рисуется в меньшем "
         "разрешении и увеличивается обратно ради скорости. AMD FSR работает на большинстве видеокарт. Для "
@@ -844,6 +872,12 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_AUTO] = "自动",
     [UI_MENU_SET_BY_ENV] = "由环境变量指定",
     [UI_MENU_SAVE_FAILED] = "无法保存设置",
+    [UI_MENU_NOT_OPENED] = "菜单无法打开（显存可能已满）：按 Esc、F1 或同时按手柄中间的两个键重试；降低游戏分辨率或使用超分辨率可释放显存",
+    [UI_MENU_CLOSED_UNDRAWN] = "菜单已关闭（显存可能已满）：按 Esc、F1 或同时按手柄中间的两个键重新打开；降低游戏分辨率或使用超分辨率可释放显存",
+    [UI_MENU_NOTICE_NOT_OPENED] = "菜单无法打开：显存可能已满。",
+    [UI_MENU_NOTICE_CLOSED] = "菜单已关闭：显存可能已满。",
+    [UI_MENU_NOTICE_RETRY] = "%s：重试 · 在启动器中降低游戏分辨率或使用超分辨率可释放显存",
+    [UI_MENU_NOTICE_KEYS] = "Esc 或 F1",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "显示模式",
     [UI_MENU_WINDOWED] = "窗口",
@@ -873,7 +907,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 #if RT_TARGET_HWAOI
     [UI_MENU_OUTPUT_RES_DESC] = "游戏绘制画面与界面的尺寸。“自动”会在显卡显存足够时采用屏幕的尺寸。更高的尺寸会占用更多 "
                                 "GPU 时间和显存；下方的“超分辨率”是获得清晰 4K 画面更省资源的方式。21:9 或 32:9 "
-                                "尺寸会在两侧显示更多场景，HUD 与菜单保持在中间的 16:9 区域。窗口大小可单独设置。",
+                                "尺寸会在两侧显示更多场景，菜单保持在中间的 16:9 区域，战斗界面也是如此，除非“HUD 位置”设为“边缘”。"
+                                "窗口大小可单独设置。",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "设置游戏画面与界面的绘制尺寸。高于 1920 x 1080 会增加显存与 GPU 开销。21:9 等宽屏比例会扩大视野并将 HUD 移到屏幕角落，16:10 等较高比例会将 HUD 移向上下边缘。",
 #endif
@@ -1003,7 +1038,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MOUSE_SENS] = "鼠标镜头灵敏度",
     [UI_MENU_MOUSE_SENS_DESC] = "调整鼠标控制镜头的转动速度。",
     [UI_MENU_CAMERA_SPEED] = "镜头速度",
-    [UI_MENU_CAMERA_SPEED_DESC] = "调低后，右摇杆和鼠标转动镜头会更慢。100 % 为游戏原本的速度。",
+    [UI_MENU_CAMERA_SPEED_DESC] = "右摇杆和鼠标转动镜头的速度。100 % 为游戏原本的速度，300 % 为其三倍。",
     [UI_MENU_PLAYERS] = "玩家与主机",
     [UI_BINDS_PLAYER] = "配置玩家",
     [UI_BINDS_PLAYER_DESC] = "每个玩家都有独立的键鼠和手柄绑定。左右切换可选择要修改的玩家。",
@@ -1271,6 +1306,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OV_UNMEASURED] = "暂无测量数据",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "自动（%u × %u）",
+    [UI_MENU_HUD_POSITION] = "HUD 位置",
+    [UI_MENU_HUD_POSITION_DESC] = "用于比 16:9 更宽的屏幕（21:9、32:9）。居中：战斗界面位于 16:9 的中间，与游戏原本一致。边缘：心形、量表、连招列表和提示在左边缘，小地图以及道具和消息窗口在右边缘。菜单、影片和单位上方的名称保持不变。更改从下一场战斗开始生效。16:9 时没有任何变化。",
+    [UI_MENU_HUD_MIDDLE] = "居中", [UI_MENU_HUD_EDGES] = "边缘",
     [UI_MENU_TEMPORAL] = "超分辨率",
     [UI_MENU_TEMPORAL_DESC] = "用多帧画面重建 3D 画面：边缘更干净；也可以用较低的 3D 分辨率渲染再放大，换取更高的速度。AMD FSR 适用于大多数显卡。NVIDIA DLSS 需要 RTX 显卡。",
     [UI_MENU_TEMPORAL_OFF] = "关闭",
@@ -1363,6 +1401,12 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_ON] = "Attivo", [UI_MENU_OFF] = "Disattivato", [UI_MENU_AUTO] = "Automatico",
     [UI_MENU_SET_BY_ENV] = "impostato da una variabile d'ambiente",
     [UI_MENU_SAVE_FAILED] = "impossibile salvare le impostazioni",
+    [UI_MENU_NOT_OPENED] = "Il menu non si è aperto (la memoria video potrebbe essere piena): Esc, F1 o i due tasti centrali del controller insieme riprovano; una risoluzione più bassa o l'upscaling liberano memoria",
+    [UI_MENU_CLOSED_UNDRAWN] = "Il menu si è chiuso (la memoria video potrebbe essere piena): Esc, F1 o i due tasti centrali del controller insieme lo riaprono; una risoluzione più bassa o l'upscaling liberano memoria",
+    [UI_MENU_NOTICE_NOT_OPENED] = "Il menu non si è aperto: la memoria video potrebbe essere piena.",
+    [UI_MENU_NOTICE_CLOSED] = "Il menu si è chiuso: la memoria video potrebbe essere piena.",
+    [UI_MENU_NOTICE_RETRY] = "%s: riprova · nel launcher, una risoluzione più bassa o l'upscaling liberano memoria",
+    [UI_MENU_NOTICE_KEYS] = "Esc o F1",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Schermo intero", [UI_MENU_WINDOWED] = "Finestra",
     [UI_MENU_FULLSCREEN_MODE] = "Schermo intero",
@@ -1388,8 +1432,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Automatica usa quella del tuo "
                                 "schermo se la scheda video ha la memoria che serve. Dimensioni maggiori usano più tempo "
                                 "GPU e memoria video; Upscaling (sotto) è il modo più leggero per un'immagine 4K nitida. "
-                                "Una dimensione 21:9 o 32:9 mostra più mondo ai lati, mentre HUD e menu restano nella "
-                                "parte centrale 16:9. La dimensione della finestra è un'impostazione a parte.",
+                                "Una dimensione 21:9 o 32:9 mostra più mondo ai lati, mentre i menu restano nella "
+                                "parte centrale 16:9, e l'HUD di battaglia anche, se Posizione dell'HUD non è Ai bordi. "
+                                "La dimensione della finestra è un'impostazione a parte.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Oltre 1920 x 1080 serve più "
                                 "memoria video e tempo GPU. Un formato più largo (21:9) amplia la visuale e sposta "
@@ -1499,8 +1544,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MOUSE_SENS] = "Sensibilità del mouse",
     [UI_MENU_MOUSE_SENS_DESC] = "Velocità con cui il mouse muove la telecamera.",
     [UI_MENU_CAMERA_SPEED] = "Velocità della telecamera",
-    [UI_MENU_CAMERA_SPEED_DESC] = "Abbassala per girare la telecamera più lentamente con lo stick destro e il mouse. 100 % è "
-                                  "la velocità del gioco.",
+    [UI_MENU_CAMERA_SPEED_DESC] = "Quanto velocemente lo stick destro e il mouse girano la telecamera. 100 % è la velocità "
+                                  "del gioco, 300 % il triplo.",
     [UI_MENU_PLAYERS] = "Giocatori e console", [UI_BINDS_PLAYER] = "Comandi per",
     [UI_BINDS_PLAYER_DESC] = "Di quale giocatore cambiano i comandi qui sotto. Ogni giocatore ha assegnazioni proprie "
                              "per tastiera e controller; cambia questa riga con sinistra o destra per scegliere il giocatore.",
@@ -1690,6 +1735,13 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_OV_UNMEASURED] = "Non misurato",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatica (%u × %u)",
+    [UI_MENU_HUD_POSITION] = "Posizione dell'HUD",
+    [UI_MENU_HUD_POSITION_DESC] = "Su uno schermo più largo di 16:9 (21:9, 32:9). Al centro: l'HUD di battaglia nella "
+                                  "parte centrale 16:9, come lo disegna il gioco. Ai bordi: cuori, indicatori, lista "
+                                  "delle combo e suggerimenti al bordo sinistro, la minimappa e le finestre degli "
+                                  "oggetti e dei messaggi a quello destro. Menu, filmati e nomi sopra le unità restano "
+                                  "come sono. Un cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
+    [UI_MENU_HUD_MIDDLE] = "Al centro", [UI_MENU_HUD_EDGES] = "Ai bordi",
     [UI_MENU_SCENE_SHARP] = "Nitidezza propria del gioco (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Se la nitidezza propria del gioco resta attiva mentre lavora FSR 4. Automatico la spegne (ci "
         "pensa FSR 4); Del gioco la mantiene; un numero ne imposta l'intensità.",

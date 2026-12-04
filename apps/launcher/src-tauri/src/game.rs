@@ -146,7 +146,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     let log2 = log.try_clone().map_err(|e| LaunchError::Other(e.to_string()))?;
 
     let mut cmd = Command::new(&exe);
-    cmd.arg("--play-experimental").current_dir(&bin);
+    paths::pc_env(&mut cmd).arg("--play-experimental").current_dir(&bin);
     // Values that would lock a row of the in-game menu are left to hwaoi.ini, except fullscreen in Big Picture mode.
     for setting in ["INPUT_SCRIPT", "INPUT_RECORD", "INPUT_FEED", "XLATE_ID", "PIPE_SYNC", "PIPE_SKIP", "PIPE_PREBUILD"] {
         for prefix in ["HWAOI_", "DKB_", "TOTK_"] {

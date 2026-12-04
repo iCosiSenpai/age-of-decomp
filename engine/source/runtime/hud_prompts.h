@@ -26,3 +26,12 @@ int hud_prompts_draw(uint8_t *blocks, uint32_t w, uint32_t h, const InputPromptS
 // The same for a sheet by its number: 0 the atlas, 1 the HUD's sheet, 2 the skill wheel's, 3 the three-disc wheels,
 // 4 the second skill wheel sheet (the last two are 2048 x 1024 as the HUD's).
 int hud_prompts_draw_sheet(int sheet, uint8_t *blocks, const InputPromptState *in, const char *mode);
+// The tutorials' pictures (1024 x 512, a screenshot with the game's button discs in it): how many the table knows, the
+// discs of one (x, y and r in 1/16 texel, the Switch button, the colours of the disc, its sign and around it, RGB 5:6:5,
+// then 1 for a letter without a disc; 0 when i is past its last), and the discs of one drawn into blocks of that size
+// for a state of the devices. Returns how many it drew.
+int hud_prompts_shot_count(void);
+int hud_prompts_shot_marks(int shot, int i, uint16_t out[8]);
+int hud_prompts_draw_shot(int shot, uint8_t *blocks, const InputPromptState *in, const char *mode);
+// Sixteen colours through a BC3 block's colour half and back, as the tutorials' discs are stored (0..255).
+void hud_prompts_colour_block(const float in[16][3], float out[16][3]);

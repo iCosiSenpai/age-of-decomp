@@ -10,7 +10,11 @@
   import Toggle from './Toggle.svelte';
   import Slider from './Slider.svelte';
 
-  let { s }: { s: CatalogSetting } = $props();
+  // brief: the label, the help's first sentence and the control (Home's quick settings: the rest stays on the setting's
+  // own page)
+  let { s, brief = false }: { s: CatalogSetting; brief?: boolean } = $props();
+  // the help's first sentence (Latin or CJK full stop), for brief rows
+  const firstSentence = (text: string) => text.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/)?.[0] ?? text;
 
   let value = $derived(app.value(s));
   let off = $derived(app.inactive(s));
@@ -51,8 +55,8 @@
       {#if s.restart}<span class="badge" title={tr('Applies the next time the game starts')}>{tr('restart')}</span>{/if}
       {#if changed}<span class="changed" title={tr('Changed from the default')}></span>{/if}
     </div>
-    <p class="help">{trc(s.help)}</p>
-    {#if s.tip}<p class="tip"><Icon name="info" size={16} /> {trc(s.tip)}</p>{/if}
+    <p class="help">{brief ? firstSentence(trc(s.help)) : trc(s.help)}</p>
+    {#if s.tip && !brief}<p class="tip"><Icon name="info" size={16} /> {trc(s.tip)}</p>{/if}
   </div>
   <div class="control">
     {#if s.kind === 'toggle'}

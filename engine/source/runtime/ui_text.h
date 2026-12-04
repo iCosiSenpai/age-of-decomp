@@ -20,6 +20,12 @@ typedef enum {
     UI_MENU_ON, UI_MENU_OFF, UI_MENU_AUTO,
     UI_MENU_SET_BY_ENV,       // note on a setting an environment variable fixes
     UI_MENU_SAVE_FAILED,
+    UI_MENU_NOT_OPENED,
+    UI_MENU_CLOSED_UNDRAWN,
+    UI_MENU_NOTICE_NOT_OPENED,   // the notice in the picture (menu.cpp notice_draw): what happened
+    UI_MENU_NOTICE_CLOSED,
+    UI_MENU_NOTICE_RETRY,        // %s = UI_MENU_NOTICE_KEYS or the gamepad's Minus + Plus
+    UI_MENU_NOTICE_KEYS,
     UI_MENU_VERSION,          // Project title and compiler version, beside the title
     UI_MENU_PAGE_SCREEN, UI_MENU_PAGE_GAME, UI_MENU_PAGE_SOUND, UI_MENU_PAGE_CONTROLS, UI_MENU_PAGE_MENU,
     UI_MENU_PAGE_ADVANCED,
@@ -40,6 +46,7 @@ typedef enum {
     UI_MENU_GRAPHICS,         // group heading over the resolution rows
     UI_MENU_OUTPUT_RES, UI_MENU_OUTPUT_RES_DESC,
     UI_MENU_OUTPUT_RES_AUTO,   // "Automatic (%u × %u)": the size the automatic choice gives on this PC
+    UI_MENU_HUD_POSITION, UI_MENU_HUD_POSITION_DESC, UI_MENU_HUD_MIDDLE, UI_MENU_HUD_EDGES,   // TOTK_HUD_POSITION
     UI_MENU_RENDER_SCALE, UI_MENU_RENDER_SCALE_DESC, UI_MENU_RENDER_SCALE_GAME,
     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR,
     // The rows only AMD FSR has
@@ -104,7 +111,7 @@ typedef enum {
     UI_MENU_CONFIRM_BUTTON, UI_MENU_CONFIRM_BUTTON_DESC,
     UI_MENU_STICK_DEADZONE, UI_MENU_STICK_DEADZONE_DESC,
     UI_MENU_MOUSE_SENS, UI_MENU_MOUSE_SENS_DESC,
-    UI_MENU_CAMERA_SPEED, UI_MENU_CAMERA_SPEED_DESC,   // TOTK_CAMERA_SPEED (ov_input.c camera_scaled)
+    UI_MENU_CAMERA_SPEED, UI_MENU_CAMERA_SPEED_DESC,   // TOTK_CAMERA_SPEED (ov_input.c camera_rate)
 
     // Controls tab: players (co-op) and console mode
     UI_MENU_PLAYERS, UI_MENU_CONSOLE_MODE, UI_MENU_CONSOLE_MODE_DESC, UI_MENU_CONSOLE_DOCKED, UI_MENU_CONSOLE_HANDHELD,

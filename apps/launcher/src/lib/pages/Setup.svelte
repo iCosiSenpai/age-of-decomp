@@ -102,7 +102,7 @@
     submitting = true;
     try {
       app.launcher = await api.setGame(nup, updateNup, dlcNup, output);
-      app.prepare = { running: true, stage: 1, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null };
+      app.prepare = { running: true, stage: 1, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null, code: null };
       step = 4;
       await api.startPrepare();
     } catch (e) {
@@ -145,18 +145,24 @@
   }
   let pct = $derived(Math.round(app.prepare.fraction * 100));
   let diskOk = $derived(disk ? disk.free_gb >= NEED_GB : true);
+
+  // The game is built and only the saves set aside wait to go back (prepare.rs put_back_before_ready): amber, its own
+  // caption, not the red of a failed build (round 7 of the 2026-12-03 audit).
+  let savesWait = $derived(app.prepare.result === 'error' && app.prepare.code === 'saves-not-back');
+  // built, the saves waiting: the stepper ticks Build and shows Done in amber (round 10 of the 2026-12-03 audit)
+  let shownStep = $derived(savesWait && step === 4 ? 5 : step);
 </script>
 
 <section class="setup">
   <ol class="stepper" aria-label={tr('Setup steps')}>
     {#each STEPS as label, i (label)}
-      <li class:done={i < step} class:current={i === step}>
-        <span class="num">{#if i < step}<Icon name="check" size={14} />{:else}{i + 1}{/if}</span>
+      <li class:done={i < shownStep} class:current={i === shownStep} class:warn={savesWait && i === shownStep}>
+        <span class="num">{#if i < shownStep}<Icon name="check" size={14} />{:else}{i + 1}{/if}</span>
         <span class="lbl">{label}</span>
       </li>
     {/each}
   </ol>
-  <div class="steptrack"><div class="stepfill" style:width="{(step / (STEPS.length - 1)) * 100}%"></div></div>
+  <div class="steptrack"><div class="stepfill" style:width="{(shownStep / (STEPS.length - 1)) * 100}%"></div></div>
 
   <div class="panel card">
     {#if step === 0 && stale}
@@ -174,7 +180,7 @@
       <ul class="facts">
         <li><Icon name="file" size={18} /> {tr('You need your game as a .nup file with update 1.0.3 (NCM 196608), dumped from your own console.')}</li>
         <li><Icon name="disk" size={18} /> {tr('About {gb} GB free on the drive you choose; about 10 minutes on a fast PC.', { gb: NEED_GB })}</li>
-        <li><Icon name="bolt" size={18} /> {tr('Your game file is only read, never changed. Keep it where it is: the game reads from it.')}</li>
+        <li><Icon name="file" size={18} /> {tr('Your game file is only read, never changed. Keep it where it is: the game reads from it.')}</li>
       </ul>
       <h3 class="sec">{tr('This PC')}</h3>
       <div class="reqs">
@@ -282,14 +288,14 @@
         <button class="btn primary" data-autofocus disabled={!diskOk || !output} onclick={startBuild}><Icon name="bolt" size={18} /> {tr('Build the game')}</button>
       </div>
     {:else if step === 4}
-      <h2>{tr('Building')}</h2>
+      <h2>{savesWait ? tr('Built') : tr('Building')}</h2>
       <div class="overall">
         <div class="pct">{pct}%</div>
         <div class="bar-wrap">
-          <ProgressBar label={tr('Overall progress')} value={app.prepare.fraction} tone={app.prepare.result === 'error' ? 'err' : app.prepare.result === 'done' ? 'ok' : 'focus'} />
+          <ProgressBar label={tr('Overall progress')} value={app.prepare.fraction} tone={savesWait ? 'warn' : app.prepare.result === 'error' ? 'err' : app.prepare.result === 'done' ? 'ok' : 'focus'} />
           <div class="times faint">
-            <span>{tr(PREPARE_STAGES[app.prepare.stage - 1]?.label ?? '')}</span>
-            <span>{tr('Elapsed')} {fmt(app.prepare.elapsed)} · {tr('Left')} {fmt(app.prepare.eta)}</span>
+            <span>{savesWait ? tr('Built: the saves wait to go back') : tr(PREPARE_STAGES[app.prepare.stage - 1]?.label ?? '')}</span>
+            {#if !savesWait}<span>{tr('Elapsed')} {fmt(app.prepare.elapsed)} · {tr('Left')} {fmt(app.prepare.eta)}</span>{/if}
           </div>
         </div>
       </div>
@@ -307,7 +313,14 @@
           </li>
         {/each}
       </ol>
-      {#if app.prepare.result === 'error'}
+      {#if savesWait}
+        <!-- Round 9 of the 2026-12-03 audit: the path can be selected and its folder opened -->
+        <div class="result warn">
+          <Icon name="warn" size={20} />
+          <span class="msg">{app.prepare.error}</span>
+          <button class="btn" onclick={() => api.openFolder('kept').catch(() => {})}><Icon name="folder" size={16} /> {tr('Open the folder')}</button>
+        </div>
+      {:else if app.prepare.result === 'error'}
         <div class="result bad"><Icon name="warn" size={20} /> {app.prepare.error ?? tr('The build stopped.')}</div>
       {:else if app.prepare.result === 'cancelled'}
         <div class="result warn"><Icon name="warn" size={20} /> {tr('Stopped. Finished steps are kept: continuing picks up from there.')}</div>
@@ -321,7 +334,7 @@
           <button class="btn danger" onclick={() => api.cancelPrepare()}>{tr('Stop')}</button>
         {:else}
           <button class="btn ghost" onclick={() => (step = 3)}><Icon name="back" size={18} /> {tr('Back')}</button>
-          <button class="btn primary" data-autofocus onclick={startBuild}><Icon name="refresh" size={18} /> {tr('Continue the build')}</button>
+          <button class="btn primary" data-autofocus onclick={startBuild}><Icon name="refresh" size={18} /> {savesWait ? tr('Put the saves back') : tr('Continue the build')}</button>
         {/if}
       </div>
     {:else}
@@ -385,6 +398,11 @@
     border-color: var(--focus);
     color: var(--focus);
     box-shadow: 0 0 0 4px var(--focus-soft);
+  }
+  .stepper li.warn .num {
+    border-color: var(--warn);
+    color: var(--warn);
+    box-shadow: 0 0 0 4px var(--warn-soft);
   }
   .stepper li.done {
     color: var(--text-dim);
@@ -564,6 +582,17 @@
   .result.warn {
     background: var(--warn-soft);
     color: var(--warn);
+  }
+  /* the icon keeps its size beside a message of several lines (round 9) */
+  .result :global(svg) {
+    flex-shrink: 0;
+  }
+  .result .msg {
+    flex: 1;
+    user-select: text;
+  }
+  .result .btn {
+    flex: none;
   }
   .checking {
     display: flex;

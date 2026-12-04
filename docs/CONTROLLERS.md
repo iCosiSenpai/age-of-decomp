@@ -47,9 +47,27 @@ SDL's own HIDAPI drivers talk to the pads.
   table), apart from the battle's, and only those two change places (engine: the generated patch set
   `hwaoi_confirm`, switched by `runtime/input.c` `input_confirm_bottom`). The menus' button guide follows: its
   confirm and back icons change places (the guide's battle entries, dodge and special attack, keep theirs), and the
-  pictures then show the buttons that do it. Texts that name a battle button (tutorials, the controls list) keep the
-  game's icons, which are the battle buttons. Age of Decomp's own menu confirms with the same button. A guide already
-  on screen when the device changes keeps its icons until the screen is opened again.
+  pictures then show the buttons that do it. The Options' Controls panel puts Choose and Back beside the buttons that
+  do them (the game places each label by the button of its action, `main+155c6ac`, which then answers 9 with the
+  button of 10 and the other way), and the map's Enter hint beside a place shows the confirm button (GitHub #18).
+  Texts that name a battle button (tutorials, the controls list) keep the game's icons, which are the battle buttons.
+  Age of Decomp's own menu confirms with the same button. A guide already on screen when the device changes keeps its
+  icons until the screen is opened again.
+- **Battle buttons of their own**: `BATTLE_A`, `BATTLE_B`, `BATTLE_X`, `BATTLE_Y`, `BATTLE_L`, `BATTLE_R`, `BATTLE_ZL`,
+  `BATTLE_ZR` (Controls, advanced: special move, dodge, strong attack, attack, L, special actions, block, ZR), each
+  `same` (default) or the game button `a b x y l r zl zr` that does that battle action instead, named where a Switch
+  controller has it (GitHub #20). Only battle moves: the game's battle actions (rows of its button table in the groups
+  0x2d and 0x2f) read their button through a table the runtime writes (`runtime/ov_input.c` `battle_table`, patch set
+  `hwaoi_battle`, switched on only while a value is not `same`); menus, the map and the bindings of the device's
+  buttons to game buttons stay as they are. A button that another battle action keeps does both, so moving dodge to
+  R wants special actions moved too (`BATTLE_B=r BATTLE_R=zr`). The pictures that only battle uses follow
+  (`runtime/hud_prompts.c` `plan_battle`: the battle HUD's sheet and the skill wheel's sheet, where a moved button's
+  disc gets the picture of the button that does its actions, as drawn for the device, or the game's own look when it
+  keeps the game's pictures); the glyph set, which the menus share, keeps every button's own picture, and so do the
+  camp's three-disc wheels and the second wheel sheet. The battle's list of hints names the moved button: the game's
+  guides read their icon codes at main+15d641c through two tables (patch set `hwaoi_guide`, `runtime/ov_input.c`
+  `guide_icons`), the battle's for the labels only battle guides show and the menus' for the rest, which also turns
+  the menus' confirm and back icons (`CONFIRM_BUTTON`).
 - **Mapping tools** (DS4Windows, DSX, Steam Input, reWASD, JoyToKey): they can send keys or mouse motion while the pad
   is used, for a touchpad, a gyro mouse or a button mapped to a key. Those keys must not make the keyboard the device
   in use, or the menus' confirm and the pictures would flip back to the keyboard's at every press (GitHub #18). The
@@ -79,6 +97,15 @@ SDL's own HIDAPI drivers talk to the pads.
     device used last.
   - Each texture is known by its SHA-256, so only this game version's are touched (`sheets` in `hud_prompts.c`,
     with the place of every picture; `engine/source/tests/hwaoi/test_hud_prompts.py` draws them without the game).
+  - The tutorials' pictures are screenshots of the game (1024 x 512, the picture in a 768 x 432 corner) with its
+    button discs in them: the hints' cream discs, the item bar's dark discs, the skill wheel's, the combo list's, a
+    menu's plus, the character wheel's arrow disc, and the HUD's group of four, where the buttons without a skill are
+    letters without a disc. `runtime/hud_prompts_shots.h` lists 159 of them, each language's, by the SHA-256 of their
+    blocks, with 543 discs and 82 plain letters: centre, radius, the button, and the colours of the disc, its sign and
+    around it, measured in the game's own pictures by a search of every tutorial picture of the player's dump
+    (TUTORIAL-SHOTS research tools; nothing of the pictures is in the repository). A disc to draw again is painted over
+    in colour, its blocks encoded again. Not done yet: the shoulder buttons' rounded boxes (ZR on an item, L and R),
+    the skill wheel when all four of its letters are dim, and pictures of a whole controller.
 - **Players**: `PLAYER1_DEVICE` / `PLAYER2_DEVICE` = `auto | keyboard | none | pad:<SDL GUID>:<k>`, k counting the
   connected pads of that GUID from 0 (`runtime/input.c` `pad_value`). Launchers up to 0.1.2 counted from 1: the game
   still finds the pad such a value meant when it is the last of its model. The launcher's *Controls* page shows each

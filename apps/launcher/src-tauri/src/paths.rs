@@ -130,6 +130,32 @@ pub fn game_logs_dir(output: &Path) -> PathBuf {
     output.join("logs")
 }
 
+/// Gives a program the launcher starts (the game, the setup, the PC's opener and browser) the environment the PC had.
+/// The Linux AppImage's AppRun points GTK, GIO and GdkPixbuf at the window's own libraries in usr/ (#51) and names
+/// what it changed in `AOD_WINDOW_ENV`, with each value the PC had in `AOD_PC_<name>`; a program of the PC's would
+/// otherwise load modules built for another GLib and GTK. Nothing changes where AppRun did not start the launcher.
+pub fn pc_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    if let Ok(names) = std::env::var("AOD_WINDOW_ENV") {
+        for name in names.split_whitespace() {
+            let saved = format!("AOD_PC_{name}");
+            match std::env::var_os(&saved) {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+            cmd.env_remove(saved);
+        }
+        cmd.env_remove("AOD_WINDOW_ENV");
+    }
+    cmd
+}
+
+/// The player's RomFS mods, `<game>/mods/<name>/romfs/<the game's file paths>` (GitHub #67). The engine's
+/// `runtime/romfs.c` finds this folder by itself, three levels above the game's program (`mods_dir` in hwaoi.ini
+/// names another one, or `0` turns mods off); the setup keeps one made before the first build.
+pub fn game_mods_dir(output: &Path) -> PathBuf {
+    output.join("mods")
+}
+
 /// A local timestamp-free, sortable stamp for file names (seconds since the Unix epoch).
 pub fn stamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

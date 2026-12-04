@@ -710,6 +710,57 @@ static int copy_decoded_astc(VkExec *ex, const p_copy_t2t *p) {
     return 1;
 }
 
+// Two textures over the same guest storage resolve to one image, so a texture copy can name one image on both sides.
+// Vulkan forbids a copy or blit whose source and destination regions share memory (VUID-vkCmdCopyImage-pRegions-00124,
+// VUID-vkCmdBlitImage-pRegions-00217); the validation layer reported HWAoI's copy of a whole 1920x1080 texture onto
+// itself in the training field. Each side's own extent: a blit's destination may differ in size.
+static int regions_share_memory(const Sub *s, const Sub *d) {
+    if (s->img->image != d->img->image || s->level != d->level) return 0;
+    VkImageSubresourceLayers sl = sub_layers(s), dl = sub_layers(d);
+    VkOffset3D so = sub_offset(s), dof = sub_offset(d);
+    VkExtent3D se = sub_extent(s), de = sub_extent(d);
+    return sl.baseArrayLayer < dl.baseArrayLayer + dl.layerCount && dl.baseArrayLayer < sl.baseArrayLayer + sl.layerCount &&
+           so.x < dof.x + (int64_t)de.width && dof.x < so.x + (int64_t)se.width &&
+           so.y < dof.y + (int64_t)de.height && dof.y < so.y + (int64_t)se.height &&
+           so.z < dof.z + (int64_t)de.depth && dof.z < so.z + (int64_t)se.depth;
+}
+
+// The source region copied into a new image of its own, which the copy then reads instead (*image, *layers, *offset
+// name it). The image goes once the GPU is done with this submission. 0 when it cannot be made.
+static int stage_source(VkExec *ex, const Sub *s, VkImage *image, VkImageSubresourceLayers *layers, VkOffset3D *offset) {
+    int is3d = s->img->type == VK_IMAGE_TYPE_3D;
+    VkExtent3D e = sub_extent(s);
+    VkImageSubresourceLayers sl = sub_layers(s);
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = s->img->type,
+                            .format = s->img->format, .extent = e, .mipLevels = 1,
+                            .arrayLayers = is3d ? 1 : sl.layerCount, .samples = s->img->samples,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage tmp;
+    VmaAllocation alloc;
+    if (vmaCreateImage(vk_ctx()->vma, &ci, &ai, &tmp, &alloc, NULL) != VK_SUCCESS) return 0;
+    VkImageSubresourceLayers tl = {sl.aspectMask, 0, 0, sl.layerCount};
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = tmp,
+                                .subresourceRange = {sl.aspectMask, 0, 1, 0, tl.layerCount}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                           .pImageMemoryBarriers = &ib};
+    vkCmdPipelineBarrier2(ex->cb, &di);
+    VkImageCopy cp = {sl, sub_offset(s), tl, {0, 0, 0}, e};
+    vkCmdCopyImage(ex->cb, s->img->image, VK_IMAGE_LAYOUT_GENERAL, tmp, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    ex->recorded++;
+    vk_exec_barrier(ex);   // the staged texels are visible to the copy that reads them
+    vk_defer_image(tmp, alloc);
+    *image = tmp, *layers = tl, *offset = (VkOffset3D){0, 0, 0};
+    return 1;
+}
+
 static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     if (combined_depth_stencil(p->src) || combined_depth_stencil(p->dst)) {
         depth_copy_diag(ex, "T2T", "src", p->src, &p->sv, p->has_sv, &p->sr, p->flags, 0);
@@ -732,23 +783,41 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
         return;
     }
     VkImageSubresourceLayers sl = sub_layers(&s), dl = sub_layers(&d);
+    VkImage simg = s.img->image;
+    VkOffset3D so = sub_offset(&s);
     vk_exec_pass_end(ex);
     vk_exec_barrier(ex);
+    if (regions_share_memory(&s, &d)) {
+        VkOffset3D dof = sub_offset(&d);
+        if (same_size && sl.baseArrayLayer == dl.baseArrayLayer && sl.layerCount == dl.layerCount && so.x == dof.x &&
+            so.y == dof.y && so.z == dof.z) {
+            // Every texel onto itself: the copy changes nothing (the console's copy engine leaves the memory as it
+            // is). The destination texture still counts as written by the GPU, as after the copy.
+            warn_once(W_OVERLAP, "a texture copied onto itself (two textures over one image, %ux%u): nothing to copy",
+                      s.w, s.h);
+            vk_texture_gpu_written(p->dst);
+            return;
+        }
+        if (!stage_source(ex, &s, &simg, &sl, &so)) {
+            warn_once(W_OVERLAP, "a texture copy within one image could not stage its source: skipped");
+            return;
+        }
+    }
     if (s.img->samples > 1 && d.img->samples == 1) {
-        VkImageResolve rv = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
-        vkCmdResolveImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+        VkImageResolve rv = {sl, so, dl, sub_offset(&d), sub_extent(&s)};
+        vkCmdResolveImage(ex->cb, simg, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
     } else if (same_size && same_format) {
-        VkImageCopy cp = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
-        vkCmdCopyImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        VkImageCopy cp = {sl, so, dl, sub_offset(&d), sub_extent(&s)};
+        vkCmdCopyImage(ex->cb, simg, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
     } else {   // scaled or converting copy: nearest, or linear when asked for (colour only)
         int is3d = s.img->type == VK_IMAGE_TYPE_3D;
         VkImageBlit bl = {.srcSubresource = sl, .dstSubresource = dl};
-        bl.srcOffsets[0] = sub_offset(&s);
-        bl.srcOffsets[1] = (VkOffset3D){s.x + (int32_t)s.w, s.y + (int32_t)s.h, is3d ? s.z + (int32_t)s.nz : 1};
+        bl.srcOffsets[0] = so;
+        bl.srcOffsets[1] = (VkOffset3D){so.x + (int32_t)s.w, so.y + (int32_t)s.h, is3d ? so.z + (int32_t)s.nz : 1};
         bl.dstOffsets[0] = sub_offset(&d);
         bl.dstOffsets[1] = (VkOffset3D){d.x + (int32_t)d.w, d.y + (int32_t)d.h, is3d ? d.z + (int32_t)d.nz : 1};
         int linear = (p->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && s.aspect == VK_IMAGE_ASPECT_COLOR_BIT;
-        vkCmdBlitImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+        vkCmdBlitImage(ex->cb, simg, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     ex->recorded++;

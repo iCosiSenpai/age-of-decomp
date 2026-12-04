@@ -27,6 +27,42 @@ def bundle_fixture(root: Path, **extra) -> None:
     (root / "bundle.json").write_text(json.dumps(info), encoding="utf-8")
 
 
+def translator_fixture(root: Path, xlate: Path) -> dict:
+    """A translator build in xlate from a made-up engine at root, with a complete and true build report (what
+    engine.translator_stale reads); called again, it puts every source and file back as built."""
+    tools = root / "tools"
+    patches = tools / "xlate/hwaoi-patches"
+    patches.mkdir(parents=True, exist_ok=True)
+    (root / "tests").mkdir(exist_ok=True)
+    sources = {tools / "build_xlate_hwaoi.py": "# builder\n", tools / "xlate_smoke.py": "# smoke\n",
+               root / "tests/typed_storage_address_probe.cs": "// probe\n",
+               tools / "build_xlate.py": "def identity(defined_float_minmax=False):\n    return 'upstream-1'\n",
+               patches / "0001-a.patch": "one", patches / "0002-b.patch": "two"}
+    for p in patches.glob("*.patch"):
+        p.unlink()
+    for p, text in sources.items():
+        p.write_text(text)
+    (xlate / "lib").mkdir(parents=True, exist_ok=True)
+    for p in (xlate / "lib").iterdir():
+        p.unlink()
+    (xlate / "totk_xlate").write_bytes(b"apphost")
+    (xlate / "lib/Ryujinx.Graphics.Shader.dll").write_bytes(b"shader dll")
+
+    def sha(p):
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    report = {"status": "pass",
+              "inputs": {"builder_sha256": sha(tools / "build_xlate_hwaoi.py"),
+                         "smoke_source_sha256": sha(tools / "xlate_smoke.py"),
+                         "typed_storage_probe_sha256": sha(root / "tests/typed_storage_address_probe.cs"),
+                         "upstream_source_identity": "upstream-1", "defined_float_minmax": False,
+                         "hwaoi_patches": [{"name": p.name, "sha256": sha(p)} for p in sorted(patches.glob("*.patch"))]},
+              "deployment_files": {p.relative_to(xlate).as_posix(): sha(p) for p in xlate.rglob("*")
+                                   if p.is_file() and p.name != "build-report.json"}}
+    (xlate / "build-report.json").write_text(json.dumps(report))
+    return report
+
+
 class StageGuardTests(unittest.TestCase):
     def test_dirty_engine_is_refused_before_stage_is_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,6 +77,75 @@ class StageGuardTests(unittest.TestCase):
                     engine.cmd_stage(SimpleNamespace(allow_dirty=False))
             self.assertEqual(sentinel.read_text(), "keep")
 
+    def test_a_translator_built_from_other_sources_is_refused_before_stage_is_removed(self):
+        """engine.translator_stale: the build report's digests against the sources and the deployed files (2026-12-03:
+        a translator of 2026-11-21, from patch 0003 as it was before 0.3.9, was staged and called ok; the third audit
+        round: a report with the patch list alone passed whatever the builder was, a changed or removed DLL passed, and
+        a report that was a list stopped stage with a trace)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tc, xlate, stage = root / "tc", root / "xlate", root / "stage"
+            for tool in ("python/bin/python3", "llvm/bin/clang"):
+                (tc / tool).parent.mkdir(parents=True, exist_ok=True)
+                (tc / tool).touch()
+            report = translator_fixture(root, xlate)
+            patches = root / "tools/xlate/hwaoi-patches"
+            stage.mkdir()
+            (stage / "keep").write_text("keep")
+            with patch.object(engine, "ENGINE", root), patch.object(engine, "TC", tc), \
+                    patch.object(engine, "XLATE_OUT", xlate), patch.object(engine, "XLATE_EXE", "totk_xlate"), \
+                    patch.object(engine, "STAGE", stage), patch.object(engine, "WIN", False), \
+                    patch.object(engine, "git", return_value=SimpleNamespace(stdout="")):
+                self.assertEqual(engine.translator_stale(), "")
+
+                def stale_and_refused(expected):
+                    self.assertIn(expected, engine.translator_stale())
+                    with self.assertRaises(SystemExit):
+                        engine.cmd_stage(SimpleNamespace(allow_dirty=False))
+
+                def restore():
+                    translator_fixture(root, xlate)
+                    self.assertEqual(engine.translator_stale(), "")
+
+                (patches / "0002-b.patch").write_text("two, changed")
+                (patches / "0003-c.patch").write_text("new")
+                self.assertEqual(engine.translator_stale(), "0002-b.patch, 0003-c.patch")
+                (patches / "0003-c.patch").unlink()
+                restore()
+                (root / "tools/build_xlate_hwaoi.py").write_text("# another builder\n")
+                stale_and_refused("build_xlate_hwaoi.py")
+                restore()
+                (root / "tools/build_xlate.py").write_text("def identity(defined_float_minmax=False):\n    return 'other'\n")
+                stale_and_refused("the upstream translator sources")
+                restore()
+                (xlate / "lib/Ryujinx.Graphics.Shader.dll").write_bytes(b"another dll")
+                stale_and_refused("its files (lib/Ryujinx.Graphics.Shader.dll)")
+                restore()
+                (xlate / "lib/Ryujinx.Graphics.Shader.dll").unlink()
+                stale_and_refused("its files (lib/Ryujinx.Graphics.Shader.dll)")
+                restore()
+                (xlate / "lib/extra.dll").write_bytes(b"not built")
+                stale_and_refused("its files (lib/extra.dll)")
+                (xlate / "lib/extra.dll").unlink()
+                restore()
+                # A report without one of the fields the check needs, or of another kind: not proven either.
+                for key in ("builder_sha256", "upstream_source_identity", "hwaoi_patches"):
+                    partial = json.loads(json.dumps(report))
+                    del partial["inputs"][key]
+                    (xlate / "build-report.json").write_text(json.dumps(partial))
+                    stale_and_refused("without the sources and files")
+                for other in ([], {"status": "pass", "inputs": report["inputs"]}, "pass"):
+                    (xlate / "build-report.json").write_text(json.dumps(other))
+                    stale_and_refused("build report")
+                # A build that stopped before its report, or left half of it: not proven to come from these sources.
+                for text in (None, '{"status": "pass", "inp'):
+                    if text is None:
+                        (xlate / "build-report.json").unlink()
+                    else:
+                        (xlate / "build-report.json").write_text(text)
+                    stale_and_refused("no complete build report")
+            self.assertEqual((stage / "keep").read_text(), "keep")
+
     def test_allowed_dirty_engine_is_recorded_in_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -48,8 +153,7 @@ class StageGuardTests(unittest.TestCase):
             for tool in ("python/bin/python3", "llvm/bin/clang", "bin/ninja"):   # the Linux bundle's whole compiler
                 (tc / tool).parent.mkdir(parents=True, exist_ok=True)
                 (tc / tool).touch()
-            xlate.mkdir()
-            (xlate / "totk_xlate").touch()
+            translator_fixture(root, xlate)
             with patch.object(engine, "ENGINE", root), patch.object(engine, "TC", tc), \
                     patch.object(engine, "XLATE_OUT", xlate), patch.object(engine, "XLATE_EXE", "totk_xlate"), \
                     patch.object(engine, "STAGE", stage), patch.object(engine, "WIN", False), \

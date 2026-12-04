@@ -184,10 +184,24 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
-// Before the device exists (the automatic game resolution, resolution.c): the device-local memory of the card the
-// runtime would take, by pick_device's preference (TOTK_GPU_INDEX, TOTK_GPU_NAME, a discrete card first), through a
-// short-lived instance without extensions. 0 when Vulkan lists no usable device.
+// The device-local memory of the card the game uses, for the automatic game resolution (resolution.c). Once the device
+// exists it is that card's, read from what pick_device queried. Before it (the start), the card the runtime would take,
+// by pick_device's preference (TOTK_GPU_INDEX, TOTK_GPU_NAME, a discrete card first), through a short-lived instance
+// without extensions. Never that instance beside the game's device: the in-game menu asks while the game runs (its
+// Display page names what Automatic picks), and a second instance made and destroyed on the present thread then ended
+// the game inside AMD's driver, amdvlk64.dll on 'vk present' right after "menu: open" (GitHub #71), after a 1.4 s
+// stall. 0 when Vulkan lists no usable device.
 int vk_probe_memory(uint64_t *mib, int *discrete) {
+    if (g_vk.phys && g_vk.mem_props.memoryHeapCount) {
+        uint64_t local = 0;
+        for (uint32_t h = 0; h < g_vk.mem_props.memoryHeapCount; h++)
+            if ((g_vk.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                g_vk.mem_props.memoryHeaps[h].size > local)
+                local = g_vk.mem_props.memoryHeaps[h].size;
+        *mib = local >> 20;
+        *discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        return 1;
+    }
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = RT_GAME_TITLE,
                              .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -481,6 +495,9 @@ static int create_device(void) {
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    // Required by Vulkan 1.3 and enabled with the rest of the supported chain: the translator makes KIL a demote to a
+    // helper invocation, as the hardware runs it (translator patch 0005, GitHub #55).
+    g_vk.has_demote = c->f13.shaderDemoteToHelperInvocation;
     {
         const char *e = cfg_get("TOTK_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;
@@ -548,9 +565,27 @@ VkResult vk_device_idle(VkDevice device) { return aod_fg_wait_idle(device); }
 
 static long g_errors_total;     // outlives the device so the probe can print it after vk_shutdown
 
+// Set when a shutdown wait failed with the device still there (gfx_window_release_vk, destroy_all): the GPU may still
+// use any object, so none of them, nor the device and its instance, is destroyed; the process's end frees them.
+static int g_keep_objects;
+void vk_device_keep_objects(void) { g_keep_objects = 1; }
+
 static void destroy_all(void) {
     gfx_window_release_vk();
-    if (g_vk.device) vk_device_idle(g_vk.device);
+    if (g_vk.device && !g_keep_objects) {
+        VkResult idle = vk_device_idle(g_vk.device);
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+            rt_log("vk: the device did not go idle at shutdown (%d): its objects are left to the process's end", (int)idle);
+            g_keep_objects = 1;
+        }
+    }
+    if (g_vk.device && g_keep_objects) {   // Age of Decomp: before, everything was destroyed whatever the wait said
+        vk_headroom_stop();   // its thread ends; the reserve it holds is no GPU work's
+        g_errors_total += g_vk.validation_errors;
+        memset(&g_vk, 0, sizeof g_vk);
+        g_keep_objects = 0;   // a device made later (the probes) starts with its own
+        return;
+    }
     if (g_dlss) aod_dlss_shutdown(), g_dlss = 0;   // Streamline goes before the device it was given
     if (g_vk.device) vk_clear_shutdown(g_vk.device);
     if (g_vk.device) vk_astc_release();
@@ -643,7 +678,11 @@ void vk_device_fault_report(VkResult r) {
     uint64_t binary = n.vendorBinarySize;
     n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
     if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
-    if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
+    if (q == VK_SUCCESS && (!ai || !vi)) {
+        // Age of Decomp: no memory for the details: the counts alone, and no loop over arrays that were not made
+        rt_log("vk: device fault: %u address infos, %u vendor infos (no memory to read them)", n.addressInfoCount,
+               n.vendorInfoCount);
+    } else if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
         rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
     } else {
         rt_log("vk: device fault: \"%s\" (%u address infos, %u vendor infos, vendor binary %llu bytes)", info.description,

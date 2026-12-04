@@ -53,6 +53,7 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 #define WND_STYLE WS_OVERLAPPEDWINDOW
 #define WM_APP_SETTINGS (WM_APP + 1)
 #define WM_APP_FULLSCREEN (WM_APP + 2)   // the fullscreen setting, held back until the window is first activated
+#define WM_APP_TITLE (WM_APP + 3)        // gfx_window_note: the title follows g_note
 
 static WINDOWPLACEMENT g_saved_place = {sizeof g_saved_place};   // the window behind fullscreen (window thread)
 
@@ -153,6 +154,28 @@ void gfx_window_request_close(void) {
     if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 }
 
+static PlatMutex g_note_lock = PLAT_MUTEX_INIT;
+static char g_note[512];   // g_note_lock: gfx_window_note's text, "" for none
+void gfx_window_note(const char *note) {
+    plat_mutex_lock(&g_note_lock);
+    snprintf(g_note, sizeof g_note, "%s", note ? note : "");
+    plat_mutex_unlock(&g_note_lock);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP_TITLE, 0, 0);
+}
+static void apply_title(HWND h) {   // window thread
+    char title[640];
+    plat_mutex_lock(&g_note_lock);
+    int noted = g_note[0] != 0;
+    snprintf(title, sizeof title, noted ? "%s - %s" : "%s", RT_GAME_TITLE, g_note);
+    plat_mutex_unlock(&g_note_lock);
+    wchar_t w[640];
+    if (MultiByteToWideChar(CP_UTF8, 0, title, -1, w, 640)) SetWindowTextW(h, w);
+    if (noted) {   // a note: the taskbar button flashes too (round 7: the title is not seen in fullscreen)
+        FLASHWINFO fw = {.cbSize = sizeof fw, .hwnd = h, .dwFlags = FLASHW_TRAY, .uCount = 3};
+        FlashWindowEx(&fw);
+    }
+}
+
 // ---- refresh rate of the window's monitor (TOTK_FPS_LIMIT=display), measured when the window opens, lands on another
 // monitor or the display mode changes (gfx_window_set_refresh keeps it). QueryDisplayConfig gives the exact rational
 // rate (59.94, 143.998); EnumDisplaySettings' whole hertz is the fallback.
@@ -219,6 +242,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_APP_SETTINGS:
         apply_settings(h);
+        return 0;
+    case WM_APP_TITLE:
+        apply_title(h);
         return 0;
     case WM_APP_FULLSCREEN:
         if (cfg_fullscreen() && !is_fullscreen(h)) {

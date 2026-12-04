@@ -156,14 +156,78 @@ set hwaoi_confirm TOTK_CONFIRM_SWAP 0
 # Flag-free, as the generator wants (the original writes no flags): 1 in w8 only for 9 and 10 through clz of
 # (action - 9) >> 1, then w1 ^= 3.
 site hwaoi_confirm main 0141ded4 51000428 12001c28 51002508 53017d08 5ac01108 53057d08 2a080508 4a080021 51000428
-# The menus' button guide follows (same set). main+15d52c0 writes a guide's text ("\u3000<label>^NN", NN the icon:
-# ^00 = A, ^01 = B in every text of the game, battle's too) from three data tables: the guide's row (16 bytes: icon
-# ids in bytes 1..6, item ids in 7..12), the item's row (8 bytes: its label in byte 0) and the icon's row (4 bytes:
-# the icon code in byte 0). At main+15d641c it reads the icon code, with the label in w28 and w9..w11 free. The
-# replacement swaps ^00 and ^01 except for the two battle labels the guides show with them, 16 (dodge, B) and 62
-# (special attack, A): so "Choose^00 Back^01" become "Choose^01 Back^00" and the pictures (hud_prompts.c: the device's
-# buttons bound to A and B) show the bottom button for confirm. Flag-free.
-site hwaoi_confirm main 015d641c 39400108 39400108 53017d09 5ac01129 53057d29 521c038a 5ac0114a 53057d4a 521f138b 5ac0116b 53057d6b 2a0b014a 0a2a0129 4a090108
+# The button guides follow the menus' confirm and the battle's own buttons (set hwaoi_guide; GitHub #18 and #20).
+# main+15d52c0 writes a guide's text ("　<label>^NN", NN the icon: ^00 A, ^01 B, ^02 X, ^03 Y, ^04 L, ^07 R,
+# ^05 ZL, ^08 ZR in every text of the game, battle's too) from three data tables: the guide's row (16 bytes: icon ids
+# in bytes 1..6, item ids in 7..12), the item's row (8 bytes: its label in byte 0) and the icon's row (4 bytes: the
+# icon code in byte 0). At main+15d641c it reads the icon code, with the label in w28 and w9..w11 free. The
+# replacement reads the code through one of two 256-byte tables the runtime writes (ov_input.c guide_icons): the
+# battle's (page +0x600) for the labels only battle guides show (16 dodge, 20, 36, 58 block, 62 special move,
+# 65 special actions, 89; the byte of the label at page +0x400 is 1), else the menus' (page +0x500). The menus' swaps
+# ^00 and ^01 while they confirm with the bottom button ("Choose^00 Back^01" become "Choose^01 Back^00", and the
+# pictures, hud_prompts.c, show the bottom button for confirm); the battle's gives a moved battle button the code of
+# the button that does it (BATTLE_A=r: "^00 Special move" becomes "^07 Special move"). The set is on while either
+# changes something. Flag-free.
+set hwaoi_guide TOTK_GUIDE_ICONS 0
+site hwaoi_guide main 015d641c 39400108 39400108 @page:x9 91100129 12001f8a 386a492a 91040129 8b0a2129 38684928
+# The world map's hints by its cursor ("^00~0~Enter" beside a place, GitHub #18) are not the guide's: main+18eaa1c
+# writes each with main+15621ec(icon, &label), which puts "　^NN" before the label, once with icon 0 (A) and once
+# with 0x27. The five `mov w0, wzr` that give it icon 0 (each followed only by that call, no branch between) give 1
+# (B) instead, so the hint shows the bottom button that confirms while the set is on.
+site hwaoi_confirm main 018eb224 2a1f03e0 52800020
+site hwaoi_confirm main 018eb304 2a1f03e0 52800020
+site hwaoi_confirm main 018eb4a0 2a1f03e0 52800020
+site hwaoi_confirm main 018eb974 2a1f03e0 52800020
+site hwaoi_confirm main 018ebc28 2a1f03e0 52800020
+# The controls panels (Options > Controls, GitHub #18: "^00 Choose ^01 Back" beside the drawn controller's buttons)
+# place each label by its action's button: main+18159bc walks a table of {action, second action, label} rows (the
+# menus' rows: {9, 0, 18 Choose}, {10, 0, 2 Back}) and asks main+155c6ac(action) for the button that action is on
+# (main+141ea94: the bound key code, else table #46's row), whose pane takes the label. main+155c6ac answers 9 with
+# the button of 10 and the other way, like the button check above, so each label goes beside the button that does it.
+# Its other callers (main+15c1b4c, 18c9780, 18ca214) ask it for the same reason. The replacement of `mov w19, w0`
+# (w8 is written next by main+141ea94's first instruction) is the check's flag-free swap, then the original.
+site hwaoi_confirm main 0155c6bc 2a0003f3 51002408 53017d08 5ac01108 53057d08 2a080508 4a080000 2a0003f3
+
+# Battle buttons of their own (set hwaoi_battle; Age of Decomp, GitHub #20). The battle player's command mask
+# (main+f3f594) asks the button check main+141debc for the rows of table #46's battle groups 0x2d (17..26 X A B Y L R ZL
+# ZR LS RS, 59..66) and 0x2f (81..89): 19 B dodge, 18 A special move, 59 Y attack, 60 X strong attack, 64 R the
+# abilities' modifier, 21 L / 23 ZL, 24 ZR. At main+141dfa4 the check loads the row's pad button (byte 0, an index into the key
+# codes at main+235a950: 6 X, 7 B, 8 Y, 9 A, 10 L, 11 R, 12 ZL, 13 ZR, 14 LS, 15 RS); for a row of group 0x2d or 0x2f
+# the replacement reads that index through 32 bytes at page +0x200 instead (ov_input.c battle_table: identity but for
+# the battle buttons the player moved), so dodge can be on R while the menus keep B for back. Flag-free (the original
+# writes no flags); w10 and w11 are free there (next written at main+141e020, read only after).
+set hwaoi_battle TOTK_BATTLE_BINDS 0
+site hwaoi_battle main 0141dfa4 394002a9 394002a9 394006aa 5100b54a 121e794a 5ac0114a 53057d4a @page:x11 9108016b 3869496b 4b09016b 1b0a2569
+
+# Camera speed (set hwaoi_camera_speed; Age of Decomp, GitHub #19). The game's input layer (main+141ed60) keeps each
+# stick clamped to [-1, 1] at +0xbc8..+0xbd4 of a player's 0xbe0-byte block (main+141f000..141f1f4), so a stick past
+# full deflection turns the camera no faster. The battle cameras (main+1eb85cc, main+1ecd65c) ask main+1e9d320 for the
+# horizontal turn and main+1e9d700 for the vertical one, each with the turn rate in s0 (their rate table times the
+# player's factor at +0x388); each reader takes the right stick as round(-127 x), gives nothing up to 68 of 127, ramps
+# to 1 at 127 and returns that times the rate. The rate is multiplied by the float at page +0x220 where each reader
+# saves it (`fmov s9, s0` / `fmov s8, s0`), so every deflection and the mouse turn the camera that many times as fast;
+# the game's dead zone and ramp stay. x9 and s1 are written before they are read there on every path. Flag-free.
+set hwaoi_camera_speed TOTK_CAMERA_SPEED_PATCH 0
+site hwaoi_camera_speed main 01e9d348 1e204009 @page:x9 bd422121 1e210809
+site hwaoi_camera_speed main 01e9d72c 1e204008 @page:x9 bd422121 1e210808
+
+# The battle HUD at the screen's edges (set hwaoi_hud_edges; Age of Decomp, GitHub #44). A layout pane's matrix is built
+# once, when its layout is built, by its vtable's +0x1a0 (main+affbc0): it takes the pane's own translation (its SRT
+# at [+0xe8] +0x30) and adds the offset of its anchor in the parent, from the anchor byte +0x10d (high nibble x: 0 the
+# parent's left edge, 1 its centre, 2 its right edge) and the parent's size (+0xf0); at main+affe80 the anchor's x is
+# in s3. The battle screen's parts (hearts, gauges, the combo list and its hints, the item windows, ...) are the 59
+# children of one NULL_root of 1920x1080 (name hash 3a8b6d26 at +0xc0, child count +0x40), all anchored at its centre
+# with offsets of up to 960: on a wider canvas they stay in its 16:9 middle. The minimap is a layout of its own: its
+# frames (NULL_minimap_l and _s, at x 750) are children of a NULL_all_inout (hash 7585dfb3) with 11 children, the only
+# one in a battle. The replacement adds dx to the anchor for a child of either parent whose visual centre (x + (1 -
+# own anchor nibble, +0x10c) * width / 2) is more than T to the right, and -dx when more than T to the left; a part
+# nearer the centre (the pause screen's minimap) stays. Page +0x700: dx = (canvas width - 1920) / 2 in canvas units
+# (res_hud_live; 0 at 16:9 and with HUD_POSITION=middle), T = 300, the steepness of the step (1e4), then the two
+# parents' name hashes and child counts. Children of a moved part, and the sub-layout a part shows, follow its matrix.
+# x9, x11..x14 and s16..s19 are free there (written before they are read in the rest of the function).
+# Flag-free (fminnm/fmaxnm clamps). Applies when a layout is built, so from the next battle.
+set hwaoi_hud_edges TOTK_HUD_EDGES 0
+site hwaoi_hud_edges main 00affe80 6e0c04a3 @page:x11 911c016b b940c149 b940414c b940116d 4a0d012d b940156e 4a0e018e 2a0e01ad 5ac011ad 53057dad b940196e 4a0e0129 b9401d6e 4a0e018c 2a0c0129 5ac01129 53057d29 2a0d0129 1e220132 bd400173 1e330a52 f940766c bd403190 79c1e26c 1e220191 3944326c 53047d8c 5280002d 4b0c01ac 1e220193 1e310a73 1e2c1011 1f114270 bd400571 1e313a13 1e312a10 bd400971 1e310a73 1e318a10 1e2e1011 1e317a73 1e317a10 2f00e411 1e316a73 1e316a10 1e303a73 1f120e63 6e0c04a3
 
 # The Sync Strike close-up (set hwaoi_display; Age of Decomp). The close-up draws two characters' hands into targets of
 # its own whose size comes from the game's data: 1600x900, the console's scene. With a larger scene its post-processing
@@ -237,3 +301,22 @@ site fov main 002cf234 bd5f1e80 bd5f1e80 @page:x8 bd403d01 1e210800
 site fov main 002e74bc bd5f1e60 bd5f1e60 @page:x9 f94003aa f940054a f9406d2b cb0b014a d280ec8c cb0a018c aa0a018c d37ffd8c 91038129 bc6c7931 1e310800
 site fov main 002cf474 bd5f2260 bd5f2260 @page:x9 bd403d30 1e300908
 site fov main 0084acf8 bd414a60 bd414a60 @page:x9 f94003aa f940054a f940692b ca0b014c cb0c03ed aa0d018c d37ffd8c 91038129 bc6c7931 1e310800
+
+# Cheats (GitHub #65), each off unless its setting is on.
+# Infinite rupees (set aod_cheat_rupees, CHEAT_RUPEES): the rupees are a u32 at +8 of the player's data record, which
+# every change reaches through the same chain (a table of records, +0x10, two loads) and clamps to 9,999,999
+# (0x98967f): 15 inlined changes in main, 6 that add (`add w9, w9, wN`) and these 9 that take (`subs w9, w9, wN`, a
+# floor at 0, the cap, then `str w9, [x8, #8]`). The set leaves out their store, so spending keeps the rupees and
+# earning still adds. Found 2026-12-04: the menu's Materiali tab reads the u32 at that place (a memory bisection on the
+# default save copy, 3164 rupees), and the cap constant led to the 15 places (main+1453a6c compares the same field with
+# a price before a purchase).
+set aod_cheat_rupees TOTK_CHEAT_RUPEES 0
+site aod_cheat_rupees main 0132dbec b9000909 d503201f
+site aod_cheat_rupees main 01451f70 b9000909 d503201f
+site aod_cheat_rupees main 01465698 b9000909 d503201f
+site aod_cheat_rupees main 01465ad8 b9000909 d503201f
+site aod_cheat_rupees main 01471284 b9000909 d503201f
+site aod_cheat_rupees main 01471ed4 b9000909 d503201f
+site aod_cheat_rupees main 014726d4 b9000909 d503201f
+site aod_cheat_rupees main 0147bcf8 b9000909 d503201f
+site aod_cheat_rupees main 014fdbcc b9000909 d503201f
