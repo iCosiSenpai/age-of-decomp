@@ -97,6 +97,15 @@ SDL's own HIDAPI drivers talk to the pads.
     device used last.
   - Each texture is known by its SHA-256, so only this game version's are touched (`sheets` in `hud_prompts.c`,
     with the place of every picture; `engine/source/tests/hwaoi/test_hud_prompts.py` draws them without the game).
+  - The tutorials' pictures are screenshots of the game (1024 x 512, the picture in a 768 x 432 corner) with its
+    button discs in them: the hints' cream discs, the item bar's dark discs, the skill wheel's, the combo list's, a
+    menu's plus, the character wheel's arrow disc, and the HUD's group of four, where the buttons without a skill are
+    letters without a disc. `runtime/hud_prompts_shots.h` lists 159 of them, each language's, by the SHA-256 of their
+    blocks, with 543 discs and 82 plain letters: centre, radius, the button, and the colours of the disc, its sign and
+    around it, measured in the game's own pictures by a search of every tutorial picture of the player's dump
+    (TUTORIAL-SHOTS research tools; nothing of the pictures is in the repository). A disc to draw again is painted over
+    in colour, its blocks encoded again. Not done yet: the shoulder buttons' rounded boxes (ZR on an item, L and R),
+    the skill wheel when all four of its letters are dim, and pictures of a whole controller.
 - **Players**: `PLAYER1_DEVICE` / `PLAYER2_DEVICE` = `auto | keyboard | none | pad:<SDL GUID>:<k>`, k counting the
   connected pads of that GUID from 0 (`runtime/input.c` `pad_value`). Launchers up to 0.1.2 counted from 1: the game
   still finds the pad such a value meant when it is the last of its model. The launcher's *Controls* page shows each

@@ -4,10 +4,16 @@
 //   hud_prompts_fixture <font.ttf> <mode> <out.pgm> [keyboard] [family=xbox|playstation|nintendo|generic]
 //                       [layout=nintendo|xbox] [labels] [bind:<Switch button>=<pad input>]... [sheet=atlas|hud|wheel|trio|wheel2]
 //                       [battle:<Switch button>=<Switch button>]... (the button that does the first one's battle actions)
-//                       [in=<blocks>] [out=<blocks>]
+//                       [in=<blocks>] [out=<blocks>] [shot=<n>]
+//   hud_prompts_fixture <font.ttf> shots - : every tutorial picture's discs, "mark <shot> <x16> <y16> <r16> <button>
+//                       <disc> <ink> <back> <plain>"
+//   hud_prompts_fixture <font.ttf> colours - : sixteen colours through a BC3 colour block, "error <block> <largest>"
 // sheet: which of the game's three textures to draw into (the default is the atlas). The PGM is the texture's alpha;
 // for the skill wheel's sheet, whose pictures are colour in opaque blocks, the brightness of its colour.
+// shot: tutorial picture n of hud_prompts_shots.h drawn into a grey 1024 x 512 picture (or the blocks of in=); the
+// output is then a PPM of its colours.
 // Prints "drawn <n>" and "patch <0|1>" (hud_prompts_patch on the same bytes before drawing).
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,6 +88,18 @@ static void alpha_of(const uint8_t *block, uint8_t out[16]) {
     }
 }
 
+// A block's colour texels (BC1 with four colours, as in a BC3 block), RGB 0..255.
+static void rgb_of(const uint8_t *block, uint8_t out[16][3]) {
+    unsigned c[4][3];
+    for (int i = 0; i < 2; i++) {
+        unsigned v = (unsigned)(block[8 + 2 * i] | block[9 + 2 * i] << 8), r = v >> 11, g = v >> 5 & 63, b = v & 31;
+        c[i][0] = r << 3 | r >> 2, c[i][1] = g << 2 | g >> 4, c[i][2] = b << 3 | b >> 2;
+    }
+    for (int k = 0; k < 3; k++) c[2][k] = (2 * c[0][k] + c[1][k]) / 3, c[3][k] = (c[0][k] + 2 * c[1][k]) / 3;
+    for (int i = 0; i < 16; i++)
+        for (int k = 0; k < 3; k++) out[i][k] = (uint8_t)c[block[12 + i / 4] >> (2 * (i % 4)) & 3][k];
+}
+
 // The brightness of a block's colour texels (BC1 with four colours, as in a BC3 block): green, 0..255.
 static void colour_of(const uint8_t *block, uint8_t out[16]) {
     unsigned c[4];
@@ -92,6 +110,7 @@ static void colour_of(const uint8_t *block, uint8_t out[16]) {
 
 int main(int argc, char **argv) {
     int W = 1024, H = 1024, colour = 0, sheet = -1;   // sheet: hud_prompts_draw_sheet for the two sheets of the HUD's size
+    int shot = -1;                                    // a tutorial picture (colour 2: the output is its colours)
     if (argc < 4) return 2;
     FILE *f = fopen(argv[1], "rb");
     if (f) {
@@ -103,6 +122,30 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     mode = argv[2];
+    if (!strcmp(mode, "shots")) {
+        uint16_t m[8];
+        for (int k = 0; k < hud_prompts_shot_count(); k++)
+            for (int i = 0; hud_prompts_shot_marks(k, i, m); i++)
+                printf("mark %d %u %u %u %u %u %u %u %u\n", k, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+        return 0;
+    }
+    if (!strcmp(mode, "colours")) {   // two colours, a ramp, a ramp across two colours, sixteen scattered ones
+        unsigned seed = 12345;
+        for (int t = 0; t < 4; t++) {
+            float in[16][3], back[16][3], worst = 0;
+            for (int i = 0; i < 16; i++)
+                for (int k = 0; k < 3; k++) {
+                    seed = seed * 1103515245u + 12345u;
+                    in[i][k] = t == 0 ? (i % 3 ? 240.f - 60 * k : 20.f + 10 * k) : t == 1 ? 16.f * (float)i
+                             : t == 2 ? (float)(40 + 12 * i) * (k == 1 ? .5f : 1.f) : (float)(seed >> 16 & 255);
+                }
+            hud_prompts_colour_block(in, back);
+            for (int i = 0; i < 16; i++)
+                for (int k = 0; k < 3; k++) worst = fabsf(in[i][k] - back[i][k]) > worst ? fabsf(in[i][k] - back[i][k]) : worst;
+            printf("error %d %.1f\n", t, (double)worst);
+        }
+        return 0;
+    }
     const char *in = NULL, *out = NULL;
     int layout = -1, labels = 0;
     state.keyboard = 0, state.family = PAD_FAMILY_GENERIC;
@@ -135,6 +178,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "sheet=wheel")) W = 2048, H = 512, colour = 1;
         else if (!strcmp(a, "sheet=trio")) W = 2048, H = 1024, colour = 1, sheet = 3;
         else if (!strcmp(a, "sheet=wheel2")) W = 2048, H = 1024, colour = 1, sheet = 4;
+        else if (!strncmp(a, "shot=", 5)) W = 1024, H = 512, colour = 2, shot = atoi(a + 5);
         else if (!strncmp(a, "in=", 3)) in = a + 3;
         else if (!strncmp(a, "out=", 4)) out = a + 4;
         else return 2;
@@ -155,18 +199,38 @@ int main(int argc, char **argv) {
         f = fopen(in, "rb");
         if (!f || fread(blocks, 1, bytes, f) != bytes) return 2;
         fclose(f);
+    } else if (shot >= 0) {   // an opaque grey picture: RGB 5:6:5 0x8410 everywhere
+        for (size_t b = 0; b < bytes; b += 16) blocks[b] = blocks[b + 1] = 255, blocks[b + 8] = blocks[b + 10] = 0x10,
+                                              blocks[b + 9] = blocks[b + 11] = 0x84;
     }
     memcpy(before, blocks, bytes);
     uint32_t gen = 0;
     int patched = hud_prompts_patch(blocks, bytes, (uint32_t)W, (uint32_t)H, &gen);
     if (!patched && memcmp(before, blocks, bytes)) return 3;   // not the game's texture: not a byte may change
-    int drawn = patched ? -1 : sheet >= 0 ? hud_prompts_draw_sheet(sheet, blocks, &state, mode)
-                                          : hud_prompts_draw(blocks, (uint32_t)W, (uint32_t)H, &state, mode);
+    int drawn = patched ? -1 : shot >= 0 ? hud_prompts_draw_shot(shot, blocks, &state, mode)
+              : sheet >= 0 ? hud_prompts_draw_sheet(sheet, blocks, &state, mode)
+                           : hud_prompts_draw(blocks, (uint32_t)W, (uint32_t)H, &state, mode);
     printf("patch %d\ndrawn %d\n", patched, drawn);
     if (out) {
         f = fopen(out, "wb");
         if (!f || fwrite(blocks, 1, bytes, f) != bytes) return 2;
         fclose(f);
+    }
+    if (colour == 2) {   // the colours as a PPM
+        uint8_t *rgb = malloc(bytes * 3);
+        if (!rgb) return 2;
+        for (int by = 0; by < H / 4; by++)
+            for (int bx = 0; bx < W / 4; bx++) {
+                uint8_t c[16][3];
+                rgb_of(blocks + ((size_t)by * (size_t)(W / 4) + (size_t)bx) * 16, c);
+                for (int i = 0; i < 16; i++) memcpy(rgb + ((size_t)(by * 4 + i / 4) * (size_t)W + (size_t)(bx * 4 + i % 4)) * 3, c[i], 3);
+            }
+        f = fopen(argv[3], "wb");
+        if (!f) return 2;
+        fprintf(f, "P6\n%d %d\n255\n", W, H);
+        fwrite(rgb, 1, bytes * 3, f);
+        fclose(f);
+        return 0;
     }
     uint8_t *seen = malloc(bytes);
     if (!seen) return 2;

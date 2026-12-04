@@ -4,6 +4,7 @@ The real file is compiled with a fixture that stands in for the input, the setti
 empty atlas: no game and no game data. The fixture writes the atlas's alpha as a PGM; the boxes below are where the
 game keeps each picture (the same numbers as the tables in hud_prompts.c).
 """
+import math
 import os
 from pathlib import Path
 import shutil
@@ -58,6 +59,41 @@ WHEEL2 = [(355, 694, "XYB"), (488, 694, "XYA"), (621, 694, "YAB"), (754, 694, "X
 
 def letters_of(wheels):
     return {(n, b): (x + ARM[b][0] - 14, y + ARM[b][1] - 14, 28, 28) for n, (x, y, bs) in enumerate(wheels) for b in bs}
+
+
+# The tutorials' pictures: the Switch buttons a disc may show (input_map.h: A, B, X, Y, plus, up) and the fixture's grey.
+SHOT_BUTTONS = {0: "A", 1: "B", 2: "X", 3: "Y", 10: "PLUS", 13: "UP"}
+SHOT_GREY = (132, 130, 132)   # RGB 5:6:5 0x8410
+
+
+def rgb565(v):
+    r, g, b = v >> 11, v >> 5 & 63, v & 31
+    return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
+
+
+def texel(rgb, x, y):
+    i = (int(y) * 1024 + int(x)) * 3
+    return tuple(rgb[i:i + 3])
+
+
+def near(a, b, tolerance):
+    return max(abs(p - q) for p, q in zip(a, b)) <= tolerance
+
+
+def dist(a, b):
+    return sum((p - q) ** 2 for p, q in zip(a, b))
+
+
+def changed_outside(rgb, boxes):
+    """Texels of a 1024 x 512 picture that are not the fixture's grey, outside these boxes (x0, y0, x1, y1)."""
+    n = 0
+    for y in range(512):
+        row = rgb[y * 3072:(y + 1) * 3072]
+        skip = [(x0, x1) for x0, y0, x1, y1 in boxes if y0 <= y < y1]
+        for x in range(1024):
+            if row[3 * x:3 * x + 3] != bytes(SHOT_GREY) and not any(x0 <= x < x1 for x0, x1 in skip):
+                n += 1
+    return n
 
 
 def compiler():
@@ -328,6 +364,95 @@ class HudPrompts(unittest.TestCase):
         letters = letters_of(TRIO)
         self.assertEqual(trio.part(letters[1, "X"]), trio.part(letters[3, "X"]))   # the same ink (the first wheel's is darker)
         self.assertNotEqual(trio.part(letters[1, "X"]), trio.part(letters[1, "Y"]))
+
+    # ---- the tutorials' pictures (hud_prompts_shots.h): screenshots with the game's button discs in them
+    def shots(self):
+        """Every tutorial picture's discs: {shot: [(x16, y16, r16, button, disc, ink, back, plain), ...]}."""
+        out = subprocess.run([str(self.exe), str(FONT), "shots", "-"], check=True, capture_output=True, text=True).stdout
+        shots = {}
+        for line in out.splitlines():
+            word, shot, *mark = line.split()
+            self.assertEqual(word, "mark")
+            shots.setdefault(int(shot), []).append(tuple(int(v) for v in mark))
+        return shots
+
+    def draw_shot(self, shot, mode, *state):
+        """Picture `shot`'s discs drawn into a grey 1024 x 512 picture: (how many, its RGB texels)."""
+        ppm = Path(self.tmp.name) / "shot.ppm"
+        out = subprocess.run([str(self.exe), str(FONT), mode, str(ppm), f"shot={shot}", *state], check=True,
+                             capture_output=True, text=True).stdout.split()
+        self.assertEqual(out[:2], ["patch", "0"])   # the grey picture is not one of the game's
+        magic, size, depth, texels = ppm.read_bytes().split(b"\n", 3)
+        self.assertEqual((magic, size, depth), (b"P6", b"1024 512", b"255"))
+        return int(out[3]), texels
+
+    def test_every_tutorial_disc_is_a_known_button_inside_its_picture(self):
+        shots = self.shots()
+        self.assertGreaterEqual(len(shots), 100)
+        plain = 0
+        for shot, marks in shots.items():
+            for x, y, r, button, disc, ink, back, flat in marks:
+                with self.subTest(shot=shot, x=x / 16, y=y / 16):
+                    self.assertIn(button, SHOT_BUTTONS)
+                    self.assertTrue(6 * 16 <= r <= 22 * 16)
+                    reach = r // 2 if flat else r   # a plain letter is about half its disc's size
+                    self.assertTrue(reach <= x <= 768 * 16 - reach and reach <= y <= 432 * 16 - reach)   # in the screenshot
+                    self.assertNotEqual(disc, ink)
+                    plain += flat
+        self.assertGreater(plain, 0)   # the HUD's group of four has letters without a disc
+
+    def test_a_pad_draws_the_tutorial_discs_in_their_own_colours(self):
+        shots = self.shots()
+        picked = [0, len(shots) // 2, len(shots) - 1] + [k for k, m in shots.items() if any(b[3] == 10 for b in m)][:1]
+        for shot in picked:
+            marks = shots[shot]
+            for family in ("xbox", "playstation"):
+                with self.subTest(shot=shot, family=family):
+                    drawn, rgb = self.draw_shot(shot, "auto", f"family={family}", "layout=nintendo", "labels")
+                    self.assertEqual(drawn, sum(1 for m in marks if m[3] != 13))   # the arrow discs stay on a pad
+                    for x, y, r, button, disc, ink, back, flat in marks:
+                        if button == 13:
+                            continue
+                        if flat:   # a letter without a disc: its new sign in the letter's colour, around its centre
+                            centre = [texel(rgb, x / 16 + dx, y / 16 + dy) for dx in range(-4, 5) for dy in range(-4, 5)]
+                            self.assertGreaterEqual(sum(1 for c in centre if near(c, rgb565(disc), 48)), 3, (x, y))
+                            continue
+                        cx, cy, r = x / 16, y / 16, r / 16
+                        body = [texel(rgb, cx + .85 * r * math.cos(a / 8 * math.tau), cy + .85 * r * math.sin(a / 8 * math.tau))
+                                for a in range(8)]
+                        self.assertGreaterEqual(sum(1 for c in body if near(c, rgb565(disc), 48)), 6, (x, y))
+                        inner = [texel(rgb, cx + dx, cy + dy) for dx in range(-int(r * .5), int(r * .5) + 1)
+                                 for dy in range(-int(r * .5), int(r * .5) + 1)]
+                        self.assertGreaterEqual(sum(1 for c in inner if dist(c, rgb565(ink)) < dist(c, rgb565(disc))), 3,
+                                                (x, y))   # its sign
+                    touched = [(int(x / 16 - r / 16 - 3) & ~3, int(y / 16 - r / 16 - 3) & ~3,
+                                int(x / 16 + r / 16 + 7) & ~3, int(y / 16 + r / 16 + 7) & ~3) for x, y, r, *_ in marks]
+                    self.assertEqual(changed_outside(rgb, touched), 0)
+
+    def test_the_games_own_buttons_leave_the_tutorials_as_they_are(self):
+        shots = self.shots()
+        for shot in (0, len(shots) - 1):
+            for state in (("game", "family=xbox", "layout=nintendo", "labels"),
+                          ("auto", "family=nintendo", "layout=nintendo", "labels")):
+                with self.subTest(shot=shot, state=state):
+                    drawn, rgb = self.draw_shot(shot, *state)
+                    self.assertEqual(drawn, 0)
+                    self.assertEqual(changed_outside(rgb, []), 0)
+
+    def test_the_keyboard_draws_every_tutorial_disc(self):
+        shots = self.shots()
+        arrows = [k for k, m in shots.items() if any(b[3] == 13 for b in m)]
+        self.assertTrue(arrows)   # the character wheel's arrow disc is in some
+        for shot in (arrows[0], 0):
+            with self.subTest(shot=shot):
+                self.assertEqual(self.draw_shot(shot, "auto", "keyboard")[0], len(shots[shot]))
+
+    def test_a_colour_block_keeps_its_colours(self):
+        out = subprocess.run([str(self.exe), str(FONT), "colours", "-"], check=True, capture_output=True, text=True).stdout
+        worst = {int(line.split()[1]): float(line.split()[2]) for line in out.splitlines()}
+        self.assertLessEqual(worst[0], 8)    # two colours: as they are, but for RGB 5:6:5
+        self.assertLessEqual(worst[1], 45)   # a grey ramp of sixteen: four steps of it
+        self.assertLessEqual(worst[2], 45)
 
     def test_without_a_font_the_shapes_are_still_drawn(self):
         atlas = self.draw("auto", "family=xbox", "layout=xbox", "labels", font=Path(self.tmp.name) / "missing.ttf")

@@ -72,6 +72,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   does not turn the camera until the stick is more than half way, so 60 % turned it far slower than that. Checked here:
   at 200 % one push of the stick turns the camera as far as two pushes at 100 %. Thanks to @The-Gaymer for the request
   (#19). It needs the game built again by this version.
+- The pictures in the game's tutorials show the buttons of the controller you use, or your keys, as the rest of the
+  game does. They are screenshots of the game with its button discs in them: the hints under a menu, the item bar's
+  discs, the skill wheel's, the combo list's, the four buttons beside the HUD's skills. 625 buttons in 159 pictures,
+  every language's, are drawn again in their own colours when a picture is shown. Still Switch buttons there: ZR, L
+  and R in their rounded boxes, and the skill wheel when all four of its letters are faint. Thanks to a player on
+  RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
+  It needs the game built again by this version.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own

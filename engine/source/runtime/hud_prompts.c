@@ -81,7 +81,9 @@ enum { G_FACE = 1, G_SHOULDER, G_MENU, G_LCLICK, G_RCLICK, G_DPAD, G_DIRECTIONS,
 enum { PLAIN = 1 };
 typedef struct { uint16_t x, y, w, h; uint8_t button, native, group, flags; } Cell;
 // The first cells by name, for the other two textures' pictures of the same buttons.
-enum { C_X, C_Y, C_A, C_B, C_L, C_R, C_ZL, C_ZR, C_PLUS_PLAIN, C_MINUS_PLAIN, C_PLUS, C_MINUS, C_LCLICK, C_RCLICK };
+enum { C_X, C_Y, C_A, C_B, C_L, C_R, C_ZL, C_ZR, C_PLUS_PLAIN, C_MINUS_PLAIN, C_PLUS, C_MINUS, C_LCLICK, C_RCLICK,
+       C_DPAD_DOWN, C_DPAD_LEFT, C_DPAD_RIGHT, C_DPAD_UP, C_DIR_DOWN, C_DIR_LEFT, C_DIR_RIGHT, C_DIR_UP,
+       C_ARROW_RIGHT, C_ARROW_DOWN, C_ARROW_UP, C_ARROW_LEFT };
 static const Cell cells[] = {
     {5, 515, 42, 42, B_X, PAD_NORTH, G_FACE, 0},        {59, 515, 42, 42, B_Y, PAD_WEST, G_FACE, 0},
     {923, 479, 42, 42, B_A, PAD_EAST, G_FACE, 0},       {977, 479, 42, 42, B_B, PAD_SOUTH, G_FACE, 0},
@@ -359,12 +361,14 @@ enum { CELL_MAX = 56, SS = 4, BIG = CELL_MAX * SS };   // the tallest picture, a
 typedef struct {
     int w, h;          // texels, multiples of 4, CELL_MAX at most
     float ox, oy;      // the atlas position of its corner
+    int shape_only;    // the cuts are left out: a picture's outline without its sign
     float a[CELL_MAX * CELL_MAX];
 } Canvas;
 
 static float cover(float d) { return d <= -.5f ? 1 : d >= .5f ? 0 : .5f - d; }   // d: distance to the edge, negative inside
 
 static void put(Canvas *c, int x, int y, float v, int cut) {
+    if (cut && c->shape_only) return;
     float *p = &c->a[y * c->w + x];
     *p = cut ? fminf(*p, 1 - v) : fmaxf(*p, v);
 }
@@ -637,6 +641,7 @@ static int canvas_over(Canvas *c, int x, int y, int w, int h, int tw, int th) {
     int x0 = x & ~3, y0 = y & ~3;
     c->ox = (float)x0, c->oy = (float)y0;
     c->w = ((x + w + 3) & ~3) - x0, c->h = ((y + h + 3) & ~3) - y0;
+    c->shape_only = 0;
     memset(c->a, 0, sizeof c->a);
     return x >= 0 && y >= 0 && c->w <= CELL_MAX && c->h <= CELL_MAX && x0 + c->w <= tw && y0 + c->h <= th;
 }
@@ -788,6 +793,165 @@ static int sheet_draw(int sheet, uint8_t *blocks, const Plan *p) {
     }
 }
 
+// ---- the tutorials' pictures: screenshots of the game in play, with its button discs in them
+// A tutorial shows 1024 x 512 textures (BC3, one level) with a 768 x 432 screenshot in their corner. The buttons in
+// them are discs drawn into the photo: the hints' cream discs whose letter is a hole, the item bar's dark discs with a
+// light letter, the combo list's discs, the plus of a menu, and the HUD's group of four, where the buttons without a
+// skill are letters without a disc. hud_prompts_shots.h lists each such picture of game version 196608 (by the SHA-256
+// of its blocks) with its discs: centre, radius, the atlas cell of the Switch button, whether it is a plain letter, and
+// the colours measured there. A disc the plan draws again is painted over in colour: what is around it fills the old
+// disc, then the new picture goes on top, its shape in the disc's colour and its sign in the sign's; a plain letter is
+// painted over in the colour around it and the new sign drawn alone, in the letter's colour. Only the blocks under a
+// disc are encoded again, their colour half: the alpha stays.
+#include "hud_prompts_shots.h"
+
+static void rgb_of565(uint16_t c, float out[3]) {
+    unsigned r = c >> 11, g = c >> 5 & 63, b = c & 31;
+    out[0] = (float)(r << 3 | r >> 2), out[1] = (float)(g << 2 | g >> 4), out[2] = (float)(b << 3 | b >> 2);
+}
+
+static uint16_t rgb_to565(const float c[3]) {
+    long r = lroundf(fminf(255, fmaxf(0, c[0])) * 31 / 255), g = lroundf(fminf(255, fmaxf(0, c[1])) * 63 / 255),
+         b = lroundf(fminf(255, fmaxf(0, c[2])) * 31 / 255);
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+static void palette(uint16_t c0, uint16_t c1, float pal[4][3]) {
+    rgb_of565(c0, pal[0]), rgb_of565(c1, pal[1]);
+    for (int k = 0; k < 3; k++) pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3, pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3;
+}
+
+// A BC3 block's sixteen colours: four from its two endpoints, as BC3 always reads them.
+static void block_colours(const uint8_t *b, float px[16][3]) {
+    float pal[4][3];
+    palette((uint16_t)(b[8] | b[9] << 8), (uint16_t)(b[10] | b[11] << 8), pal);
+    for (int i = 0; i < 16; i++) memcpy(px[i], pal[b[12 + i / 4] >> (2 * (i % 4)) & 3], sizeof px[i]);
+}
+
+// Sixteen colours as a BC3 block's colour half: the endpoints at the two ends of the colours' main axis, then fitted
+// once to the colours that chose each of the four.
+static void block_store_colours(uint8_t *b, const float px[16][3]) {
+    static const float wa[4] = {1, 0, 2.f / 3, 1.f / 3};   // the first endpoint's share in each of the four colours
+    float mean[3] = {0, 0, 0}, cov[6] = {0, 0, 0, 0, 0, 0}, axis[3] = {.577f, .577f, .577f};
+    for (int i = 0; i < 16; i++)
+        for (int k = 0; k < 3; k++) mean[k] += px[i][k] / 16;
+    for (int i = 0; i < 16; i++) {
+        float d0 = px[i][0] - mean[0], d1 = px[i][1] - mean[1], d2 = px[i][2] - mean[2];
+        cov[0] += d0 * d0, cov[1] += d0 * d1, cov[2] += d0 * d2, cov[3] += d1 * d1, cov[4] += d1 * d2, cov[5] += d2 * d2;
+    }
+    for (int it = 0; it < 8; it++) {
+        float v[3] = {cov[0] * axis[0] + cov[1] * axis[1] + cov[2] * axis[2],
+                      cov[1] * axis[0] + cov[3] * axis[1] + cov[4] * axis[2],
+                      cov[2] * axis[0] + cov[4] * axis[1] + cov[5] * axis[2]};
+        float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (n < 1e-6f) break;
+        for (int k = 0; k < 3; k++) axis[k] = v[k] / n;
+    }
+    float lo = 1e9f, hi = -1e9f, e[2][3];
+    for (int i = 0; i < 16; i++) {
+        float t = (px[i][0] - mean[0]) * axis[0] + (px[i][1] - mean[1]) * axis[1] + (px[i][2] - mean[2]) * axis[2];
+        lo = fminf(lo, t), hi = fmaxf(hi, t);
+    }
+    for (int k = 0; k < 3; k++) e[0][k] = mean[k] + axis[k] * hi, e[1][k] = mean[k] + axis[k] * lo;
+    uint16_t c0 = 0, c1 = 0;
+    int idx[16];
+    for (int pass = 0; pass < 2; pass++) {
+        float pal[4][3];
+        c0 = rgb_to565(e[0]), c1 = rgb_to565(e[1]);
+        palette(c0, c1, pal);
+        for (int i = 0; i < 16; i++) {
+            float best = 1e30f;
+            for (int j = 0; j < 4; j++) {
+                float d = 0;
+                for (int k = 0; k < 3; k++) d += (px[i][k] - pal[j][k]) * (px[i][k] - pal[j][k]);
+                if (d < best) best = d, idx[i] = j;
+            }
+        }
+        if (pass) break;
+        float aa = 0, ab = 0, bb = 0, ax[3] = {0, 0, 0}, bx[3] = {0, 0, 0};
+        for (int i = 0; i < 16; i++) {
+            float a = wa[idx[i]], w = 1 - a;
+            aa += a * a, ab += a * w, bb += w * w;
+            for (int k = 0; k < 3; k++) ax[k] += a * px[i][k], bx[k] += w * px[i][k];
+        }
+        float det = aa * bb - ab * ab;
+        if (fabsf(det) < 1e-6f) break;   // every colour chose one endpoint: they stay
+        for (int k = 0; k < 3; k++) e[0][k] = (bb * ax[k] - ab * bx[k]) / det, e[1][k] = (aa * bx[k] - ab * ax[k]) / det;
+    }
+    if (c0 < c1) {   // the larger first, as BC1's four-colour blocks have it (BC3 reads four colours either way)
+        uint16_t t = c0;
+        c0 = c1, c1 = t;
+        for (int i = 0; i < 16; i++) idx[i] ^= 1;
+    }
+    uint32_t bits = 0;
+    for (int i = 0; i < 16; i++) bits |= (uint32_t)(c0 == c1 ? 0 : idx[i]) << (2 * i);
+    b[8] = (uint8_t)c0, b[9] = (uint8_t)(c0 >> 8), b[10] = (uint8_t)c1, b[11] = (uint8_t)(c1 >> 8);
+    for (int i = 0; i < 4; i++) b[12 + i] = (uint8_t)(bits >> (8 * i));
+}
+
+// One disc of a tutorial picture drawn again as pic.
+static int shot_mark_draw(uint8_t *blocks, const ShotMark *m, const Pic *pic) {
+    static Canvas art, shape, old;
+    float cx = (float)m->x / 16, cy = (float)m->y / 16, r = (float)m->r / 16;
+    int x = (int)floorf(cx - r - 2), y = (int)floorf(cy - r - 2), s = (int)ceilf(2 * r + 4) + 1;
+    if (!canvas_over(&art, x, y, s, s, SHOT_W, SHOT_H)) return 0;
+    shape = art, old = art;
+    shape.shape_only = 1;
+    if (m->plain && pic->shape == P_DISC) {   // the sign alone, as big as in a disc of radius r
+        sign(&art, 0, pic, cx, cy, r);
+        sign(&shape, 0, pic, cx, cy, r);
+        disc(&old, 0, cx, cy, .46f * r + 1.5f);   // the game's letter, and a little around it
+    } else {   // a key or the mouse in place of a plain letter: about the letter's size
+        float side = m->plain ? 1.15f * r : 2 * r;
+        draw_pic(&art, pic, cx, cy, side, side, 0);     // the picture: its shape, the sign cut out
+        draw_pic(&shape, pic, cx, cy, side, side, 0);   // its shape alone
+        disc(&old, 0, cx, cy, m->plain ? .46f * r + 1.5f : r + .75f);   // the game's disc (or letter) with its soft edge
+    }
+    float body[3], ink[3], back[3];
+    rgb_of565(m->disc, body), rgb_of565(m->ink, ink), rgb_of565(m->back, back);
+    for (int by = 0; by < art.h / 4; by++)
+        for (int bx = 0; bx < art.w / 4; bx++) {
+            uint8_t *b = blocks + (((size_t)art.oy / 4 + (size_t)by) * (SHOT_W / 4) + (size_t)art.ox / 4 + (size_t)bx) * 16;
+            float px[16][3];
+            block_colours(b, px);
+            for (int i = 0; i < 16; i++) {
+                int k = (by * 4 + i / 4) * art.w + bx * 4 + i % 4;
+                float o = old.a[k], p = art.a[k], sh = fmaxf(shape.a[k], p);
+                for (int c = 0; c < 3; c++)
+                    px[i][c] = (px[i][c] * (1 - o) + back[c] * o) * (1 - sh) + body[c] * p + ink[c] * (sh - p);
+            }
+            block_store_colours(b, px);
+        }
+    return 1;
+}
+
+// The discs of tutorial picture k that the plan draws again.
+static int shot_draw(int k, uint8_t *blocks, const Plan *p) {
+    int n = 0;
+    for (int i = 0; i < shots[k].count; i++) {
+        const ShotMark *m = &shot_marks[shots[k].first + i];
+        if (p->cell[m->cell].shape != P_KEEP) n += shot_mark_draw(blocks, m, &p->cell[m->cell]);
+    }
+    return n;
+}
+
+// Which tutorial picture these 1024 x 512 blocks are: its number in shots[], or -1. The probe reads one byte in 64,
+// so the game's other textures of that size cost next to nothing.
+static int shot_find(const uint8_t *blocks) {
+    uint64_t probe = 0xcbf29ce484222325ull;
+    for (size_t i = SHOT_PROBE_AT; i < (size_t)SHOT_W * SHOT_H; i += SHOT_PROBE_STRIDE) probe = (probe ^ blocks[i]) * 0x100000001b3ull;
+    int lo = 0, hi = N_SHOTS;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (shots[mid].probe < probe) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= N_SHOTS || shots[lo].probe != probe) return -1;
+    uint8_t sum[32];
+    sha256(blocks, (size_t)SHOT_W * SHOT_H, sum);
+    return memcmp(sum, shots[lo].sha, sizeof sum) ? -1 : lo;
+}
+
 // ---- the state in effect
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static Plan plan;             // the pictures in effect
@@ -795,7 +959,8 @@ static Plan waiting;          // other pictures, as the last look wanted them
 static int waiting_seen;
 static uint32_t plan_gen = 1;
 static uint64_t next_look_ns;
-static unsigned sheets_seen;   // bit SHEET_*: that texture went to the GPU
+static unsigned sheets_seen;   // bit SHEET_*: that texture went to the GPU; bit N_SHEETS: a tutorial picture
+static int shots_logged;
 enum { LOOK_NS = 250000000, LOGGED_CHANGES = 24 };
 
 // Under lock: the pictures for the devices as they are. at_once: an upload takes them as they are now. Otherwise a
@@ -852,6 +1017,23 @@ int hud_prompts_patch(uint8_t *blocks, size_t size, uint32_t w, uint32_t h, uint
     uint8_t sum[32];
     int sheet = -1;
     if (size != (size_t)w * h) return 0;
+    if (w == SHOT_W && h == SHOT_H) {
+        int k = shot_find(blocks);
+        if (k < 0) return 0;
+        plat_mutex_lock(&lock);
+        if (!sheets_seen)
+            rt_log("prompts: the game's button pictures follow the device in use (button_prompts = %s)", cfg_value("TOTK_BUTTON_PROMPTS"));
+        if (shots_logged < 8)
+            rt_log("prompts: a tutorial picture with %d button discs went to the GPU%s", shots[k].count,
+                   ++shots_logged == 8 ? " (later ones are not logged)" : "");
+        sheets_seen |= 1u << N_SHEETS;
+        look(1);
+        next_look_ns = plat_now_ns() + LOOK_NS;
+        shot_draw(k, blocks, &plan);
+        *gen = plan_gen;
+        plat_mutex_unlock(&lock);
+        return 1;
+    }
     while ((sheet = sheet_sized(w, h, sheet)) >= 0) {   // two sheets share 2048 x 1024: the probe tells them apart
         uint64_t probe = 0xcbf29ce484222325ull;
         for (size_t i = 0; i < PROBE_SIZE; i++) probe = (probe ^ blocks[sheets[sheet].probe_at + i]) * 0x100000001b3ull;
@@ -885,4 +1067,30 @@ int hud_prompts_draw_sheet(int sheet, uint8_t *blocks, const InputPromptState *i
     int n = sheet_draw(sheet, blocks, &p);
     plat_mutex_unlock(&lock);
     return n;
+}
+
+int hud_prompts_shot_count(void) { return N_SHOTS; }
+
+int hud_prompts_shot_marks(int shot, int i, uint16_t out[8]) {
+    if (shot < 0 || shot >= N_SHOTS || i < 0 || i >= shots[shot].count) return 0;
+    const ShotMark *m = &shot_marks[shots[shot].first + i];
+    out[0] = m->x, out[1] = m->y, out[2] = m->r, out[3] = cells[m->cell].button;
+    out[4] = m->disc, out[5] = m->ink, out[6] = m->back, out[7] = m->plain;
+    return 1;
+}
+
+int hud_prompts_draw_shot(int shot, uint8_t *blocks, const InputPromptState *in, const char *mode) {
+    Plan p;
+    if (shot < 0 || shot >= N_SHOTS) return 0;
+    plan_make(&p, in, mode);
+    plat_mutex_lock(&lock);
+    int n = shot_draw(shot, blocks, &p);
+    plat_mutex_unlock(&lock);
+    return n;
+}
+
+void hud_prompts_colour_block(const float in[16][3], float out[16][3]) {
+    uint8_t b[16] = {0};
+    block_store_colours(b, in);
+    block_colours(b, out);
 }
