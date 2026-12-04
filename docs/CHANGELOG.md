@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.0 (not released yet)
+## 0.4.0 (2026-12-04)
 
 ### Game
 - Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
