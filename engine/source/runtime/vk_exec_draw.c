@@ -3583,9 +3583,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
 
-// The bytes an indexed indirect draw may read from its index buffer, for a partial mirror's pages (GitHub #74): the GPU
-// may write the count, so the guest copy of the arguments (an imported pool's GPU address is its host address) gives the
-// last one written back, and at least 1 MiB covers a count that grew since.
+// The bytes an indexed indirect draw likely reads from its index buffer, for a partial mirror (GitHub #74,
+// vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address is its host
+// address) gives the last ones written back, and at least 1 MiB.
 static uint64_t indirect_index_bytes(const p_draw_idx_ind *d, const VkMemSpan *ip, const VkMemSpan *ib) {
     uint64_t isz = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4, n = 1u << 20;
     if (!ip->alloc && ip->pool) {
@@ -3611,7 +3611,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_USE(ib, indirect_index_bytes(d, &ip, &ib));
+    VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;

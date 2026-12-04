@@ -1553,9 +1553,12 @@ static void mlist_add(PoolRec *r) {
 // writes go back at the end of the submission. The binds go to the graphics queue (vkQueueBindSparse) right before the
 // part that needs them, and every part waits for the last bind batch (vk_mem_sparse_flush). When the pages would pass
 // the room the VRAM budget leaves (a whole mirror's own headroom, budget / 8, kept), pages that no unfinished submission
-// used are unbound, least recently used first, and their memory is freed once the unbind is done. A span the pages
-// cannot cover (more than half the room, no page free) keeps the imported buffer, as a pool without a mirror does.
-// TOTK_PARTIAL_MIRROR=0 leaves such pools imported; TOTK_PARTIAL_MB sets the room (a test switch).
+// used are unbound, least recently used first, and their memory is freed once the unbind is done; what is still over
+// the room is bound anyway (video memory over its budget is the driver's to page). Every access of a submission must
+// see the others' writes in order, and an access through the imported buffer beside others through the mirror would
+// not (the mirror's writes reach guest memory only at the end of the submission): so the imported buffer is kept only
+// when a page cannot be allocated at all, and for an indexed indirect draw's indices, whose length is the GPU's
+// (vk_mem_use_unsized). TOTK_PARTIAL_MIRROR=0 leaves such pools imported; TOTK_PARTIAL_MB sets the room (a test switch).
 typedef struct PPage {
     VmaAllocation a;                   // NULL: not resident
     uint32_t last;                     // msub of the last submission that used it
@@ -1794,22 +1797,23 @@ static int partial_fallback(const PoolRec *r, uint64_t off, uint64_t len, const 
 static int partial_touch(PoolRec *r, uint64_t off, uint64_t len) {
     uint64_t lim = r->import_hi - r->import_lo;
     if (off >= lim) return partial_fallback(r, off, len, "outside the pool");
-    if (!len) return partial_fallback(r, off, len, "the access's size is not known");
+    if (!len) len = 1;   // an empty access (a draw of no indices): its first page, so that it stays on the mirror
     if (len > lim - off) len = lim - off;
     uint64_t sh = r->pgshift, p0 = off >> sh, p1 = (off + len - 1) >> sh, need = 0;
     for (uint64_t p = p0; p <= p1; p++)
         if (!r->pg[p].a) need += 1ull << sh;
     if (need) {
-        if ((p1 - p0 + 1) << sh > pcap / 2) return partial_fallback(r, off, len, "larger than half the room");
         uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
         if (have + need > pcap) {
             pcap = partial_room();
-            if (have + need > pcap && !partial_evict(have + need - pcap))
-                return partial_fallback(r, off, len, "no page can be freed");
+            if (have + need > pcap) partial_evict(have + need - pcap);   // what is left over is bound anyway
         }
         VkCtx *c = vk_ctx();
         for (uint64_t p = p0; p <= p1; p++)
-            if (!r->pg[p].a && !page_bind(c, r, p)) return partial_fallback(r, off, len, "a page allocation failed");
+            if (!r->pg[p].a && !page_bind(c, r, p)) {
+                partial_evict(need);   // no memory for a page: free what can be freed, then once more
+                if (!page_bind(c, r, p)) return partial_fallback(r, off, len, "no video memory for its pages");
+            }
     }
     for (uint64_t p = p0; p <= p1; p++) r->pg[p].last = msub;
     return 1;
@@ -2096,6 +2100,27 @@ void vk_mem_pick(VkMemSpan *sp) {
     if (r->acc_sub != msub) mirror_sync(r);
     if (r->partial && !partial_touch(r, sp->offset, sp->want)) return;
     sp->buffer = r->mbuf;
+}
+
+void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess) {
+    PoolRec *r = sp->pool;
+    if (r->mstate == MS_NONE) mirror_create(r);
+    if (r->mstate != MS_ON) return;
+    if (r->acc_sub != msub) mirror_sync(r);
+    if (!r->partial) {
+        sp->buffer = r->mbuf;
+        return;
+    }
+    // A partial mirror cannot know which pages the GPU's count reaches. The imported buffer holds every write but the
+    // ones the GPU made into the mirror in this submission (they reach it at its end): when none of those overlaps the
+    // guessed range the read takes the imported buffer, else the mirror with those writes' whole ranges resident.
+    uint64_t lo = sp->offset, hi = guess > UINT64_MAX - lo ? UINT64_MAX : lo + guess, end = 0;
+    for (int i = 0; i < nwbl; i++)
+        if (wbl[i].r == r && wbl[i].off < hi && wbl[i].off + wbl[i].size > lo && wbl[i].off + wbl[i].size > end)
+            end = wbl[i].off + wbl[i].size;
+    if (!end) return;
+    if (end < hi) end = hi;
+    if (partial_touch(r, lo, end - lo)) sp->buffer = r->mbuf;
 }
 
 int vk_mem_mirror_probe(uint64_t addr) {

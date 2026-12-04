@@ -281,6 +281,10 @@ void vk_mem_pick(VkMemSpan *sp);
 // resident, and keeps the imported buffer for the span when it cannot.
 #define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_use(&(sp)); } while (0)
 #define VK_MEM_PICK(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_pick(&(sp)); } while (0)
+// A read whose length only the GPU knows (an indexed indirect draw's indices); guess: the bytes it likely covers. A
+// partial mirror keeps it on the imported buffer unless the GPU wrote into the mirror there in this submission.
+void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess);
+#define VK_MEM_USE_UNSIZED(sp, guess) do { if (vk_mirror_on && (sp).pool) vk_mem_use_unsized(&(sp), (guess)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 void vk_vertex_cache_written(void);       // potential GPU buffer writes invalidate read-only vertex snapshots
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before

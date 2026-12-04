@@ -32,7 +32,7 @@ def source():
     names = ("static void grow(void **arr, int *cap, size_t elem) {", "static void range_add(", "static uint64_t partial_room(", "static void pb_put(",
              "static int page_bind(", "static void page_unbind(", "static int sub_done(", "static int pcand_cmp(",
              "static int partial_evict(", "static int partial_fallback(", "static int partial_touch(",
-             "static void partial_filter(", "uint64_t vk_mem_sparse_flush(")
+             "static void partial_filter(", "uint64_t vk_mem_sparse_flush(", "void vk_mem_use_unsized(")
     code = "\n".join(function(m, n) for n in names)
     return r'''
 #include <stdint.h>
@@ -45,12 +45,16 @@ def source():
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 typedef struct PoolRec {
  uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
- VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;
+ VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
+enum {MS_NONE,MS_ON};
+static MRange *wbl;static int nwbl;   // the GPU's writes into mirrors this submission
+static void mirror_create(PoolRec *r) {(void)r;CHECK(0);}
+static uint32_t msub;
+static void mirror_sync(PoolRec *r) {r->acc_sub=msub;}
 typedef struct {uint64_t first_n,first_bytes;} MirrorAcc;
 static MirrorAcc mrep;
-static uint32_t msub;
 static MRange *pend;static int npend,cpend;
 void rt_fatal(const char *fmt,...) {va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);exit(2);}
 static int logs;
@@ -94,7 +98,7 @@ static int resident(PoolRec *r,uint64_t p) {return r->pg[p].a!=NULL;}
 int main(void) {
  ctx.timeline=(VkSemaphore)(uintptr_t)0x50;psem=(VkSemaphore)(uintptr_t)0x51;
  PoolRec r={.lo=0x100000,.size=64*PG,.import_lo=0x100000,.import_hi=0x100000+64*PG-100,.partial=1,.pgshift=16,
-            .ptypes=0x6,.npg=64,.mbuf=(VkBuffer)(uintptr_t)9,.buf=(VkBuffer)(uintptr_t)8};
+            .ptypes=0x6,.npg=64,.mbuf=(VkBuffer)(uintptr_t)9,.buf=(VkBuffer)(uintptr_t)8,.mstate=MS_ON};
  r.pg=calloc(64,sizeof *r.pg);for(int i=0;i<64;i++)r.pg[i].pend=-1;
  plist=calloc(4,sizeof *plist);plist[0]=&r;npl=1;cpl=4;
  vram_budget=16*PG;vram_other=6*PG;pcap=8*PG;msub=1;   // room: 16 - 16/8 - 6 = 8 pages
@@ -104,8 +108,8 @@ int main(void) {
  CHECK(allocs==3 && president==(int64_t)(3*PG) && r.npb==3 && nppend==1 && mrep.first_n==3);
  CHECK(npend==1 && pend[0].off==PG && pend[0].size==3*PG);
  CHECK(partial_touch(&r,PG,PG) && allocs==3 && r.npb==3);
- // an unknown size or an access past the pool keeps the imported buffer
- CHECK(!partial_touch(&r,0,0) && !partial_touch(&r,64*PG,4) && allocs==3);
+ // an access past the pool keeps the imported buffer
+ CHECK(!partial_touch(&r,64*PG,4) && allocs==3);
  // the batch: three binds, no wait for a batch before it, then every page's entry cleared
  VkSemaphore s;uint64_t v=vk_mem_sparse_flush(&s);
  CHECK(v==1 && s==psem && batches==1 && last_count==3 && last_wait==0 && last_signal==1);
@@ -132,21 +136,39 @@ int main(void) {
  binds_done=2;msub=6;CHECK(partial_touch(&r,40*PG,PG));v=vk_mem_sparse_flush(&s);
  CHECK(v==2 && frees==0);   // nothing new: no batch, no free yet
  CHECK(partial_touch(&r,50*PG,PG));v=vk_mem_sparse_flush(&s);CHECK(v==3 && frees==1 && npfree==1 && pfree[0].val==3);
- // a page unbound and bound again before its batch is one entry, the last
+ // over the room with nothing that may be freed (every page used by this submission): bound anyway, since an
+ // access through the imported buffer beside the others through the mirror would not see their writes in order
  timeline_done=100;msub=7;sub_fence[6]=50;
- for(uint64_t p=0;p<64;p++)if(resident(&r,p))r.pg[p].last=msub;   // everything in use by this submission
- int before=allocs;CHECK(!partial_touch(&r,20*PG,2*PG) && allocs==before);   // no page can be freed: nothing bound
- r.pg[50].last=2;CHECK(partial_touch(&r,21*PG,PG));   // page 50 (unused since submission 2) gives way
- CHECK(!resident(&r,50) && resident(&r,21) && r.npb==2);
- vram_other=5*PG;   // a room of 9 pages: no eviction
- CHECK(partial_touch(&r,50*PG,PG) && r.npb==2);   // page 50 again: its unbind became a bind, still two entries
- int found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory!=VK_NULL_HANDLE);}
+ for(uint64_t p=0;p<64;p++)if(resident(&r,p))r.pg[p].last=msub;
+ int before=allocs;CHECK(partial_touch(&r,20*PG,2*PG) && allocs==before+2 && president>(int64_t)(8*PG));
+ v=vk_mem_sparse_flush(&s);CHECK(v==4 && r.npb==0);
+ // a span far larger than the room too (no more "half the room" limit)
+ before=allocs;CHECK(partial_touch(&r,24*PG,6*PG) && allocs==before+6);
+ v=vk_mem_sparse_flush(&s);CHECK(v==5);
+ // a page unbound and bound again before its batch is one entry, the last: page 50, unused since submission 2,
+ // goes first; bound again, its unbind becomes a bind
+ sub_fence[7]=60;msub=8;r.pg[50].last=2;
+ CHECK(partial_touch(&r,30*PG,PG) && !resident(&r,50) && resident(&r,30));
+ int found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory==VK_NULL_HANDLE);}
  CHECK(found==1);
+ int entries=r.npb;CHECK(partial_touch(&r,50*PG,PG) && resident(&r,50));
+ found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory!=VK_NULL_HANDLE);}
+ CHECK(found==1 && r.npb>=entries);
+ // no video memory for a page: one more eviction, then the imported buffer
+ fail_alloc=1;CHECK(!resident(&r,60) && !partial_touch(&r,60*PG,PG) && !resident(&r,60));fail_alloc=0;
+ // an empty access binds its first page
+ CHECK(!resident(&r,5) && partial_touch(&r,5*PG+8,0) && resident(&r,5));
  // copies queued for pages unbound since are dropped; the pool's last page is not copied past its end
  npend=0;range_add(&pend,&npend,&cpend,&r,62*PG,2*PG);range_add(&pend,&npend,&cpend,&r,21*PG,PG);
- CHECK(!resident(&r,62) && !resident(&r,63));partial_filter();CHECK(npend==1 && pend[0].off==21*PG && pend[0].size==PG);
- // a spans too large for half the room stays on the imported buffer
- CHECK(!partial_touch(&r,0,5*PG));
+ CHECK(!resident(&r,62) && !resident(&r,63) && resident(&r,21));
+ partial_filter();CHECK(npend==1 && pend[0].off==21*PG && pend[0].size==PG);
+ // an indexed indirect draw's indices: the imported buffer, unless the GPU wrote into the mirror there in this
+ // submission; then the mirror, with the written range resident
+ VkMemSpan ib={.buffer=r.buf,.offset=56*PG+64,.pool=&r};
+ MRange w[2]={{&r,2*PG,PG},{&r,57*PG,3*PG}};wbl=w;nwbl=1;
+ vk_mem_use_unsized(&ib,PG);CHECK(ib.buffer==r.buf && !resident(&r,56) && !resident(&r,59));
+ nwbl=2;vk_mem_use_unsized(&ib,PG);
+ CHECK(ib.buffer==r.mbuf && resident(&r,56) && resident(&r,57) && resident(&r,58) && resident(&r,59));
  CHECK(logs>0 && cpl==4);
  puts("partial mirror checks passed");return 0;
 }
