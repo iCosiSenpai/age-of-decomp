@@ -118,8 +118,10 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
   WebKitGTK 4.1 and GTK 3, taken from Ubuntu 22.04, and uses only the graphics driver, X11 or Wayland and the fonts of
   the PC. The download is about 60 MB larger. Checked here on a Linux without GTK and WebKitGTK: the window opens and
-  the file chooser works; not tried on a Steam Deck here. Thanks to @zetto32-hash, who reported it (#51), and to
-  @pyromancer5, who confirmed it on 0.3.9.
+  the file chooser works; not tried on a Steam Deck here. The window needs glibc 2.35 or newer (Ubuntu 22.04 and newer,
+  SteamOS), as the libraries it brings do; on glibc 2.34 (RHEL, Rocky or Alma Linux 9) the AppImage says so instead of
+  opening it and points to RecompLauncher, whose setup and start need only 2.34. Thanks to @zetto32-hash, who reported
+  it (#51), and to @pyromancer5, who confirmed it on 0.3.9.
 
 ## 0.3.9 (2026-12-02)
 

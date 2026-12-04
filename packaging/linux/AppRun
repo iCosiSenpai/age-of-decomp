@@ -43,12 +43,20 @@ GST_REGISTRY_1_0"
     export GST_REGISTRY_1_0="$HERE/usr/lib/gstreamer-1.0/registry.bin"
     cd "$HERE/usr" || exit 1
 fi
-# What the window still takes from the PC (the graphics driver's OpenGL/EGL, X11 or Wayland, fonts). Without them the
-# loader would only print to a terminal nobody sees.
-missing=$(ldd "$HERE/AgeOfDecomp" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p' | sort -u |
-    tr '\n' ' ')
+# What the window still takes from the PC (the graphics driver's OpenGL/EGL, X11 or Wayland, fonts), and a glibc and a
+# C++ runtime at least as new as the Ubuntu 22.04 ones the window and usr/ come from (glibc 2.35: tools/release.py
+# LINUX_WINDOW_GLIBC; libstdc++ GLIBCXX_3.4.30), for which ldd prints "version `GLIBC_2.35' not found" (Rocky Linux 9
+# has glibc 2.34 and no GLIBCXX_3.4.30). Without them the loader would only print to a terminal nobody sees.
+found=$(ldd "$HERE/AgeOfDecomp" 2>/dev/null)
+missing=$(printf '%s\n' "$found" | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p' | sort -u | tr '\n' ' ')
+glibc=$(printf '%s\n' "$found" | sed -n 's/.*version .GLIBC_\([0-9.]*\). not found.*/\1/p' | sort -u -t. -k1,1n -k2,2n |
+    tail -n 1)
+cxx=$(printf '%s\n' "$found" | sed -n 's/.*version .GLIBCXX_\([0-9.]*\). not found.*/\1/p' |
+    sort -u -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+[ -n "$glibc" ] && missing="${missing}glibc $glibc or newer "
+[ -n "$cxx" ] && missing="${missing}libstdc++ GLIBCXX_$cxx or newer "
 if [ -n "$missing" ]; then
-    msg="Age of Decomp's window needs libraries this PC does not have (missing: $missing). Set up and play the game with RecompLauncher, which needs nothing more, or install them with your system's packages."
+    msg="Age of Decomp's window needs libraries this PC does not have (missing: ${missing% }). Set up and play the game with RecompLauncher, which needs nothing more, or install them with your system's packages."
     echo "$msg" >&2
     if command -v zenity >/dev/null 2>&1; then
         zenity --error --title="Age of Decomp" --width=480 --text="$msg" 2>/dev/null

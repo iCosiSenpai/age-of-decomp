@@ -115,8 +115,9 @@ yet: a report helps.
 
 Windows 10/11 x64 or Linux x86-64, a CPU with **AVX2**, a **Vulkan 1.3** GPU with `VK_EXT_external_memory_host`
 (recent NVIDIA, AMD, Intel drivers), 16 GB RAM (32 GB recommended), about **25 GB** free for the build.
-On Linux: glibc 2.34 or newer (SteamOS 3, Ubuntu 22.04, Debian 12, Fedora 36 or newer); kernel 6.7 or later is
-faster. Nothing to install: the compiler that builds the game is inside the AppImage, and so are WebKitGTK 4.1 and
+On Linux: glibc 2.34 or newer (SteamOS 3, Ubuntu 22.04, Debian 12, Fedora 36 or newer); the launcher's own window
+needs 2.35 or newer, and on glibc 2.34 (RHEL, Rocky or Alma Linux 9) the AppImage says so instead of opening it and
+points to RecompLauncher, whose setup and start need only 2.34; kernel 6.7 or later is faster. Nothing to install: the compiler that builds the game is inside the AppImage, and so are WebKitGTK 4.1 and
 GTK 3 for the launcher's own window, so it opens on a Steam Deck too; RecompLauncher needs no window from us.
 
 ## Quick start

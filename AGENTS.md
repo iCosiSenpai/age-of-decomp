@@ -239,7 +239,9 @@ Recomp's tools/make_release_linux.py. Developer tools: tar, make, readelf, docke
 .NET 10 SDK and git. The game then needs libvulkan.so.1, libSDL3.so.0 beside it and glibc 2.29 (verified: a build in a
 bare `ubuntu:22.04` container). The two programs: `packaging/linux/build-launcher.sh` in `ubuntu:22.04` (glibc 2.35:
 aod-cli needs libc + libgcc_s, AgeOfDecomp GTK 3 + WebKitGTK 4.1); `release.py linux` checks every ELF of the AppDir
-against `LINUX_GLIBC` (2.34, LLVM's binaries set it) and the libraries every PC has (RUNPATH-aware). WSL on this PC:
+against `LINUX_GLIBC` (2.34, LLVM's binaries set it; the manifest's floor) and the launcher's window and its usr/
+(`bundle-window.sh`, Ubuntu 22.04's WebKitGTK 4.1 and GTK 3) against `LINUX_WINDOW_GLIBC` (2.35: their `hypot`), and the
+libraries every PC has (RUNPATH-aware); on an older glibc AppRun says so instead of opening the window. WSL on this PC:
 `AOD_CACHE_DIR=/mnt/f/dev/age-of-decomp/.cache/wsl` (`.cache/wsl/downloads`, `toolchain` and `unpacked` and
 `out/engine/linux` are symlinks into `~/aod-cache` on ext4: NTFS is case-insensitive and slow through WSL), docker
 works in WSL, and the NUP is `/mnt/d/…`. Release: `python3 tools/release.py linux --appimage --bin-dir <programs>`;
