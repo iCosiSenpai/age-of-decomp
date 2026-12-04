@@ -974,7 +974,12 @@ static int program_stage_lookup(const prog_t *p, unsigned stage, NVNshaderData *
 // 15000 of them, a minute and a half of translation that kept the compute ones waiting. The answers are guessed: a
 // buffer texture in every slot (what this game's shaders read) and the program's local size. A dispatch takes the
 // result when it agrees on everything the translation read (gfx_shader.c alt_get); a wrong guess costs only that
-// background work. Called on a guest thread.
+// background work. A second guess follows when the first translation read a slot where they differ: in the answers
+// recorded in play on the developer's PC, 26 of 142 compute programs are also dispatched with integer buffers at slots
+// 0 and 1 (1 on some), a 3D texture at 2 (on some) and a signed integer buffer at 29, and 11 of the 30 largest compute
+// shaders (170,000 to 420,000 SPIR-V words, seconds of driver work each) only so; with both guesses all 30 are ready
+// before their first dispatch, which otherwise built them on the drawing thread at a battle's first frame (GitHub #83,
+// #85). Called on a guest thread.
 void vk_exec_program_registered(const prog_t *p) {
     static int on = -1;
     static volatile int64_t queued;
@@ -1003,7 +1008,10 @@ void vk_exec_program_registered(const prog_t *p) {
             a.local[k] = (uint16_t)(l ? l : 1);
         }
         memset(a.tex_type, GFX_TEX_BUFFER, sizeof a.tex_type);
-        if (gfx_shader_prefetch(GFX_STAGE_CS, ctl, code, len, &a) && plat_inc64(&queued) % 16 == 1)
+        GfxShaderAnswers typed = a;
+        typed.tex_type[0] = typed.tex_type[1] = GFX_TEX_BUFFER_UINT;
+        typed.tex_type[2] = GFX_TEX_3D, typed.tex_type[29] = GFX_TEX_BUFFER_SINT;
+        if (gfx_shader_prefetch(GFX_STAGE_CS, ctl, code, len, &a, &typed) && plat_inc64(&queued) % 16 == 1)
             rt_log("vk_exec: %lld compute shaders queued for translation at program registration", (long long)queued);
     }
 }

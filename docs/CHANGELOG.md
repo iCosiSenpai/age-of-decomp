@@ -18,6 +18,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs the game
   built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine (#82), and to
   @jmancometh777, whose log showed that FSR did not run either (#83).
+- Fewer long freezes the first time a move or an effect is used after an update or a new graphics driver. The game
+  prepares its compute shaders when it loads them, minutes before a battle uses them, but it guessed only one of the
+  two ways some of them are used: 11 of the 30 largest, which take the graphics driver up to 8 seconds each, were then
+  made at the battle's first frame, one after the other (22 seconds in a test here with the driver's cache left out).
+  Both ways are prepared now. Checked against the shaders recorded in play on this PC: all 30 are prepared ahead
+  with this change, 19 before it; not yet seen in a game start here. Thanks to @The-Gaymer (#85) and @jmancometh777
+  (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs the game built again by this version.
 
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again

@@ -2035,39 +2035,47 @@ static void dump_failed_request(const char *hex, const char *request, const char
 // shaders read. A request takes the prefetched shader of its code when the answers agree on the texture types of
 // tex_queried, the image types and formats of img_queried, the vertex input types of a VS's input Locations, the
 // output types of an FS's outputs (UseMask) and every other field; the SPIR-V depends on nothing else.
+// A code keeps ALT_WAYS prefetched shaders: vk_exec_program_registered guesses two answer sets for a compute program
+// (GitHub #83, #85), and a program dispatched with both needs both ready.
 #define ALT_N 1024
-static struct { uint8_t code_hash[32]; GfxShaderAnswers a; const GfxShader *s; } alt[ALT_N];
+#define ALT_WAYS 2
+static struct { uint8_t code_hash[32]; GfxShaderAnswers a[ALT_WAYS]; const GfxShader *s[ALT_WAYS]; } alt[ALT_N];
 static PlatMutex alt_lock = PLAT_MUTEX_INIT;
 
 static uint32_t alt_slot(const uint8_t h[32]) { return (h[0] | (uint32_t)h[1] << 8) & (ALT_N - 1); }
 
+// Another code's entry in the slot is replaced; a third shader of the same code replaces the oldest.
 static void alt_put(const uint8_t h[32], const GfxShaderAnswers *a, const GfxShader *sh) {
     if (!sh) return;
     plat_mutex_lock(&alt_lock);
     uint32_t i = alt_slot(h);
-    memcpy(alt[i].code_hash, h, 32), alt[i].a = *a, alt[i].s = sh;
+    int w = 0;
+    if (memcmp(alt[i].code_hash, h, 32)) memset(&alt[i], 0, sizeof alt[i]), memcpy(alt[i].code_hash, h, 32);
+    while (w < ALT_WAYS && alt[i].s[w] && alt[i].s[w] != sh) w++;
+    if (w == ALT_WAYS) {
+        memmove(&alt[i].a[0], &alt[i].a[1], (ALT_WAYS - 1) * sizeof alt[i].a[0]);
+        memmove(&alt[i].s[0], &alt[i].s[1], (ALT_WAYS - 1) * sizeof alt[i].s[0]);
+        w = ALT_WAYS - 1, alt[i].s[w] = NULL;
+    }
+    if (!alt[i].s[w]) alt[i].a[w] = *a, alt[i].s[w] = sh;   // the same shader keeps the answers it was put with
     plat_mutex_unlock(&alt_lock);
 }
 
-static const GfxShader *alt_get(const Req *r, const GfxShaderAnswers *a) {
-    GfxShaderAnswers have;
-    const GfxShader *sh = NULL;
-    plat_mutex_lock(&alt_lock);
-    uint32_t i = alt_slot(r->code_hash);
-    if (alt[i].s && !memcmp(alt[i].code_hash, r->code_hash, 32)) sh = alt[i].s, have = alt[i].a;
-    plat_mutex_unlock(&alt_lock);
-    if (!sh || !a || !shader_matches_request(sh, r)) return NULL;
+// 1 when a request with the answers want may take sh, translated with the answers have: they agree on everything
+// the translation read (see above).
+static int answers_agree(const GfxShader *sh, const GfxShaderAnswers *want, const GfxShaderAnswers *have) {
+    const GfxShaderAnswers *a = want;
     uint32_t tq = json_slot_mask(sh->reflection, "tex_queried"), iq = json_slot_mask(sh->reflection, "img_queried");
     for (int k = 0; k < 32; k++) {
-        if ((tq >> k & 1) && a->tex_type[k] != have.tex_type[k]) return NULL;
-        if ((iq >> k & 1) && (a->img_type[k] != have.img_type[k] || a->img_format[k] != have.img_format[k])) return NULL;
+        if ((tq >> k & 1) && a->tex_type[k] != have->tex_type[k]) return 0;
+        if ((iq >> k & 1) && (a->img_type[k] != have->img_type[k] || a->img_format[k] != have->img_format[k])) return 0;
     }
     uint32_t attrs = sh->stage == GFX_STAGE_VS ? sh->in_mask : 0, fouts = sh->stage == GFX_STAGE_FS ? sh->out_mask & 0xff : 0;
     for (int k = 0; k < 32; k++)
-        if ((attrs >> k & 1) && a->attr_type[k] != have.attr_type[k]) return NULL;
+        if ((attrs >> k & 1) && a->attr_type[k] != have->attr_type[k]) return 0;
     for (int k = 0; k < 8; k++)
-        if ((fouts >> k & 1) && a->frag_out_type[k] != have.frag_out_type[k]) return NULL;
-    GfxShaderAnswers x = *a, y = have;                     // everything but those agrees exactly
+        if ((fouts >> k & 1) && a->frag_out_type[k] != have->frag_out_type[k]) return 0;
+    GfxShaderAnswers x = *a, y = *have;                    // everything but those agrees exactly
     memset(x.tex_type, 0, sizeof x.tex_type), memset(x.img_type, 0, sizeof x.img_type);
     memset(x.img_format, 0, sizeof x.img_format);
     memset(y.tex_type, 0, sizeof y.tex_type), memset(y.img_type, 0, sizeof y.img_type);
@@ -2075,8 +2083,21 @@ static const GfxShader *alt_get(const Req *r, const GfxShaderAnswers *a) {
     if (sh->stage == GFX_STAGE_VS) memset(x.attr_type, 0, sizeof x.attr_type), memset(y.attr_type, 0, sizeof y.attr_type);
     if (sh->stage == GFX_STAGE_FS)
         memset(x.frag_out_type, 0, sizeof x.frag_out_type), memset(y.frag_out_type, 0, sizeof y.frag_out_type);
-    if (memcmp(&x, &y, sizeof x)) return NULL;
-    return sh;
+    return !memcmp(&x, &y, sizeof x);
+}
+
+static const GfxShader *alt_get(const Req *r, const GfxShaderAnswers *a) {
+    GfxShaderAnswers have[ALT_WAYS];
+    const GfxShader *sh[ALT_WAYS] = {0};
+    plat_mutex_lock(&alt_lock);
+    uint32_t i = alt_slot(r->code_hash);
+    if (!memcmp(alt[i].code_hash, r->code_hash, 32))
+        for (int w = 0; w < ALT_WAYS; w++) sh[w] = alt[i].s[w], have[w] = alt[i].a[w];
+    plat_mutex_unlock(&alt_lock);
+    if (!a) return NULL;
+    for (int w = 0; w < ALT_WAYS; w++)
+        if (sh[w] && shader_matches_request(sh[w], r) && answers_agree(sh[w], a, &have[w])) return sh[w];
+    return NULL;
 }
 
 static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *control, const uint8_t *code,
@@ -2165,6 +2186,8 @@ typedef struct XJob {
     uint8_t *control, *code;
     GfxShaderAnswers a;
     int prefetch;                                          // gfx_shader_prefetch: guessed answers, ahead of first use
+    int has_also;                                          // its second guess, prefetched once this one is translated
+    GfxShaderAnswers also;
 } XJob;
 
 typedef struct XWait {
@@ -2207,11 +2230,18 @@ static void note_failed(const uint8_t key[32]) {
     plat_mutex_unlock(&X.lock);
 }
 
+// A prefetch's second guess is worth a translation only when the first one's translation read a slot where the two
+// differ: otherwise a request with either takes the same shader (answers_agree), and the second would only repeat it.
+static int also_needed(const GfxShader *s, const GfxShaderAnswers *also, const GfxShaderAnswers *a) {
+    return s && also && !answers_agree(s, also, a);
+}
+
 // A compute shader translated ahead of its first dispatch (gfx_shader_prefetch): vk_pipeline.c builds its pipeline in
 // the background too, so a move's first effects do not wait seconds for the driver. Weak: builds without it do nothing.
 __attribute__((weak)) void gfx_shader_prefetched(const GfxShader *s) { (void)s; }
 
-// Translates a job taken off the queue, then clears its key from X.waits (or marks it failed) and frees it.
+// Translates a job taken off the queue, then clears its key from X.waits (or marks it failed) and frees it. A prefetch
+// with a second guess queues that one next (also_needed).
 static void job_run(XJob *j) {
     const GfxShader *s = translate(&j->r, j->stage, j->control, j->code, &j->a);
     if (j->prefetch) alt_put(j->r.code_hash, &j->a, s);
@@ -2223,12 +2253,15 @@ static void job_run(XJob *j) {
     plat_mutex_unlock(&X.lock);
     plat_cond_broadcast(&X.done);
     if (s) plat_inc64(&n_async);
+    if (j->prefetch && j->has_also && also_needed(s, &j->also, &j->a))
+        gfx_shader_prefetch(j->stage, j->control, j->code, j->r.length, &j->also, NULL);
     free(j->control), free(j->code), free(j);
 }
 
 // Queued prefetch jobs of this code are dropped with their wait entries: a synchronous request with the real answers
 // is about to translate it, and the queued copy would repeat seconds of work on the backlog.
 static _Thread_local int t_prefetch;
+static _Thread_local const GfxShaderAnswers *t_also;      // gfx_shader_prefetch's second guess, for the job it queues
 static void drop_prefetched(const uint8_t code_hash[32]) {
     XJob *gone = NULL;
     plat_mutex_lock(&X.lock);
@@ -2309,7 +2342,9 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     int queued = !raced && X.started == 1 && j && e && ctl && cd;
     if (queued) {
         memcpy(ctl, control, CONTROL_SIZE), memcpy(cd, code, r.length);
-        *j = (XJob){.stage = stage, .r = r, .control = ctl, .code = cd, .a = *a, .prefetch = t_prefetch};
+        *j = (XJob){.stage = stage, .r = r, .control = ctl, .code = cd, .a = *a, .prefetch = t_prefetch,
+                    .has_also = t_prefetch && t_also};
+        if (j->has_also) j->also = *t_also;
         j->r.c1 = cd + (r.length - r.c1_len);
         memcpy(e->key, r.key, 32);
         *slot = e;
@@ -2368,15 +2403,18 @@ const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8
 }
 
 int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
-                        const GfxShaderAnswers *a) {
+                        const GfxShaderAnswers *a, const GfxShaderAnswers *also) {
     Req r;
     int pending = 0;
     if (!req_init(&r, stage, control, code, code_size, NULL, a)) return 0;
-    t_prefetch = 1;
+    int was = t_prefetch;
+    const GfxShaderAnswers *was_also = t_also;
+    t_prefetch = 1, t_also = also;
     const GfxShader *s = get_async_one(r, stage, control, code, a, &pending);
-    t_prefetch = 0;
+    t_prefetch = was, t_also = was_also;
     alt_put(r.code_hash, a, s);
     if (s && stage == GFX_STAGE_CS) gfx_shader_prefetched(s);   // already translated: its pipeline can be built now
+    if (also_needed(s, also, a)) pending |= gfx_shader_prefetch(stage, control, code, code_size, also, NULL);
     return pending;
 }
 
