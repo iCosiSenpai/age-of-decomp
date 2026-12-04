@@ -292,6 +292,16 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
 
 // The in-game menu's target: an RGBA8 image of the swapchain's size in COLOR_ATTACHMENT_OPTIMAL (its old content
 // dropped); the caller renders the menu into the view with a clear to 0.
+// Age of Decomp (round 8 of the 2026-12-03 audit, GitHub #71): the menu's HDR target made before its first opening
+// (gfx_present.c, once the game shows pictures and at a new swapchain size), so that opening the menu with video memory
+// full needs nothing new. 0 when it could not be made: the opening tries again.
+int vk_hdr_ui_prepare(uint32_t w, uint32_t h) {
+    VkCtx *c = vk_ctx();
+    if (!H.tried) init(c);
+    return H.ok && img_ensure(c, &H.menu, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+}
+
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     VkCtx *c = vk_ctx();
     if (!H.tried) init(c);

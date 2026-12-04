@@ -2457,6 +2457,11 @@
       {
         "path": "{install}/game/logs"
       }
+    ],
+    "mods": [
+      {
+        "path": "{install}/game/mods"
+      }
     ]
   },
   "actions": [
@@ -2471,6 +2476,12 @@
       "label": "Logs",
       "help": "The game's logs, for bug reports.",
       "open": "logs"
+    },
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "help": "Fan translations and other mods: put each one here as <mod name>/romfs/...",
+      "open": "mods"
     }
   ],
   "exit_codes": {

@@ -421,6 +421,14 @@ fn open_folder(app: tauri::State<'_, App>, kind: String) -> Res<()> {
         "logs" => paths::game_logs_dir(&out),
         "data" => app.paths.data.clone(),
         "engine" => app.paths.engine.clone().ok_or("no engine")?,
+        // the saves and logs a setup set aside beside the game folder (prepare.rs kept_dir); never made here
+        "kept" => {
+            let kept = prepare::kept_dir(&out);
+            if !kept.is_dir() {
+                return Err("nothing waits beside the game folder".into());
+            }
+            kept
+        }
         _ => return Err("unknown folder".into()),
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

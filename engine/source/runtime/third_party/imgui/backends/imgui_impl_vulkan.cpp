@@ -249,6 +249,12 @@ struct ImGui_ImplVulkan_Data
     VkSampler                   TexSampler;
     VkCommandPool               TexCommandPool;
     VkCommandBuffer             TexCommandBuffer;
+    // Age of Decomp: a font upload whose wait failed with the device still alive may still run on the GPU: its upload
+    // buffer stays here, with the texture it copies into, until a later wait succeeds (CreateFontsTexture, Shutdown).
+    VkBuffer                    PendingUploadBuffer;
+    VkDeviceMemory              PendingUploadMemory;
+    ImGui_ImplVulkan_Texture    PendingTexture;
+    bool                        RenderFailed;   // Age of Decomp: the last RenderDrawData drew nothing for a failure
 
     // Render buffers for main window
     ImGui_ImplVulkan_WindowRenderBuffers MainWindowRenderBuffers;
@@ -510,19 +516,61 @@ static void ImGui_ImplVulkan_SetupRenderState(ImDrawData* draw_data, VkPipeline 
     }
 }
 
+// Age of Decomp: whether the last RenderDrawData recorded nothing because its buffers could not be made, mapped or
+// flushed (video memory short, GitHub #71): the menu then knows the frame it laid out was not seen.
+bool ImGui_ImplVulkan_RenderDrawDataFailed()
+{
+    ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
+    return bd != nullptr && bd->RenderFailed;
+}
+
+// Age of Decomp: makes every frame's vertex and index buffers at least these sizes now, before anything was drawn
+// (round 7 of the 2026-12-03 audit: the menu sets itself up when the game starts, while video memory is not full yet,
+// so that opening it later needs no new memory for its frames; GitHub #71). False when one could not be made: the
+// frames then make theirs when they need them, as before. Not for buffers a frame in flight may still read.
+bool ImGui_ImplVulkan_ReserveFrameBuffers(size_t vertex_bytes, size_t index_bytes)
+{
+    ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
+    if (bd == nullptr)
+        return false;
+    ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
+    ImGui_ImplVulkan_WindowRenderBuffers* wrb = &bd->MainWindowRenderBuffers;
+    if (wrb->FrameRenderBuffers.Size == 0)
+    {
+        wrb->Index = 0;
+        wrb->Count = v->ImageCount;
+        wrb->FrameRenderBuffers.resize(wrb->Count);
+        memset((void*)wrb->FrameRenderBuffers.Data, 0, wrb->FrameRenderBuffers.size_in_bytes());
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < wrb->Count; i++)
+    {
+        ImGui_ImplVulkan_FrameRenderBuffers* rb = &wrb->FrameRenderBuffers[i];
+        VkDeviceSize vs = AlignBufferSize(vertex_bytes, bd->BufferMemoryAlignment);
+        VkDeviceSize is = AlignBufferSize(index_bytes, bd->BufferMemoryAlignment);
+        if (rb->VertexBuffer == VK_NULL_HANDLE || rb->VertexBufferSize < vs)
+            ok = CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vs, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) && ok;
+        if (rb->IndexBuffer == VK_NULL_HANDLE || rb->IndexBufferSize < is)
+            ok = CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, is, VK_BUFFER_USAGE_INDEX_BUFFER_BIT) && ok;
+    }
+    return ok;
+}
+
 // Render function
 void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer command_buffer, VkPipeline pipeline)
 {
     // Avoid rendering when minimized, scale coordinates for retina displays (screen coordinates != framebuffer coordinates)
     int fb_width = (int)(draw_data->DisplaySize.x * draw_data->FramebufferScale.x);
     int fb_height = (int)(draw_data->DisplaySize.y * draw_data->FramebufferScale.y);
+    ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
+    bd->RenderFailed = false;   // Age of Decomp: nothing to draw is no failure
     if (fb_width <= 0 || fb_height <= 0)
         return;
 
-    ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
     if (pipeline == VK_NULL_HANDLE)
         pipeline = bd->Pipeline;
+    bd->RenderFailed = true;   // Age of Decomp: until the frame's buffers are ready (ImGui_ImplVulkan_RenderDrawDataFailed)
 
     // Allocate array to store enough vertex/index buffers
     ImGui_ImplVulkan_WindowRenderBuffers* wrb = &bd->MainWindowRenderBuffers;
@@ -583,7 +631,11 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
         check_vk_result(err);
         vkUnmapMemory(v->Device, rb->VertexBufferMemory);
         vkUnmapMemory(v->Device, rb->IndexBufferMemory);
+        if (err != VK_SUCCESS)
+            return; // Age of Decomp: the GPU might not see this frame's vertices and indices: nothing is drawn
     }
+
+    bd->RenderFailed = false;
 
     // Setup desired Vulkan state
     ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, fb_width, fb_height);
@@ -643,6 +695,8 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
 
                 // Bind DescriptorSet with font or user texture
                 VkDescriptorSet desc_set = (VkDescriptorSet)pcmd->GetTexID();
+                if (desc_set == VK_NULL_HANDLE)
+                    continue; // Age of Decomp: its texture could not be made (memory ran out): nothing to sample
                 vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, bd->PipelineLayout, 0, 1, &desc_set, 0, nullptr);
 
                 // Draw
@@ -665,6 +719,11 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 }
 
+// Age of Decomp: every result is checked. A failure (video memory or the device ran out, GitHub #71) destroys what was
+// made, leaves the font without a texture and returns false; the caller may try again later. The original went on
+// after a failed create, allocation or map: it bound, mapped and drew with handles the failed calls left undefined.
+static void ImGui_ImplVulkan_DestroyTexture(ImGui_ImplVulkan_Texture* backend_tex);   // Age of Decomp
+
 bool ImGui_ImplVulkan_CreateFontsTexture()
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -672,11 +731,20 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
     VkResult err;
 
-    // Destroy existing texture (if any)
-    if (bd->FontTexture.DescriptorSet)
+    // Age of Decomp: a pending upload's buffer and texture go once the queue has finished with them. A wait that failed
+    // with the device alive proves nothing: everything stays, and this upload is not tried now. The texture in use stays
+    // until the new one is complete (round 9 of the 2026-12-03 audit: a new texture that cannot be made under full video
+    // memory, GitHub #71, no longer leaves the menu without its letters; the old one goes after the upload's wait).
+    if (bd->PendingUploadBuffer || bd->PendingUploadMemory || bd->PendingTexture.DescriptorSet || bd->PendingTexture.Image ||
+        bd->PendingTexture.Memory || bd->PendingTexture.ImageView)
     {
-        vkQueueWaitIdle(v->Queue);
-        ImGui_ImplVulkan_DestroyFontsTexture();
+        err = vkQueueWaitIdle(v->Queue);
+        check_vk_result(err);
+        if (err != VK_SUCCESS && err != VK_ERROR_DEVICE_LOST)
+            return false;
+        ImGui_ImplVulkan_DestroyTexture(&bd->PendingTexture);
+        if (bd->PendingUploadBuffer) { vkDestroyBuffer(v->Device, bd->PendingUploadBuffer, v->Allocator); bd->PendingUploadBuffer = VK_NULL_HANDLE; }
+        if (bd->PendingUploadMemory) { vkFreeMemory(v->Device, bd->PendingUploadMemory, v->Allocator); bd->PendingUploadMemory = VK_NULL_HANDLE; }
     }
 
     // Create command pool/buffer
@@ -686,7 +754,13 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         info.flags = 0;
         info.queueFamilyIndex = v->QueueFamily;
-        vkCreateCommandPool(v->Device, &info, v->Allocator, &bd->TexCommandPool);
+        err = vkCreateCommandPool(v->Device, &info, v->Allocator, &bd->TexCommandPool);
+        check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->TexCommandPool = VK_NULL_HANDLE;
+            return false;
+        }
     }
     if (bd->TexCommandBuffer == VK_NULL_HANDLE)
     {
@@ -696,17 +770,26 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.commandBufferCount = 1;
         err = vkAllocateCommandBuffers(v->Device, &info, &bd->TexCommandBuffer);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->TexCommandBuffer = VK_NULL_HANDLE;
+            return false;
+        }
     }
 
     // Start command buffer
     {
         err = vkResetCommandPool(v->Device, bd->TexCommandPool, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return false;
         VkCommandBufferBeginInfo begin_info = {};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin_info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         err = vkBeginCommandBuffer(bd->TexCommandBuffer, &begin_info);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return false;
     }
 
     unsigned char* pixels;
@@ -714,8 +797,21 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
     size_t upload_size = width * height * 4 * sizeof(char);
 
+    // What a failure destroys: the upload buffer, its memory and the new texture (each handle valid or null). The
+    // texture in use (bd->FontTexture) stays as it is.
+    ImGui_ImplVulkan_Texture fresh = {};
+    ImGui_ImplVulkan_Texture* backend_tex = &fresh;
+    VkDeviceMemory upload_buffer_memory = VK_NULL_HANDLE;
+    VkBuffer upload_buffer = VK_NULL_HANDLE;
+    auto failed = [&]()
+    {
+        if (upload_buffer)        vkDestroyBuffer(v->Device, upload_buffer, v->Allocator);
+        if (upload_buffer_memory) vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator);
+        ImGui_ImplVulkan_DestroyTexture(&fresh);
+        return false;
+    };
+
     // Create the Image:
-    ImGui_ImplVulkan_Texture* backend_tex = &bd->FontTexture;
     {
         VkImageCreateInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -733,16 +829,29 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         err = vkCreateImage(v->Device, &info, v->Allocator, &backend_tex->Image);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            backend_tex->Image = VK_NULL_HANDLE;
+            return failed();
+        }
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(v->Device, backend_tex->Image, &req);
         VkMemoryAllocateInfo alloc_info = {};
         alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         alloc_info.allocationSize = IM_MAX(v->MinAllocationSize, req.size);
         alloc_info.memoryTypeIndex = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, req.memoryTypeBits);
-        err = vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &backend_tex->Memory);
+        err = alloc_info.memoryTypeIndex == 0xFFFFFFFF ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                                       : vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &backend_tex->Memory);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            backend_tex->Memory = VK_NULL_HANDLE;
+            return failed();
+        }
         err = vkBindImageMemory(v->Device, backend_tex->Image, backend_tex->Memory, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return failed();
     }
 
     // Create the Image View:
@@ -757,14 +866,19 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.subresourceRange.layerCount = 1;
         err = vkCreateImageView(v->Device, &info, v->Allocator, &backend_tex->ImageView);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            backend_tex->ImageView = VK_NULL_HANDLE;
+            return failed();
+        }
     }
 
     // Create the Descriptor Set:
     backend_tex->DescriptorSet = ImGui_ImplVulkan_AddTexture(bd->TexSampler, backend_tex->ImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (backend_tex->DescriptorSet == VK_NULL_HANDLE)
+        return failed();
 
     // Create the Upload Buffer:
-    VkDeviceMemory upload_buffer_memory;
-    VkBuffer upload_buffer;
     {
         VkBufferCreateInfo buffer_info = {};
         buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -773,6 +887,11 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         err = vkCreateBuffer(v->Device, &buffer_info, v->Allocator, &upload_buffer);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            upload_buffer = VK_NULL_HANDLE;
+            return failed();
+        }
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(v->Device, upload_buffer, &req);
         bd->BufferMemoryAlignment = (bd->BufferMemoryAlignment > req.alignment) ? bd->BufferMemoryAlignment : req.alignment;
@@ -780,10 +899,18 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         alloc_info.allocationSize = IM_MAX(v->MinAllocationSize, req.size);
         alloc_info.memoryTypeIndex = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, req.memoryTypeBits);
-        err = vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &upload_buffer_memory);
+        err = alloc_info.memoryTypeIndex == 0xFFFFFFFF ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                                       : vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &upload_buffer_memory);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            upload_buffer_memory = VK_NULL_HANDLE;
+            return failed();
+        }
         err = vkBindBufferMemory(v->Device, upload_buffer, upload_buffer_memory, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return failed();
     }
 
     // Upload to Buffer:
@@ -791,6 +918,8 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         char* map = nullptr;
         err = vkMapMemory(v->Device, upload_buffer_memory, 0, upload_size, 0, (void**)(&map));
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return failed();
         memcpy(map, pixels, upload_size);
         VkMappedMemoryRange range[1] = {};
         range[0].sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
@@ -799,6 +928,8 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         err = vkFlushMappedMemoryRanges(v->Device, 1, range);
         check_vk_result(err);
         vkUnmapMemory(v->Device, upload_buffer_memory);
+        if (err != VK_SUCCESS)
+            return failed();
     }
 
     // Copy to Image:
@@ -839,9 +970,6 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         vkCmdPipelineBarrier(bd->TexCommandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, use_barrier);
     }
 
-    // Store our identifier
-    io.Fonts->SetTexID((ImTextureID)backend_tex->DescriptorSet);
-
     // End command buffer
     VkSubmitInfo end_info = {};
     end_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -849,36 +977,63 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     end_info.pCommandBuffers = &bd->TexCommandBuffer;
     err = vkEndCommandBuffer(bd->TexCommandBuffer);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        return failed();
     err = vkQueueSubmit(v->Queue, 1, &end_info, VK_NULL_HANDLE);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        return failed();
 
     err = vkQueueWaitIdle(v->Queue);
     check_vk_result(err);
+    if (err == VK_ERROR_DEVICE_LOST)
+        return failed(); // a lost device: nothing it was given is in use any more
+    if (err != VK_SUCCESS)
+    {
+        // The copy may still run: its buffer and the new texture stay until a later wait succeeds; the texture in use
+        // stays the font's.
+        bd->PendingUploadBuffer = upload_buffer;
+        bd->PendingUploadMemory = upload_buffer_memory;
+        bd->PendingTexture = fresh;
+        return false;
+    }
 
     vkDestroyBuffer(v->Device, upload_buffer, v->Allocator);
     vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator);
+
+    // Age of Decomp: the queue is idle, so the texture in use goes now and the new one takes its place.
+    ImGui_ImplVulkan_DestroyTexture(&bd->FontTexture);
+    bd->FontTexture = fresh;
+
+    // Store our identifier (Age of Decomp: once the texture is complete)
+    io.Fonts->SetTexID((ImTextureID)backend_tex->DescriptorSet);
 
     return true;
 }
 
 // You probably never need to call this, as it is called by ImGui_ImplVulkan_CreateFontsTexture() and ImGui_ImplVulkan_Shutdown().
-void ImGui_ImplVulkan_DestroyFontsTexture()
+// Age of Decomp: one texture's objects (each valid or null), for the font's, a new one that failed and a pending one.
+static void ImGui_ImplVulkan_DestroyTexture(ImGui_ImplVulkan_Texture* backend_tex)
 {
-    ImGuiIO& io = ImGui::GetIO();
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
-
-    ImGui_ImplVulkan_Texture* backend_tex = &bd->FontTexture;
-
     if (backend_tex->DescriptorSet)
     {
         ImGui_ImplVulkan_RemoveTexture(backend_tex->DescriptorSet);
         backend_tex->DescriptorSet = VK_NULL_HANDLE;
-        io.Fonts->SetTexID(0);
     }
     if (backend_tex->ImageView) { vkDestroyImageView(v->Device, backend_tex->ImageView, v->Allocator); backend_tex->ImageView = VK_NULL_HANDLE; }
     if (backend_tex->Image)     { vkDestroyImage(v->Device, backend_tex->Image, v->Allocator); backend_tex->Image = VK_NULL_HANDLE; }
     if (backend_tex->Memory)    { vkFreeMemory(v->Device, backend_tex->Memory, v->Allocator); backend_tex->Memory = VK_NULL_HANDLE; }
+}
+
+void ImGui_ImplVulkan_DestroyFontsTexture()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
+    if (bd->FontTexture.DescriptorSet)
+        io.Fonts->SetTexID(0);
+    ImGui_ImplVulkan_DestroyTexture(&bd->FontTexture);
 }
 
 static void ImGui_ImplVulkan_CreateShaderModules(VkDevice device, const VkAllocationCallbacks* allocator)
@@ -893,6 +1048,8 @@ static void ImGui_ImplVulkan_CreateShaderModules(VkDevice device, const VkAlloca
         vert_info.pCode = (uint32_t*)__glsl_shader_vert_spv;
         VkResult err = vkCreateShaderModule(device, &vert_info, allocator, &bd->ShaderModuleVert);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            bd->ShaderModuleVert = VK_NULL_HANDLE; // Age of Decomp: a failed create leaves no handle behind
     }
     if (bd->ShaderModuleFrag == VK_NULL_HANDLE)
     {
@@ -902,6 +1059,8 @@ static void ImGui_ImplVulkan_CreateShaderModules(VkDevice device, const VkAlloca
         frag_info.pCode = (uint32_t*)__glsl_shader_frag_spv;
         VkResult err = vkCreateShaderModule(device, &frag_info, allocator, &bd->ShaderModuleFrag);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            bd->ShaderModuleFrag = VK_NULL_HANDLE; // Age of Decomp: a failed create leaves no handle behind
     }
 }
 
@@ -909,6 +1068,11 @@ static void ImGui_ImplVulkan_CreatePipeline(VkDevice device, const VkAllocationC
 {
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_CreateShaderModules(device, allocator);
+    if (bd->ShaderModuleVert == VK_NULL_HANDLE || bd->ShaderModuleFrag == VK_NULL_HANDLE)
+    {
+        *pipeline = VK_NULL_HANDLE; // Age of Decomp: no shaders, no pipeline (the caller sees it missing)
+        return;
+    }
 
     VkPipelineShaderStageCreateInfo stage[2] = {};
     stage[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1018,6 +1182,16 @@ static void ImGui_ImplVulkan_CreatePipeline(VkDevice device, const VkAllocationC
 
     VkResult err = vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, allocator, pipeline);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        *pipeline = VK_NULL_HANDLE; // Age of Decomp: the caller sees that the pipeline is missing
+}
+
+// Age of Decomp: a create that failed (when memory runs out) leaves its handle cleared; what was made is destroyed and the
+// set-up says it failed. The original went on with whatever the failed call left in the handle (GitHub #71).
+static bool ImGui_ImplVulkan_DeviceObjectsFailed()
+{
+    ImGui_ImplVulkan_DestroyDeviceObjects();
+    return false;
 }
 
 bool ImGui_ImplVulkan_CreateDeviceObjects()
@@ -1042,6 +1216,11 @@ bool ImGui_ImplVulkan_CreateDeviceObjects()
         info.maxAnisotropy = 1.0f;
         err = vkCreateSampler(v->Device, &info, v->Allocator, &bd->TexSampler);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->TexSampler = VK_NULL_HANDLE;
+            return ImGui_ImplVulkan_DeviceObjectsFailed();
+        }
     }
 
     if (!bd->DescriptorSetLayout)
@@ -1056,6 +1235,11 @@ bool ImGui_ImplVulkan_CreateDeviceObjects()
         info.pBindings = binding;
         err = vkCreateDescriptorSetLayout(v->Device, &info, v->Allocator, &bd->DescriptorSetLayout);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->DescriptorSetLayout = VK_NULL_HANDLE;
+            return ImGui_ImplVulkan_DeviceObjectsFailed();
+        }
     }
 
     if (v->DescriptorPoolSize != 0)
@@ -1071,6 +1255,11 @@ bool ImGui_ImplVulkan_CreateDeviceObjects()
 
         err = vkCreateDescriptorPool(v->Device, &pool_info, v->Allocator, &bd->DescriptorPool);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->DescriptorPool = VK_NULL_HANDLE;
+            return ImGui_ImplVulkan_DeviceObjectsFailed();
+        }
     }
 
     if (!bd->PipelineLayout)
@@ -1089,9 +1278,16 @@ bool ImGui_ImplVulkan_CreateDeviceObjects()
         layout_info.pPushConstantRanges = push_constants;
         err = vkCreatePipelineLayout(v->Device, &layout_info, v->Allocator, &bd->PipelineLayout);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            bd->PipelineLayout = VK_NULL_HANDLE;
+            return ImGui_ImplVulkan_DeviceObjectsFailed();
+        }
     }
 
     ImGui_ImplVulkan_CreatePipeline(v->Device, v->Allocator, v->PipelineCache, v->RenderPass, v->MSAASamples, &bd->Pipeline, v->Subpass);
+    if (bd->Pipeline == VK_NULL_HANDLE)
+        return ImGui_ImplVulkan_DeviceObjectsFailed();
 
     return true;
 }
@@ -1103,6 +1299,9 @@ void    ImGui_ImplVulkan_DestroyDeviceObjects()
     ImGui_ImplVulkan_DestroyWindowRenderBuffers(v->Device, &bd->MainWindowRenderBuffers, v->Allocator);
     ImGui_ImplVulkan_DestroyFontsTexture();
 
+    ImGui_ImplVulkan_DestroyTexture(&bd->PendingTexture);   // Age of Decomp: shut down with the device idle
+    if (bd->PendingUploadBuffer)  { vkDestroyBuffer(v->Device, bd->PendingUploadBuffer, v->Allocator); bd->PendingUploadBuffer = VK_NULL_HANDLE; }
+    if (bd->PendingUploadMemory)  { vkFreeMemory(v->Device, bd->PendingUploadMemory, v->Allocator); bd->PendingUploadMemory = VK_NULL_HANDLE; }
     if (bd->TexCommandBuffer)     { vkFreeCommandBuffers(v->Device, bd->TexCommandPool, 1, &bd->TexCommandBuffer); bd->TexCommandBuffer = VK_NULL_HANDLE; }
     if (bd->TexCommandPool)       { vkDestroyCommandPool(v->Device, bd->TexCommandPool, v->Allocator); bd->TexCommandPool = VK_NULL_HANDLE; }
     if (bd->TexSampler)           { vkDestroySampler(v->Device, bd->TexSampler, v->Allocator); bd->TexSampler = VK_NULL_HANDLE; }
@@ -1208,7 +1407,12 @@ bool    ImGui_ImplVulkan_Init(ImGui_ImplVulkan_InitInfo* info)
 
     bd->VulkanInitInfo = *info;
 
-    ImGui_ImplVulkan_CreateDeviceObjects();
+    // Age of Decomp: a set-up that could not make its objects is undone, so that a later Init can try again.
+    if (!ImGui_ImplVulkan_CreateDeviceObjects())
+    {
+        ImGui_ImplVulkan_Shutdown();
+        return false;
+    }
 
     return true;
 }
@@ -1258,7 +1462,7 @@ VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler sampler, VkImageView image
     VkDescriptorPool pool = bd->DescriptorPool ? bd->DescriptorPool : v->DescriptorPool;
 
     // Create Descriptor Set:
-    VkDescriptorSet descriptor_set;
+    VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     {
         VkDescriptorSetAllocateInfo alloc_info = {};
         alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -1267,6 +1471,8 @@ VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler sampler, VkImageView image
         alloc_info.pSetLayouts = &bd->DescriptorSetLayout;
         VkResult err = vkAllocateDescriptorSets(v->Device, &alloc_info, &descriptor_set);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return VK_NULL_HANDLE; // Age of Decomp: no set to write (the original wrote into an undefined handle)
     }
 
     // Update the Descriptor Set:

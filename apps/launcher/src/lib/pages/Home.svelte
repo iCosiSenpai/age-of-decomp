@@ -117,7 +117,7 @@
   <div class="grid">
     <div class="card">
       <h3>{tr('Quick settings')}</h3>
-      {#each quick as s (s.key)}<SettingRow {s} />{/each}
+      {#each quick as s (s.key)}<SettingRow {s} brief />{/each}
       <button class="btn ghost more" onclick={() => (app.page = 'display')}>{tr('All display settings')} <Icon name="arrow" size={16} /></button>
     </div>
     <div class="card">

@@ -685,6 +685,11 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
                 if (!cfg_env_name(key.c_str(), name, sizeof name) ||
                     value != (cmd == "expect-env" ? cfg_value(key.c_str()) : name))
                     throw std::runtime_error(key + ": unexpected environment override " + value);
+            } else if (cmd == "fail-draws") {
+                int n; if (!(in >> n) || n < 0) throw std::runtime_error("expected fail-draws N"); menu_test_fail_draws(n);
+            } else if (cmd == "expect-tab") {
+                int n; if (!(in >> n)) throw std::runtime_error("expected expect-tab N");
+                if (menu_test_tab() != n) throw std::runtime_error("expect-tab: expected " + std::to_string(n) + ", got " + std::to_string(menu_test_tab()));
             } else if (cmd == "expect-open" || cmd == "expect-quit" || cmd == "expect-capture" ||
                        cmd == "expect-popup" || cmd == "expect-status" || cmd == "expect-restart") {
                 int expected;

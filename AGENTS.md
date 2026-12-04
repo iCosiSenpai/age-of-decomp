@@ -326,15 +326,17 @@ empty folder, so `prepare.rs set_aside_early_files` moves the settings into the 
 `put_back_kept_files` moves them back when the build is over, however it ends, and again before a Play. Any other
 file in an unbuilt game folder stops the setup with its name (exit 4). An update in place keeps the built folder
 (RecompLauncher's unpack leaves what is not a release's file), which the engine then builds again where it is.
-The developer hub's "Launcher features" shows 4 of 6 for this manifest, on purpose. "Checks the player's copy" counts
-only `game.dumps` (known dumps by size + CRC32) or `game.check.ids` (`profile_covers` in RecompLauncher's `lib.rs`,
-still so in beta 68: an input's `check` is not counted): it needs the deprecated `game` section and a list of good
-`.nup` files that nobody has (two good dumps of the same game are different files: on 2026-11-22 a base + update dump
-and a dump with the 1.0.3 update record alone passed every check and built the same game); our check stays in
-`prepare`. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
+The developer hub's "Launcher features" showed 4 of 6 for this manifest up to RecompLauncher's cfc9d3c (2026-12-03,
+#1012): "Checks the player's copy" (Verified Copies) counted only `game.dumps` or `game.check.ids`. Since then it counts
+`dumps`, `check.ids`, `check.nup_build_id` or `check.n64_id` on the game input (`profile.rs knows_the_copy`), so our
+`nup` input's `nup_build_id` earns it: 5 of 6 with a launcher of that main or newer. No `dumps` list: two good dumps of
+the same game are different files (on 2026-11-22 a base + update dump and a dump with the 1.0.3 update record alone
+passed every check and built the same game); the full check stays in `prepare`. The game folder's `mods` (GitHub #67)
+is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide after 548992e, #1016): RecompLauncher makes
+the folder when it opens it, and the setup moves it aside with the saves before a first build. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
 `{"graphics": "vulkan"}` since 2026-11-23, for a first test: the start program is the launcher's window, so
 RecompLauncher cannot work the API out by itself; with a look that fails here, go back to `allowed: false` + a reason. "Mods" needs a Thunderstore or GameBanana section with one of RecompLauncher's loaders (`nrm`,
-`otr`, `hmm`), and the game has no mod loader. Add neither just to get the tick.
+`otr`, `hmm`), and the game has no mod loader of that kind: add no such source just to get the tick.
 
 ## Controllers
 

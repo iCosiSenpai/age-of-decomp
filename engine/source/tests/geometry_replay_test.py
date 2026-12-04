@@ -154,7 +154,7 @@ void vk_mem_gpu_pending(uint64_t addr,uint64_t bytes) {pending_writes++;pending_
 int vk_sync_noting(void) {return 0;}
 void vk_sync_note_write(uint64_t a,uint64_t b,uint64_t c) {(void)a;(void)b;(void)c;abort();}
 void vk_mem_count(int cls,int use,uint64_t bytes) {(void)cls;(void)use;(void)bytes;}
-void vk_mem_bound_note(void *pool) {(void)pool;abort();}
+void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes) {(void)pool;(void)offset;(void)bytes;abort();}
 VkCaps vk_caps;
 static void count_use(int cls,int use,uint64_t bytes) {(void)cls;CHECK(bytes==expected_count_bytes,"descriptor range retained");counts++;last_use=use;}
 static void *scratch(VkExec *ex,uint64_t n,VkBuffer *b,VkDeviceSize *o) {(void)ex;(void)n;(void)b;(void)o;abort();}

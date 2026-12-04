@@ -30,7 +30,7 @@ const params = typeof location !== 'undefined' ? new URLSearchParams(location.se
 const demoBuilt = !['0', 'stale', 'part'].includes(params.get('built') ?? '');
 
 const demoState: LauncherState = {
-  version: '0.3.9',
+  version: '0.4.0',
   engine_dir: 'C:\\Games\\AgeOfDecomp\\engine',
   data_dir: 'C:\\Users\\Player\\AppData\\Local\\AgeOfDecomp',
   game: {
@@ -69,7 +69,7 @@ const demoPads: Pad[] = [
 ];
 
 export async function demo(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  if (cmd === 'check_updates') return { current: '0.3.9', latest: params.has('update') ? 'v0.4.0' : 'v0.3.9', available: params.has('update'), previous_error: null };
+  if (cmd === 'check_updates') return { current: '0.4.0', latest: params.has('update') ? 'v0.4.1' : 'v0.4.0', available: params.has('update'), previous_error: null };
   if (cmd === 'install_update') throw new Error('Update installation is available in the desktop compiler.');
   await new Promise((r) => setTimeout(r, 120));
   switch (cmd) {
@@ -187,6 +187,10 @@ function demoPrepare() {
     emit({ kind: 'progress', stage, fraction, text: PREPARE_STAGES[stage - 1].label, elapsed_s: i * 8, eta_s: (total - i) * 8 });
     if (i % 7 === 0) emit({ kind: 'log', line: `[demo] step ${i}: ${PREPARE_STAGES[stage - 1].label}` });
     if (i++ >= total) {
+      if (params.get('prepare') === 'saves') {   // ?prepare=saves: built, the saves set aside could not go back
+        emit({ kind: 'error', code: 'saves-not-back', path: 'D:\\Games\\Age of Decomp\\game.kept', text: 'saves-not-back' });
+        return;
+      }
       emit({ kind: 'done', fraction: 1 });
       demoState.game.status = 'complete';
       return;

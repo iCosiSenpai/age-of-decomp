@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { value, tone = 'focus', label }: { value: number; tone?: 'focus' | 'ok' | 'err' | 'gold'; label: string } = $props();
+  let { value, tone = 'focus', label }: { value: number; tone?: 'focus' | 'ok' | 'err' | 'gold' | 'warn'; label: string } = $props();
   let pct = $derived(Math.max(0, Math.min(100, value * 100)));
 </script>
 
@@ -36,8 +36,12 @@
   .ok {
     background: var(--ok);
   }
+  .warn {
+    background: var(--warn);
+  }
   .ok::after,
-  .err::after {
+  .err::after,
+  .warn::after {
     display: none;
   }
   .err {
