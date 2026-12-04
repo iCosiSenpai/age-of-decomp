@@ -45,20 +45,21 @@
     </div>
   </div>
 
-  <div class="card">
-    <h3>{tr('Anonymous diagnostics')}</h3>
-    <div class="row">
-      <div>
-        <div class="l">{tr('Share diagnostics')}</div>
-        <div class="faint">{tr('Share crash categories, build failures and rounded frame rates with the developer. Personal files and full logs stay on this PC. You can turn this off in System.')}</div>
-        {#if !app.launcher?.diagnostics_available}<div class="faint">{tr('The diagnostics service is unavailable in this build.')}</div>{/if}
-      </div>
-      {#if app.launcher?.diagnostics_available}
+  <!-- Shown only when this build has the diagnostics service: before, an empty card said the service was missing and
+       that it could be turned off "in System", on System itself (round 6 of the 2026-12-03 audit). -->
+  {#if app.launcher?.diagnostics_available}
+    <div class="card">
+      <h3>{tr('Anonymous diagnostics')}</h3>
+      <div class="row">
+        <div>
+          <div class="l">{tr('Share diagnostics')}</div>
+          <div class="faint">{tr('Share crash categories, build failures and rounded frame rates with the developer. Personal files and full logs stay on this PC.')}</div>
+        </div>
         <Toggle label={tr('Share diagnostics')} checked={app.launcher.diagnostics === true}
           onchange={(v) => app.setDiagnostics(v)} />
-      {/if}
+      </div>
     </div>
-  </div>
+  {/if}
 
   <div class="card">
     <h3>{tr('Folders')}</h3>

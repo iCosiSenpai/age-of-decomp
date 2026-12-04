@@ -23,6 +23,8 @@ extern "C" {
 
 // ---- state, any thread
 int menu_is_open(void);
+void menu_test_fail_draws(int n);        // tests (menu_preview): the next n frames drawn count as undrawn
+int menu_test_tab(void);                 // tests: the tab shown
 void menu_toggle(void);                   // F1 / the menu key (Esc) on the keyboard; Minus+Plus or a bound button on the pad
 int menu_binding_capture(void);           // a remapping cell waits for a press: the menu button does not toggle
 int input_key_of_vk(unsigned vk);         // input_win.c: the key id of a Win32 virtual key, 0 for none
@@ -56,6 +58,9 @@ typedef struct {
 int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot);
 // Records the frame menu_overlay_frame laid out into cb, which is inside dynamic rendering on the image.
 void menu_overlay_draw(VkCommandBuffer cb);
+// A frame menu_overlay_frame laid out could not be drawn (its HDR target could not be made): three in a row close the
+// menu for a later try, as frames the back end could not draw do (menu.cpp).
+void menu_overlay_not_drawn(void);
 void menu_vk_release(void);               // before the device goes away (gfx_window_release_vk)
 // The check the font atlas runs on a system font, on the embedded font and damaged copies of it: 1 when it takes the
 // whole font and refuses a cut-off one, one without a character map and one with an unknown tag (--probe-window).
@@ -64,6 +69,9 @@ int menu_font_check(void);
 // ---- what the menu asks of the platform side (gfx_window_win.c, gfx_window_sdl.c)
 void gfx_window_apply_settings(void);     // TOTK_FULLSCREEN or TOTK_WINDOW_SIZE changed: the window follows
 void gfx_window_request_close(void);      // as the window's close button: the process ends
+// A short note after the game's name in the window's title (NULL: the name alone), set from any thread; it costs no
+// video memory (the menu that could not open says so there).
+void gfx_window_note(const char *note);
 int gfx_restart_available(void);          // the launcher starts the game again on AOD_RESTART_EXIT (gfx_present.c)
 void gfx_request_restart(void);           // close as above, ending with that exit code
 int gfx_window_monitor_size(int *w, int *h);   // pixels of the monitor the window is on; 0 when unknown

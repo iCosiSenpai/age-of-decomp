@@ -55,7 +55,7 @@ const char *cfg_get(const char *key){CHECK(!strcmp(key,"TOTK_GPU_QUADS"));return
 int vk_mem_resolve(uint64_t addr,uint64_t size,VkMemSpan *out){CHECK((addr&~0xf0ull)==0x10000 && size==16);
  *out=(VkMemSpan){.buffer=(VkBuffer)(uintptr_t)22,.offset=addr&0xf0,.avail=16};return backed;}
 void vk_mem_use(VkMemSpan *span){(void)span;CHECK(0);}
-void vk_mem_bound_note(void *pool){(void)pool;CHECK(0);}
+void vk_mem_bound_note(void *pool,uint64_t offset,uint64_t bytes){(void)pool;(void)offset;(void)bytes;CHECK(0);}
 void vk_mem_count(int cls,int use,uint64_t bytes){(void)cls;CHECK(use==VK_MUSE_IND && bytes==16);counts++;}
 int vk_quad_indirect_prepare_batch(VkExec *ex,const VkMemSpan *sources,const uint64_t *addresses,uint32_t n,
                                    VkQuadIndirect *out,uint8_t *ok){

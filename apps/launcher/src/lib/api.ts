@@ -85,7 +85,7 @@ export const api = {
   rumble: (id: number, low: number, high: number, ms: number) => invoke<boolean>('pad_rumble', { id, low, high, ms }),
   play: () => invoke<void>('play'),
   onGame: (cb: (e: GameEvent) => void) => listen<GameEvent>('game', cb),
-  openFolder: (kind: 'game' | 'saves' | 'logs' | 'data' | 'engine') => invoke<void>('open_folder', { kind }),
+  openFolder: (kind: 'game' | 'saves' | 'logs' | 'data' | 'engine' | 'kept') => invoke<void>('open_folder', { kind }),
   licenses: () => invoke<string>('licenses'),
   dlssStatus: () => invoke<DlssStatus>('dlss_status'),
   dlssDownload: (kind: NvidiaFile = 'dlss') => invoke<DlssStatus>('dlss_download', { kind }),

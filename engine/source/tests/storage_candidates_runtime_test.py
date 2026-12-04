@@ -58,7 +58,7 @@ void vk_sync_note_write(uint64_t addr, uint64_t size, uint64_t stage) {
     (void)addr; (void)size; (void)stage; abort();
 }
 void vk_mem_use(VkMemSpan *span) { (void)span; }
-void vk_mem_bound_note(void *pool) { (void)pool; }
+void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes) { (void)pool; (void)offset; (void)bytes; }
 void vk_mem_gpu_wrote(const VkMemSpan *span, uint64_t n) { (void)span; (void)n; wrote++; }
 void vk_usnap_drop(uint64_t addr, uint64_t n) { (void)addr; (void)n; dropped++; }
 static void note_written(VkExec *ex, uint64_t addr, uint64_t n) {

@@ -31,7 +31,7 @@
 
 static SDL_Window *g_win;
 static uint32_t g_ev_base;               // SDL_RegisterEvents: the user events below
-enum { EV_RUN, EV_SETTINGS, EV_CLOSE, EV_COUNT };
+enum { EV_RUN, EV_SETTINGS, EV_CLOSE, EV_TITLE, EV_COUNT };
 static PlatEvent g_video_ready;          // manual-reset: SDL video is up (or failed)
 static int g_video_ok;
 static PlatOnce g_thread_once = PLAT_ONCE_INIT;
@@ -60,6 +60,24 @@ static void run_on_window(void (*fn)(void *arg), void *arg) {
 static void post(int ev) {
     SDL_Event e = {.user = {.type = g_ev_base + (uint32_t)ev}};
     SDL_PushEvent(&e);
+}
+
+static PlatMutex g_note_lock = PLAT_MUTEX_INIT;
+static char g_note[512];   // g_note_lock: gfx_window_note's text, "" for none
+static void apply_title(void) {   // window thread
+    char title[640];
+    plat_mutex_lock(&g_note_lock);
+    int noted = g_note[0] != 0;
+    snprintf(title, sizeof title, noted ? "%s - %s" : "%s", RT_GAME_TITLE, g_note);
+    plat_mutex_unlock(&g_note_lock);
+    SDL_SetWindowTitle(g_win, title);
+    if (noted) SDL_FlashWindow(g_win, SDL_FLASH_BRIEFLY);   // a note: as gfx_window_win.c
+}
+void gfx_window_note(const char *note) {
+    plat_mutex_lock(&g_note_lock);
+    snprintf(g_note, sizeof g_note, "%s", note ? note : "");
+    plat_mutex_unlock(&g_note_lock);
+    if (g_win) post(EV_TITLE);
 }
 
 double gfx_window_sdl_density(void) { return __atomic_load_n(&g_density_milli, __ATOMIC_RELAXED) / 1000.0; }
@@ -159,6 +177,10 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
+    if (e->type == g_ev_base + EV_TITLE) {
+        if (g_win) apply_title();
+        return;
+    }
     if (!g_win) return;
     input_sdl_event(e);
     menu_sdl_event(e);

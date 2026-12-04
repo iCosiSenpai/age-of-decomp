@@ -250,11 +250,13 @@ shot restart-""" + lang + """-720p
 
 
 def shots():
+    # 1280x720 at 200 % (DPI 192): a small window on a high-DPI laptop screen, where the menu's scale used to exceed
+    # the window and the side bar's tabs ran under the version line (the layout check in run()).
     sizes = [(1280, 720, 96), (1280, 800, 96), (1920, 1080, 96),
-             (2560, 1440, 96), (3440, 1440, 96), (3840, 2160, 96), (1280, 720, 144)]
+             (2560, 1440, 96), (3440, 1440, 96), (3840, 2160, 96), (1280, 720, 144), (1280, 720, 192)]
     for lang in ("en", "ru", "it", "zh-Hans"):
         for w, h, dpi in sizes:
-            suffix = "-dpi144" if dpi != 96 else ""
+            suffix = f"-dpi{dpi}" if dpi != 96 else ""
             commands = ["open", "frames 3"]
             for tab in range(6):
                 commands.append(f"shot {lang}-{w}x{h}{suffix}-tab{tab}")
@@ -271,7 +273,13 @@ shot overlay-fps
 """, 1920, 1080, 96, "en"
 
 
-def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, extra_env=None, block_ini=False):
+ONLY = set()   # --only: the scenarios to run (all when empty)
+
+
+def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, extra_env=None, block_ini=False,
+        log_has=(), log_lacks=()):
+    if ONLY and name not in ONLY:
+        return True
     scratch = Path(tempfile.mkdtemp(prefix=name + "-", dir=out / "runs"))
     local_exe = scratch / exe.name
     shutil.copy2(exe, local_exe)
@@ -290,7 +298,9 @@ def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, e
         env["TOTK_MENU_TEST"] = "5:10"
         env["TOTK_MENU_TEST_DIR"] = str(hook_dir)
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=300, env=env)
+        # the preview logs UTF-8 (the menu's Russian or Chinese texts): not the console's code page
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+                                env=env)
         log = "$ " + subprocess.list2cmdline(command) + "\n" + result.stdout + result.stderr
         (scratch / "run.log").write_text(log, encoding="utf-8")
         if result.returncode:
@@ -300,10 +310,25 @@ def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, e
         if hook and len(list(hook_dir.glob("menu-test-*.png"))) != 6:
             print(f"FAIL {name}: expected six hook PNGs in {hook_dir}", flush=True)
             return False
+        for text in log_has:
+            if text not in result.stderr:
+                print(f"FAIL {name}: the log lacks {text!r}; {scratch / 'run.log'}", flush=True)
+                return False
+        for text in log_lacks:
+            if text in result.stderr:
+                print(f"FAIL {name}: the log has {text!r}; {scratch / 'run.log'}", flush=True)
+                return False
+        if "side bar's tabs run under the version line" in result.stderr:   # menu.cpp's own layout check
+            print(f"FAIL {name}: the side bar's tabs run under the version line; {scratch / 'run.log'}", flush=True)
+            return False
     except subprocess.TimeoutExpired as e:
         (scratch / "run.log").write_text(str(e), encoding="utf-8")
         print(f"FAIL {name}: timeout; {scratch / 'run.log'}", flush=True)
         return False
+    finally:
+        # the scenario's copy of the program (9 MB) goes; its log, ini and pictures stay (a full suite left about 0.9 GB
+        # of copies per run: the 2026-12-03 audit's runs filled the disk)
+        local_exe.unlink(missing_ok=True)
     print(f"PASS {name}", flush=True)
     return True
 
@@ -477,7 +502,10 @@ def main():
     parser.add_argument("--deps", type=Path, default=DEFAULT_DEPS)
     parser.add_argument("--out", type=Path, default=ROOT / "build/tests/menu-preview")
     parser.add_argument("--shots-only", action="store_true")
+    parser.add_argument("--only", action="append", default=[], metavar="NAME",
+                        help="run only the scenario of this name (may be given more than once)")
     args = parser.parse_args()
+    ONLY.update(args.only)
     if not args.cc:
         parser.error("pass --cc with clang++")
     out = args.out.resolve()
@@ -496,6 +524,186 @@ def main():
     if not args.shots_only:
         results.extend(run(exe, out, name, script) for name, script in scenarios())
         results.append(run(exe, out, "menu-test-hook", "frames 80\nexpect-open 0\n", hook=True))
+        # A set-up fails as when video memory is short (GitHub #71): the menu closes at once (the game keeps its input),
+        # the window's title says it could not open, and it stays closed (round 6: it used to open by itself about 2 s
+        # later, over play). The player's next press tries again and draws it; the title is the game's name again (the
+        # shot is the menu's first frame after the recovery).
+        results.append(run(exe, out, "menu-setup-retry", """
+open
+frames 2
+expect-open 0
+sleep 2300
+expect-open 0
+open
+expect-open 1
+shot menu-setup-recovered
+""", extra_env={"TOTK_MENU_SETUP_FAIL": "1"}, log_has=("window note: Menu could not open (graphics memory may be full)", "window note: (none)")))
+        # Three frames in a row cannot be drawn (the back end's buffers, video memory short): the menu closes, gives the
+        # game its input back and stays closed; the next press opens it and it draws.
+        results.append(run(exe, out, "menu-draw-retry", """
+open
+frames 6
+expect-open 0
+sleep 2300
+expect-open 0
+open
+expect-open 1
+shot menu-draw-recovered
+""", extra_env={"TOTK_MENU_DRAW_FAIL": "3"}, log_has=("window note: Menu could not open (graphics memory may be full)",)))
+        # Round 7: the menu sets itself up once the game shows pictures (its 120th frame), buffers included, so a later
+        # opening needs no new memory; it then opens and draws.
+        results.append(run(exe, out, "menu-ready-early", """
+frames 140
+expect-open 0
+open
+expect-open 1
+""", log_has=("menu: set up when the game started", "its frames' buffers reserved")))
+        # Round 8: the same with the frame rate overlay on (round 7 set itself up only with the overlay off).
+        results.append(run(exe, out, "menu-ready-early-overlay", """
+set PERF_OVERLAY=fps
+frames 140
+open
+expect-open 1
+""", log_has=("menu: set up when the game started", "its frames' buffers reserved")))
+        # Round 9: a new window size during play makes no new atlas (91 ms on the present thread, a stutter in round 8);
+        # the menu's next opening makes it.
+        results.append(run(exe, out, "menu-no-font-rebuild-in-play", """
+frames 140
+size 2560x1440
+frames 90
+expect-open 0
+""", log_has=("menu: set up when the game started",), log_lacks=("font atlas at 33.3",)))
+        # Round 10: the same with the frame rate overlay on (round 9's overlay frames still made the atlas during play,
+        # and with video memory full tried again every 30 s).
+        results.append(run(exe, out, "overlay-no-font-rebuild-in-play", """
+set PERF_OVERLAY=fps
+frames 140
+size 2560x1440
+frames 90
+expect-open 0
+""", log_has=("menu: set up when the game started",), log_lacks=("font atlas at 33.3",)))
+        results.append(run(exe, out, "menu-fonts-at-opening-after-resize", """
+frames 140
+size 2560x1440
+frames 5
+open
+expect-open 1
+""", log_has=("menu: font atlas at 33.3 px",)))
+        # Round 9: at a new window size with video memory full, the new atlas cannot be uploaded: the menu opens all the
+        # same with the letters it has (drawn at the new size), and says so in the log.
+        results.append(run(exe, out, "menu-opens-with-kept-letters", """
+frames 140
+size 2560x1440
+frames 5
+open
+expect-open 1
+shot menu-kept-letters
+""", extra_env={"TOTK_MENU_FONT_FAIL": "1"},
+            log_has=("could not be uploaded (video memory short?); the letters already made are kept",)))
+        # Round 8: the menu could not open after its early set-up: a notice is drawn in the picture with what the set-up
+        # made (the title is not seen in borderless fullscreen), and the next press opens the menu. Round 9: two lines.
+        results.append(run(exe, out, "menu-notice-in-picture", """
+frames 140
+open
+frames 3
+expect-open 0
+shot menu-notice
+open
+expect-open 1
+""", extra_env={"TOTK_MENU_SETUP_FAIL": "1"},
+            log_has=("menu: notice in the picture: Menu could not open: video memory may be full. / ",)))
+        # Round 9: the same after a new window size (its atlas is of the old size): the notice still shows.
+        results.append(run(exe, out, "menu-notice-after-resize", """
+frames 140
+size 2560x1440
+frames 5
+open
+frames 3
+expect-open 0
+shot menu-notice-resized
+""", extra_env={"TOTK_MENU_SETUP_FAIL": "1"},
+            log_has=("menu: notice in the picture: Menu could not open",)))
+        # Round 9: a menu that was on screen and then could not draw three frames: the notice says it closed.
+        results.append(run(exe, out, "menu-notice-after-undrawn", """
+open
+frames 3
+fail-draws 3
+frames 8
+expect-open 0
+""", log_has=("menu: notice in the picture: Menu closed: video memory may be full.",)))
+        # Round 9: the notice's own frame cannot be drawn either: it goes at once, the log says so, and those failures are
+        # not taken for the frame rate overlay's (which is off).
+        results.append(run(exe, out, "menu-notice-fails-too", """
+open
+frames 3
+fail-draws 6
+frames 12
+expect-open 0
+""", log_has=("its notice could not be drawn either",), log_lacks=("frame rate overlay",)))
+        # Round 9: the window title's note goes when its time is up (30 s in play; 1.5 s here), not at the end of the run.
+        results.append(run(exe, out, "menu-title-note-expires", """
+open
+frames 2
+expect-open 0
+sleep 2000
+frames 3
+expect-open 0
+""", extra_env={"TOTK_MENU_SETUP_FAIL": "1", "TOTK_MENU_NOTE_MS": "1500"},
+            log_has=("window note: Menu could not open", "window note: (none)")))
+        # Round 9: the notice's shipped text at 1280x720 at 200 % in English, Russian and Italian, and next to the full
+        # frame rate overlay (it keeps left of it).
+        for lang in ("en", "ru", "it"):
+            results.append(run(exe, out, f"menu-notice-{lang}-1280x720-dpi192", f"""
+frames 140
+open
+frames 3
+expect-open 0
+shot notice-{lang}-1280x720-dpi192
+""", 1280, 720, 192, lang, extra_env={"TOTK_MENU_SETUP_FAIL": "1"}))
+        results.append(run(exe, out, "menu-notice-overlay-full", """
+frames 140
+open
+frames 1
+expect-open 0
+set PERF_OVERLAY=full
+frames 40
+shot notice-overlay-full
+""", 1280, 720, 192, "en", extra_env={"TOTK_MENU_SETUP_FAIL": "1"}))
+        # A menu that was on screen on its fourth tab and then cannot draw (the frame rate overlay on): it closes, the title
+        # says it closed, and the next opening starts on the first tab even though the overlay's frames ran meanwhile.
+        results.append(run(exe, out, "menu-first-tab-after-failure", """
+set PERF_OVERLAY=fps
+open
+key E tap
+key E tap
+key E tap
+expect-tab 3
+fail-draws 3
+frames 6
+expect-open 0
+sleep 2300
+open
+expect-open 1
+expect-tab 0
+""", log_has=("window note: Menu closed (graphics memory may be full)",)))
+        # The player's press right after a failed set-up (well inside the 2 s the overlay waits) tries again at once.
+        # Before round 6 the press only kept a re-open due, and nothing showed for 2 s.
+        results.append(run(exe, out, "menu-press-retries-at-once", """
+open
+frames 2
+expect-open 0
+open
+expect-open 1
+""", extra_env={"TOTK_MENU_SETUP_FAIL": "1"}))
+        # The frame rate overlay alone (its first text after about half a second) cannot be drawn for three frames: it
+        # is tried again in 2 s, the log does not say that a menu was closed (none was open), and the window's title
+        # gets no note (the menu was not asked for).
+        results.append(run(exe, out, "overlay-draw-retry", """
+set PERF_OVERLAY=fps
+sleep 1500
+expect-open 0
+""", extra_env={"TOTK_MENU_DRAW_FAIL": "3"}, log_has=("frame rate overlay in a row could not be drawn",),
+            log_lacks=("closed", "window note")))
         results.extend(run(exe, out, name, script, w, h, 96, lang, extra_env=env)
                        for name, script, env, w, h, lang in restart_scenarios())
         results.extend(run(exe, out, name, script, w, h, dpi, lang, extra_env=env, block_ini=blocked)

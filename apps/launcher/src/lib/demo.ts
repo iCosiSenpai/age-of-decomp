@@ -187,6 +187,10 @@ function demoPrepare() {
     emit({ kind: 'progress', stage, fraction, text: PREPARE_STAGES[stage - 1].label, elapsed_s: i * 8, eta_s: (total - i) * 8 });
     if (i % 7 === 0) emit({ kind: 'log', line: `[demo] step ${i}: ${PREPARE_STAGES[stage - 1].label}` });
     if (i++ >= total) {
+      if (params.get('prepare') === 'saves') {   // ?prepare=saves: built, the saves set aside could not go back
+        emit({ kind: 'error', code: 'saves-not-back', path: 'D:\\Games\\Age of Decomp\\game.kept', text: 'saves-not-back' });
+        return;
+      }
       emit({ kind: 'done', fraction: 1 });
       demoState.game.status = 'complete';
       return;

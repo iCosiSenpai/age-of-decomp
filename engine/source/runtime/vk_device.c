@@ -565,9 +565,27 @@ VkResult vk_device_idle(VkDevice device) { return aod_fg_wait_idle(device); }
 
 static long g_errors_total;     // outlives the device so the probe can print it after vk_shutdown
 
+// Set when a shutdown wait failed with the device still there (gfx_window_release_vk, destroy_all): the GPU may still
+// use any object, so none of them, nor the device and its instance, is destroyed; the process's end frees them.
+static int g_keep_objects;
+void vk_device_keep_objects(void) { g_keep_objects = 1; }
+
 static void destroy_all(void) {
     gfx_window_release_vk();
-    if (g_vk.device) vk_device_idle(g_vk.device);
+    if (g_vk.device && !g_keep_objects) {
+        VkResult idle = vk_device_idle(g_vk.device);
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+            rt_log("vk: the device did not go idle at shutdown (%d): its objects are left to the process's end", (int)idle);
+            g_keep_objects = 1;
+        }
+    }
+    if (g_vk.device && g_keep_objects) {   // Age of Decomp: before, everything was destroyed whatever the wait said
+        vk_headroom_stop();   // its thread ends; the reserve it holds is no GPU work's
+        g_errors_total += g_vk.validation_errors;
+        memset(&g_vk, 0, sizeof g_vk);
+        g_keep_objects = 0;   // a device made later (the probes) starts with its own
+        return;
+    }
     if (g_dlss) aod_dlss_shutdown(), g_dlss = 0;   // Streamline goes before the device it was given
     if (g_vk.device) vk_clear_shutdown(g_vk.device);
     if (g_vk.device) vk_astc_release();
@@ -660,7 +678,11 @@ void vk_device_fault_report(VkResult r) {
     uint64_t binary = n.vendorBinarySize;
     n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
     if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
-    if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
+    if (q == VK_SUCCESS && (!ai || !vi)) {
+        // Age of Decomp: no memory for the details: the counts alone, and no loop over arrays that were not made
+        rt_log("vk: device fault: %u address infos, %u vendor infos (no memory to read them)", n.addressInfoCount,
+               n.vendorInfoCount);
+    } else if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
         rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
     } else {
         rt_log("vk: device fault: \"%s\" (%u address infos, %u vendor infos, vendor binary %llu bytes)", info.description,

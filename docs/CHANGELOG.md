@@ -46,6 +46,25 @@ logs to find and fix problems: please report what you see, with the newest `game
   page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
   log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
   run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
+- The in-game menu gets ready when the game starts, so it should open more often when the graphics card's memory
+  fills up later (not yet tried on a card whose memory is really full).
+- If the menu still cannot open, the game keeps running with your controls, and a note says how to try again and what
+  frees memory: at the top of the picture when it can be drawn, and in the window's title.
+- After a new window size, the menu keeps its letters when memory is too full to make new ones. Found while following
+  @ApArtGirlBrock's report (#71, thank you); whether this was what closed the game there is not known yet: a log from
+  this version will tell.
+- With the graphics card's memory full, the picture no longer switches between two colour looks from frame to frame;
+  its colours may look slightly off until memory frees up.
+- With DLSS or DLAA, turning the camera around a character, or a character moving across the picture, no longer leaves
+  dark copies of its outline behind it. A character running in the dark still stays solid, as since 0.3.6. Found
+  reproducing @Shiko-Tre's report (#35, thank you) in the first mission's cave; a player on RecompLauncher saw the
+  trails with DLSS and not with FSR on 2026-11-28 (thank you). Checked in the scene of #35 too, the first scene of a new
+  game with the camera circling Zelda: the copies were there before and are gone.
+- In a small window on a screen set to a large scale (1280 × 720 at 200 %), the in-game menu's tabs no longer run
+  under its version line. Found in this version's review.
+- When the graphics card refuses a frame or a new window size (its memory full), the game skips it and tries again
+  instead of slowing to a frame every five seconds or closing. Found in this version's review; not seen in a player's
+  log. These menu and picture changes were tried on an NVIDIA card only, not yet on AMD or Linux.
 - HUD position (Display, in the launcher and on the game menu's Screen page): with a 21:9 or 32:9 game resolution,
   Edges puts the battle HUD's hearts, gauges, character portraits, combo list and button hints at the screen's left
   edge, and its minimap (with its icons, enemy dots and objective), objectives and item and message windows at the
@@ -79,6 +98,15 @@ logs to find and fix problems: please report what you see, with the newest `game
   and R in their rounded boxes, and the skill wheel when all four of its letters are faint. Thanks to a player on
   RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
   It needs the game built again by this version.
+
+### Launcher
+- When the setup stops early, the saves it found in the game folder go back where they were, and the settings it found
+  there are not carried to another game folder. Found in this version's review.
+- The setup no longer says the game is ready while saves it set aside are still outside the game folder. If they cannot
+  go back (another program has them open), the page turns amber and says where they are, in your language, with a
+  button that opens that folder: close that program and press Put the saves back.
+- Home's quick settings are one line each: the full advice stays on the Display page.
+- The System page no longer shows an empty "Anonymous diagnostics" section when this build has no diagnostics service.
 
 ### Linux and Steam Deck
 - The AppImage opens the launcher's window on SteamOS and on every Linux without WebKitGTK 4.1: it now brings its own
