@@ -479,6 +479,7 @@ extern "C" int menu_font_check(void) {
 // texture is uploaded (imgui_impl_vulkan.cpp keeps the texture in use until then). When the upload fails (video memory
 // full at a new window size), the menu keeps the letters it has, drawn at the new size (ImGuiIO::FontGlobalScale), and
 // the next try waits 30 s (fonts_due). Before, the atlas in use was cleared first and a failure left no letters at all.
+// The 30 s are for replacing an atlas that exists: with none, every set-up tries again (A-135).
 static uint64_t g_font_tried_ns;   // present thread: when a new atlas for g_font_tried_scale last failed
 static float g_font_tried_scale;
 static bool fonts_due(float scale, uint64_t now) {
@@ -548,11 +549,16 @@ static int fonts_up(float scale) {
     io.FontDefault = g_fonts.text;
     // TOTK_MENU_FONT_FAIL=<n> (a test): the next n uploads of a new atlas while one is there fail as if video memory
     // were full (the first atlas is not failed: the test is about the letters kept).
-    static int test_fails = -1;
+    // TOTK_MENU_FIRST_FONT_FAIL=<n> (a test, A-135): the first n uploads while there is no atlas at all fail the same way.
+    static int test_fails = -1, first_fails = -1;
     if (test_fails < 0) test_fails = cfg_get("TOTK_MENU_FONT_FAIL") ? atoi(cfg_get("TOTK_MENU_FONT_FAIL")) : 0;
+    if (first_fails < 0)
+        first_fails = cfg_get("TOTK_MENU_FIRST_FONT_FAIL") ? atoi(cfg_get("TOTK_MENU_FIRST_FONT_FAIL")) : 0;
     int ok = 0;
     if (test_fails > 0 && g_font_scale > 0) {
         test_fails--;
+    } else if (first_fails > 0 && !g_font_scale) {
+        first_fails--;
     } else {
         vk_queue_lock();   // the upload submits on the queue and waits for it
         ok = ImGui_ImplVulkan_CreateFontsTexture();
@@ -2076,10 +2082,12 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (test_fails < 0) test_fails = atoi(cfg_get("TOTK_MENU_SETUP_FAIL") ? cfg_get("TOTK_MENU_SETUP_FAIL") : "0");
     bool test_failed = !skip_setup && test_fails > 0 && test_fails--;
     // A new atlas that cannot be uploaded is no failure while one is there (fonts_up keeps it); it is tried again later.
-    // Round 10 of the 2026-12-03 audit: only for the menu (an opening, or no atlas at all): the frame rate overlay alone
-    // keeps the atlas it has, drawn at the new size, so a new window size makes no atlas during play (91 ms) and, with
-    // video memory full, the overlay does not try one every 30 s.
-    bool want_fonts = fonts_due(scale, t0) && (open || !g_font_scale);
+    // Round 10 of the 2026-12-03 audit: a replacement only for the menu's opening: the frame rate overlay alone keeps
+    // the atlas it has, drawn at the new size, so a new window size makes no atlas during play (91 ms) and, with video
+    // memory full, the overlay does not try one every 30 s. With no atlas at all every set-up tries one (A-135: the 30 s
+    // of fonts_due held that too, and a set-up without letters went on to lay the menu out with no font, a crash); the
+    // tries are 2 s apart (g_retry_ns), at once for the player's press.
+    bool want_fonts = !g_font_scale || (open && fonts_due(scale, t0));
     if (!skip_setup && (test_failed || !vk_up(t) || (want_fonts && !fonts_up(scale) && !g_font_scale))) {
         if (++g_setup_failures <= 8)
             rt_log("menu: Dear ImGui Vulkan back end set-up failed (%d in a row; video memory short?): %s",

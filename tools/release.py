@@ -17,7 +17,8 @@ Python and the whole compiler) and recomplauncher.json. It never holds anything 
 player's PC, which needs nothing installed on either system. Linux: the launcher binaries come from
 packaging/linux/build-launcher.sh (Ubuntu 22.04, glibc 2.35; the frontend built first with `pnpm build`), the AppImage
 from mksquashfs (squashfs-tools) + the pinned AppImage type 2 runtime (tools/engine.py PINS). Every ELF file of the
-AppDir is checked: no glibc newer than LINUX_GLIBC, and no library that is neither in the folder nor on every PC.
+AppDir is checked: no glibc newer than LINUX_GLIBC (LINUX_WINDOW_GLIBC for the launcher's window and its usr/), and no
+library that is neither in the folder nor on every PC.
 """
 from __future__ import annotations
 
@@ -47,6 +48,12 @@ SAVES = GAME_DIR + "/work/saves/hwaoi196608"
 # an ELF file may need from the PC: the C runtime, Vulkan's loader, and for the launcher's window GTK 3 and WebKitGTK
 # 4.1 (the AppRun checks those before it opens the window; aod-cli and the game need none of them).
 LINUX_GLIBC = (2, 34)
+# The launcher's window (AgeOfDecomp) and the WebKitGTK 4.1, GTK 3 and the rest of usr/ it brings come from Ubuntu 22.04
+# (packaging/linux/bundle-window.sh), and three of those libraries take `hypot` from its libm at GLIBC_2.35
+# (libcairo.so.2, libjavascriptcoregtk-4.1.so.0, libwebkit2gtk-4.1.so.0; release 0.4.0's first build): the window needs
+# 2.35. RecompLauncher never opens it (AppRun hands `cli` and `--play` to aod-cli), so the profile's floor stays
+# LINUX_GLIBC, and on an older PC AppRun says so instead of opening the window.
+LINUX_WINDOW_GLIBC = (2, 35)
 # OpenSSL 3 (HTTPS: update checks, the opt-in diagnostics) is the system's on every distribution the glibc floor
 # names (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3), as in RecompLauncher's own Linux builds.
 LINUX_SYSTEM_LIBS = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libutil.so.1",
@@ -110,8 +117,9 @@ def manifest() -> dict:
         "name": "Age of Decomp",
         "repo": "iCosiSenpai/age-of-decomp",
         # What the PC needs, shown on the game's page (RecompLauncher warns on an older system and never stops the
-        # game): Linux's glibc is the newest any program of the AppImage asks for (LINUX_GLIBC, `release.py linux`
-        # checks it), set by LLVM's binaries and the programs built on Ubuntu 22.04.
+        # game): Linux's glibc is the newest any program RecompLauncher starts from the AppImage asks for (LINUX_GLIBC,
+        # `release.py linux` checks it), set by LLVM's binaries and the programs built on Ubuntu 22.04; the launcher's
+        # own window, which RecompLauncher never opens, needs LINUX_WINDOW_GLIBC.
         "system": {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
                    "linux": {"glibc": ".".join(map(str, LINUX_GLIBC)), "graphics": {"vulkan": "1.3"}}},
         # The player's copy is a named input: RecompLauncher's one way to ask for a file from 0.90 beta 68 on (its
@@ -551,7 +559,7 @@ def elf_info(path: Path) -> tuple[list[str], list[str], tuple[int, ...]]:
 
 def check_linux_programs(out: Path) -> None:
     """Every ELF file of the AppDir (the sysroot aside: glibc itself, which only the build's link reads) asks for no
-    glibc newer than LINUX_GLIBC, and each library it needs is one every PC has or one the loader finds in the folder
+    glibc newer than LINUX_GLIBC (the launcher's window and usr/: LINUX_WINDOW_GLIBC), and each library it needs is one every PC has or one the loader finds in the folder
     through the file's own RUNPATH ($ORIGIN), as the loader would. The launcher's window and its libraries in usr/ may
     also need what a PC with a desktop has (LINUX_DESKTOP_LIBS), and GTK and WebKitGTK only when usr/ lacks them. The
     two programs must be x86-64 Linux executables, and no link may lead outside the folder."""
@@ -569,7 +577,8 @@ def check_linux_programs(out: Path) -> None:
         if "$ORIGIN/usr/lib" not in runpath:
             problems_head = f"AgeOfDecomp's RUNPATH is {runpath}, not $ORIGIN/usr/lib: bundle-window.sh sets it"
             sys.exit(problems_head)
-    newest, by, problems, count = (0,), [], [], 0
+    # the newest glibc asked for and by whom: [0] the game's side (aod-cli, the engine), [1] the window and usr/
+    newest, by, problems, count = [(0,), (0,)], [[], []], [], [0, 0]
     for p in sorted(out.rglob("*")):
         if p.is_symlink():
             target = p.resolve()
@@ -581,10 +590,11 @@ def check_linux_programs(out: Path) -> None:
         with p.open("rb") as f:
             if f.read(4) != b"\x7fELF":
                 continue
-        count += 1
         needed, runpath, need = elf_info(p)
         dirs = [Path(d.replace("$ORIGIN", str(p.parent)).replace("${ORIGIN}", str(p.parent))) for d in runpath]
         window = p.name == "AgeOfDecomp" or usr in p.parents
+        side = 1 if window else 0
+        count[side] += 1
         system = LINUX_SYSTEM_LIBS | (LINUX_WINDOW_LIBS if window and not bundled else set())
         for lib in needed:
             if "/" in lib:   # a path the loader opens as it is, $ORIGIN expanded
@@ -594,17 +604,21 @@ def check_linux_programs(out: Path) -> None:
                     (window and any(fnmatch.fnmatch(lib, pat) for pat in LINUX_DESKTOP_LIBS))
             if not found:
                 problems.append(f"{p.relative_to(out)} needs {lib}, neither on every PC nor in its RUNPATH")
-        if need > newest:
-            newest, by = need, []
-        if need == newest:
-            by.append(p.relative_to(out).as_posix())
-    floor = ".".join(map(str, LINUX_GLIBC))
-    if newest > LINUX_GLIBC:
-        problems.append(f"{', '.join(by[:6])} need glibc {'.'.join(map(str, newest))}, above {floor}")
+        if need > newest[side]:
+            newest[side], by[side] = need, []
+        if need == newest[side]:
+            by[side].append(p.relative_to(out).as_posix())
+    floors = (LINUX_GLIBC, LINUX_WINDOW_GLIBC)
+    for side in (0, 1):
+        if newest[side] > floors[side]:
+            problems.append(f"{', '.join(by[side][:6])} need glibc {'.'.join(map(str, newest[side]))}, above "
+                            f"{'.'.join(map(str, floors[side]))}{' (the window and usr/)' if side else ''}")
     if problems:
         sys.exit("the Linux programs need more than the PCs they are for:\n" + "\n".join(problems[:30]))
-    print(f"programs: {count} ELF files need glibc {'.'.join(map(str, newest))} at most (floor {floor}: "
-          f"{', '.join(by[:4])}{' and others' if len(by) > 4 else ''}) and no library a PC may lack")
+    for side, what in ((0, "programs"), (1, "the window and usr/")):
+        print(f"{what}: {count[side]} ELF files need glibc {'.'.join(map(str, newest[side]))} at most (floor "
+              f"{'.'.join(map(str, floors[side]))}: {', '.join(by[side][:4])}"
+              f"{' and others' if len(by[side]) > 4 else ''}) and no library a PC may lack")
 
 
 def pack_tarball(folder: Path, tarball: Path, top: str) -> None:

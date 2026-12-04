@@ -1,6 +1,9 @@
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -342,6 +345,56 @@ class ReleaseGuardTests(unittest.TestCase):
         self.assertNotIn("APPIMAGE", text.split("\n", 3)[3])   # RecompLauncher never sets it
         cli = (ROOT / "apps/launcher/src-tauri/src/bin/aod-cli.rs").read_text(encoding="utf-8")
         self.assertIn("aod_launcher_lib::headless(&args)", cli)
+
+    def test_the_window_has_its_own_glibc_floor_and_apprun_says_when_the_pc_is_older(self):
+        # The window's WebKitGTK, GTK and cairo come from Ubuntu 22.04, whose libm gives three of them `hypot` at
+        # GLIBC_2.35 (0.4.0's first release build stopped on it), and WebKitGTK wants its GLIBCXX_3.4.30; what
+        # RecompLauncher starts stays at 2.34. On an older system ldd prints "version `GLIBC_2.35' not found" (as in a
+        # Rocky Linux 9 container, glibc 2.34) and AppRun must say so instead of starting a window the loader refuses
+        # where nobody sees it.
+        self.assertEqual(release.LINUX_GLIBC, (2, 34))
+        self.assertEqual(release.LINUX_WINDOW_GLIBC, (2, 35))
+        self.assertEqual(release.manifest()["system"]["linux"]["glibc"], "2.34")
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no POSIX shell to run AppRun")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app, fake = root / "app", root / "bin"
+            app.mkdir(), fake.mkdir()
+            shutil.copyfile(ROOT / "packaging/linux/AppRun", app / "AppRun")
+            (app / "AgeOfDecomp").write_text("#!/bin/sh\necho window opened\n", encoding="utf-8")
+            (fake / "zenity").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (fake / "kdialog").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for p in (app / "AgeOfDecomp", fake / "zenity", fake / "kdialog"):
+                p.chmod(0o755)
+            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ.get('PATH', '')}")
+            line = "./AgeOfDecomp: /lib64/{}: version {} not found (required by usr/lib/libx.so)\n"
+            cases = {
+                "old": (line.format("libm.so.6", "`GLIBC_2.35'") + line.format("libc.so.6", "`GLIBC_2.34'") +
+                        line.format("libstdc++.so.6", "`GLIBCXX_3.4.30'") +
+                        "\tlibm.so.6 => /lib64/libm.so.6 (0x00007f0000000000)\n"),
+                "quotes": line.format("libm.so.6", "'GLIBC_2.35'"),
+                "both": "\tlibEGL.so.1 => not found\n" + line.format("libm.so.6", "`GLIBC_2.35'"),
+                "new": "\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007f0000000000)\n",
+            }
+            for name, out in cases.items():
+                (root / "ldd.txt").write_text(out, encoding="utf-8", newline="\n")
+                (fake / "ldd").write_text(f"#!/bin/sh\ncat '{(root / 'ldd.txt').as_posix()}'\n", encoding="utf-8",
+                                          newline="\n")
+                (fake / "ldd").chmod(0o755)
+                r = subprocess.run([sh, (app / "AppRun").as_posix()], capture_output=True, text=True, env=env, timeout=60)
+                with self.subTest(name):
+                    if name == "new":
+                        self.assertEqual((r.returncode, r.stdout.strip()), (0, "window opened"), r.stderr)
+                        continue
+                    self.assertEqual(r.returncode, 127, r.stdout + r.stderr)
+                    want = {"old": "(missing: glibc 2.35 or newer libstdc++ GLIBCXX_3.4.30 or newer)",
+                            "quotes": "(missing: glibc 2.35 or newer)",
+                            "both": "(missing: libEGL.so.1 glibc 2.35 or newer)"}[name]
+                    self.assertIn(want, r.stderr)
+                    self.assertIn("Set up and play the game with RecompLauncher", r.stderr)
+                    self.assertNotIn("window opened", r.stdout)
 
     def test_linux_tarball_is_the_folder_under_one_top_folder(self):
         with tempfile.TemporaryDirectory() as tmp:

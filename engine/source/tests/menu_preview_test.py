@@ -447,12 +447,12 @@ expect-color ff5a4f 8 20
 """, 1920, 1080, 96, "en", None, True)
     # Frame generation: asked for at 6x on a card that reaches 4x. The row says what is in use; its list is Off, 2x to
     # 4x and the 6x that is set (5x, which the card cannot do, is not offered); another value needs a restart; the
-    # overlay shows the frames shown and the ones drawn.
+    # overlay shows the frames shown and the ones drawn. Nine rows down since 0.4.0's HUD position row (eight before).
     for lang in ("en", "it"):
         yield (f"state-frame-gen-{lang}", """
 set FRAME_GEN=6
 open
-""" + "key DownArrow tap\n" * 8 + f"""
+""" + "key DownArrow tap\n" * 9 + f"""
 expect FRAME_GEN=6
 shot state-frame-gen-{lang}
 key LeftArrow tap
@@ -600,6 +600,28 @@ expect-open 1
 shot menu-kept-letters
 """, extra_env={"TOTK_MENU_FONT_FAIL": "1"},
             log_has=("could not be uploaded (video memory short?); the letters already made are kept",)))
+        # A-135 (Codex's review of PR #75): the first atlas cannot be uploaded when the game starts, so there are no
+        # letters at all; an opening within 30 s skipped the atlas (fonts_due waited for the replacement's 30 s) and
+        # laid the menu out with no font: a crash (exit 71 in the game). Now a menu with no atlas tries one at every
+        # set-up (2 s apart for the overlay, at once for a press).
+        results.append(run(exe, out, "menu-first-atlas-fails", """
+frames 140
+open
+expect-open 1
+""", extra_env={"TOTK_MENU_FIRST_FONT_FAIL": "1"},
+            log_has=("could not set itself up when the game started", "menu: font atlas at 25.0 px, merged")))
+        # A-135, the frame rate overlay's side: its first set-up and the start's both fail to upload the atlas; the
+        # overlay's next try, 2 s later, drew with no font before (a crash) and makes the atlas now.
+        results.append(run(exe, out, "overlay-first-atlas-fails", """
+set PERF_OVERLAY=fps
+frames 160
+sleep 2100
+frames 30
+sleep 700
+frames 30
+expect-open 0
+""", extra_env={"TOTK_MENU_FIRST_FONT_FAIL": "2"},
+            log_has=("could not set itself up when the game started", "menu: font atlas at 25.0 px, merged")))
         # Round 8: the menu could not open after its early set-up: a notice is drawn in the picture with what the set-up
         # made (the title is not seen in borderless fullscreen), and the next press opens the menu. Round 9: two lines.
         results.append(run(exe, out, "menu-notice-in-picture", """

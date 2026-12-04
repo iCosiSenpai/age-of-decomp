@@ -80,8 +80,10 @@ temp files it needs later, never asks anything, and neither it nor `--play` upda
 window offers updates, and RecompLauncher starts the game with `--play`.
 
 The profile's `system` says what each build needs: Windows 10 and Vulkan 1.3; on Linux glibc 2.34 (the newest any
-program of the AppImage asks for: LLVM's binaries and the two programs built on Ubuntu 22.04; `release.py linux` checks
-every ELF file against it) and Vulkan 1.3. The game's page shows it and RecompLauncher warns on an older system without
+program RecompLauncher starts from the AppImage asks for: LLVM's binaries and aod-cli, built on Ubuntu 22.04;
+`release.py linux` checks every ELF file against it) and Vulkan 1.3. The launcher's own window, which RecompLauncher
+never opens, and the WebKitGTK 4.1 and GTK 3 it brings need 2.35 (`LINUX_WINDOW_GLIBC`, checked the same way); on an
+older glibc AppRun says so instead of opening it. The game's page shows it and RecompLauncher warns on an older system without
 stopping the game.
 
 On Linux RecompLauncher never runs an AppImage: it unpacks it and starts `AppRun` from a plain folder, with `APPDIR`
