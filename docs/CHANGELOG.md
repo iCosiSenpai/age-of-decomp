@@ -7,6 +7,25 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.2 (not released yet)
+
+### Graphics
+- DLSS, DLAA, FSR 3 and 4 and NVIDIA frame generation work again. In 0.4.0 and 0.4.1 they never ran: the log said they
+  were ready, but the game's own upscale of the smaller picture was shown, blurry with grainy, jagged edges, and frame
+  generation added no frames. The game found the end of its 3D scene by a fingerprint of a translated shader, and 0.4.0's shader
+  translator changed every one of them; it now finds it by the game's own name of that shader, which no translator
+  change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation 2x ran
+  again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs the game
+  built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine (#82), and to
+  @jmancometh777, whose log showed that FSR did not run either (#83).
+
+### Game
+- When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
+  before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the
+  file came from and what to do: copy the .nup again from your dump, build the game again, or check the drive when
+  every read gives other bytes. Until now it stopped with only the file's name. Thanks to a player on RecompLauncher
+  (2026-12-03).
+
 ## 0.4.1 (2026-12-04)
 
 ### Graphics
