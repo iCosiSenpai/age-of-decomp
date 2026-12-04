@@ -11,9 +11,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ### Game
 - Mods from a folder, for a fan translation or other changed files: put each mod in the game folder's `mods`
-  folder as `mods/<mod name>/romfs/…` (with RecompLauncher, the install folder's `game/mods`), the layout emulators
-  use, and its files are played in place of the game's own, or added. A mod copied from an emulator together with its
-  title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
+  folder as `mods/<mod name>/romfs/…` (with RecompLauncher, the install folder's `game/mods`, which its Open Mods
+  Folder button opens), the layout emulators use, and its files are played in place of the game's own, or added. A mod
+  copied from an emulator together with its title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
   game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
   on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
   request (#67).

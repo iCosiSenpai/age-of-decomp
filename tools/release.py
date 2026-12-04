@@ -170,10 +170,16 @@ def manifest() -> dict:
         "settings": settings,
         "groups": [{"id": "Performance", "advanced": True}, {"id": "Diagnostics", "advanced": True}],
         "saves": [SAVES],
-        "folders": {"saves": [{"path": SAVES}], "logs": [{"path": GAME_DIR + "/logs"}]},
+        # mods: the game folder's own (paths.rs game_mods_dir, runtime/romfs.c), which RecompLauncher shows only through
+        # an action that opens it (its guide after 548992e, #1016). It makes the folder when it opens it: before the
+        # first build the setup moves it aside with the saves and puts it back (prepare.rs set_aside_early_files).
+        "folders": {"saves": [{"path": SAVES}], "logs": [{"path": GAME_DIR + "/logs"}],
+                    "mods": [{"path": GAME_DIR + "/mods"}]},
         "actions": [
             {"id": "saves", "label": "Saves", "help": "Your save data.", "open": "saves"},
             {"id": "logs", "label": "Logs", "help": "The game's logs, for bug reports.", "open": "logs"},
+            {"id": "mods", "label": "Open Mods Folder",
+             "help": "Fan translations and other mods: put each one here as <mod name>/romfs/...", "open": "mods"},
         ],
         "exit_codes": {
             "0": "ok",
