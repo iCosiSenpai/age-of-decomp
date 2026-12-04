@@ -3168,6 +3168,25 @@ static struct {
 
 static int csp_claim_or_wait(const GfxShader *cs);
 
+// A dispatch that waited a quarter of a second or more for its compute pipeline, named in the log (GitHub #83: stalls of
+// 4 to 9 s on an RX 9070 XT were "pipeline build" time with only the number of compute pipelines a dispatch built
+// itself in the log). The shader by its SPIR-V hash, as vk_dump.c names it in passes.txt, and its size; how: built
+// here with nothing queued ahead, built here after taking it from the prebuild queue, or waited for a prebuild thread.
+static void cs_slow(const GfxShader *cs, double ms, const char *how) {
+    static volatile int32_t told;
+    if (ms < 250.0) return;
+    int32_t n = plat_inc32(&told);
+    if (n > 32 && (n & (n - 1))) return;
+    uint64_t words = 0;
+    const uint32_t *code = gfx_shader_spirv(cs, &words);
+    uint64_t h = code ? fnv(FNV0, code, (size_t)words * 4) : 0;
+    uint32_t local[3];
+    gfx_shader_local_size(cs, local);
+    rt_log("vk_pipeline: a dispatch waited %.0f ms for compute pipeline cs %016llx (%llu SPIR-V words, local size "
+           "%ux%ux%u): %s (%d so far)", ms, (unsigned long long)h, (unsigned long long)words, local[0], local[1],
+           local[2], how, (int)n);
+}
+
 // A dispatch's compute pipeline. It must exist before the dispatch runs: this game's compute passes carry state from
 // frame to frame (exposure, simulations), so a skipped first dispatch left the picture black for good (measured). A
 // new compute shader can take the driver seconds (a new move's effects: 8.9 and 13.4 s freezes), so they are built
@@ -3180,6 +3199,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     struct { const GfxShader *cs; uint32_t compute; } k = {cs, 1};
     uint64_t h = key_hash(&k, sizeof k);
     Pipe *p;
+    int claim = 0;
     for (int round = 0;; round++) {
         plat_mutex_lock(&P.lock);
         p = pipe_find(&k, sizeof k, h);
@@ -3191,9 +3211,13 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         plat_mutex_unlock(&P.lock);
         if (!round) {
             uint64_t w0 = perf_begin();
-            int waited = csp_claim_or_wait(cs);
+            double t0 = now_ms();
+            claim = csp_claim_or_wait(cs);
             perf_end(PERF_PIPE, w0);
-            if (waited) continue;   // the background build finished: look again
+            if (claim == 1) {   // the background build finished: look again
+                cs_slow(cs, now_ms() - t0, "the prebuild thread was building it");
+                continue;
+            }
         }
         plat_mutex_lock(&P.lock);
         p = pipe_find(&k, sizeof k, h);
@@ -3209,8 +3233,11 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         if (!why) {
             plat_mutex_unlock(&P.lock);
             uint64_t p0 = perf_begin();
+            double t0 = now_ms();
             pipe = compute_create(cs, l);
             perf_end(PERF_PIPE, p0);
+            cs_slow(cs, now_ms() - t0, claim == 2 ? "built here, taken from the prebuild queue"
+                                                  : "built here, not queued ahead");
             plat_mutex_lock(&P.lock);
             if (!pipe) why = "pipeline creation failed";
             else if ((p = pipe_find(&k, sizeof k, h))) {   // built elsewhere meanwhile
@@ -3338,7 +3365,7 @@ static void csp_main(void *arg) {
 }
 
 // For a dispatch that found no pipeline: 1 after waiting for a background build of cs (look again), 0 when the caller
-// builds it (not queued, or queued and taken over here).
+// builds it and it was not queued, 2 when the caller builds it after taking it from the queue.
 static int csp_claim_or_wait(const GfxShader *cs) {
     plat_mutex_lock(&CSP.lock);
     int waited = 0;
@@ -3355,6 +3382,7 @@ static int csp_claim_or_wait(const GfxShader *cs) {
             if (CSP.q[(CSP.head + i) % CSP_MAX] == cs) CSP.q[(CSP.head + i) % CSP_MAX] = NULL;
         csp_unqueue(cs);
         plat_inc64(&CSP.taken);
+        waited = 2;
     }
     plat_mutex_unlock(&CSP.lock);
     return waited;
