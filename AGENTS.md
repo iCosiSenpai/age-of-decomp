@@ -190,7 +190,7 @@ bindings (`runtime/hud_prompts.c`: the game's three textures with button picture
 glyph set, the battle HUD's sheet, the skill wheel's sheet, whose letters are colour in the wheel's discs), are redrawn when
 `vk_texture.c` uploads them and again when the device, a binding or `BUTTON_PROMPTS=auto|xbox|playstation|nintendo|game`
 changes; the tutorials' 1024x512 screenshots with button discs in them too, 159 pictures by SHA-256 with 625 discs and
-plain letters in `runtime/hud_prompts_shots.h`, made by the TUTORIAL-SHOTS research tools from the player's dump
+plain letters and 50 dark ZL / ZR badges (found from three of them, `badges.py`) in `runtime/hud_prompts_shots.h`, made by the TUTORIAL-SHOTS research tools from the player's dump
 (`plan&activity/research/tools/tutorial-shots/`), painted over in colour and their BC3 colour blocks encoded again; our own drawings and Roboto Medium only; `tests/hwaoi/test_hud_prompts.py` draws them without the game, and
 `TOTK_TEST_PAD=0,0,0,0` gives a real start a gamepad (`TEST_PAD=` empty: the keyboard); the rules are in `docs/CONTROLLERS.md`); the 2D layer above
 1080p (`recomp/patches-hwaoi196608-display.txt`, set `hwaoi_ui_canvas`: the game's 2D recorder gets its quads,

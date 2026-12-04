@@ -13,7 +13,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 - DLSS, DLAA, FSR 3 and 4 and NVIDIA frame generation work again. In 0.4.0 and 0.4.1 they never ran: the log said they
   were ready, but the game's own upscale of the smaller picture was shown, blurry with grainy, jagged edges, and frame
   generation added no frames. The game found the end of its 3D scene by a fingerprint of a translated shader, and 0.4.0's shader
-  translator changed every one of them; it now finds it by the game's own name of that shader, which no translator
+  translator changed that fingerprint; it now finds it by the game's own name of that shader, which no translator
   change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation 2x ran
   again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs the game
   built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine (#82), and to
@@ -25,6 +25,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   file came from and what to do: copy the .nup again from your dump, build the game again, or check the drive when
   every read gives other bytes. Until now it stopped with only the file's name. Thanks to a player on RecompLauncher
   (2026-12-03).
+
+### Controllers
+- The tutorials' pictures show the ZL and ZR of the controller you use, or your keys, in place of the Switch's: the
+  dark ZL and ZR badges on the item bar and beside the skill list, 50 of them in 25 pictures of every language. Still
+  Switch buttons there: L and R in their boxes, and the skill wheel when all four of its letters are faint. Checked by
+  drawing them with the game's own code on the pictures for an Xbox and a PlayStation pad and the keyboard; not seen
+  in the game yet. Thanks to a player on RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
+  It needs the game built again by this version.
 
 ## 0.4.1 (2026-12-04)
 
