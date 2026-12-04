@@ -417,6 +417,40 @@ class DisplaySettingsTests(unittest.TestCase):
         meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
         self.assertIn('{"CHEAT_RUPEES", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
 
+    def test_infinite_health_keeps_the_players_team_at_its_maximum(self):
+        """aod_cheat_health (GitHub #65): the health setter main+11c59a0 (x0 = a unit's entry, health f32 at +0x4c,
+        maximum at +0x54) stores the maximum at its exit for a unit a player controls, and at its other exit only when
+        w10, the unit's kind in the list of the player's team, is 3 or less (4 = outside it: enemies keep their
+        health). The choice uses no flags; off unless CHEAT_HEALTH is on."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("aod_cheat_health", names)
+        index = names.index("aod_cheat_health")
+        self.assertEqual(table.sets[index], ("aod_cheat_health", "TOTK_CHEAT_HEALTH", 0))
+        stores = {0x11c5b48: ["ldr s0, [x0, #0x54]", "str s0, [x0, #0x4c]"],
+                  0x11c5b50: ["lsr w11, w10, #2", "clz w11, w11", "lsr w11, w11, #5", "neg w11, w11", "fmov w12, s0",
+                              "ldr w13, [x0, #0x54]", "and w13, w13, w11", "bic w12, w12, w11", "orr w12, w12, w13",
+                              "fmov s0, w12", "str s0, [x0, #0x4c]"]}
+        self.assertEqual(sorted(at for at, row in table.sites["main"].items() if row[0] == index), sorted(stores))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at, want in stores.items():
+            with self.subTest(site=hex(at)):
+                _, _, was = table.sites["main"][at]
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
+                                 ["str s0, [x0, #0x4c]"])
+                _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                                  for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)], want)
+        # The mask: all ones for a kind of 3 or less, nothing for 4 and every larger 32-bit kind.
+        for kind in (0, 1, 2, 3, 4, 5, 255, 0xffffffff):
+            with self.subTest(kind=kind):
+                shifted = kind >> 2
+                clz = 32 if shifted == 0 else 32 - shifted.bit_length()
+                self.assertEqual((-(clz >> 5)) & 0xffffffff, 0xffffffff if kind <= 3 else 0)
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        self.assertIn('{"CHEAT_HEALTH", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
+
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
