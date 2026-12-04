@@ -451,6 +451,29 @@ class DisplaySettingsTests(unittest.TestCase):
         meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
         self.assertIn('{"CHEAT_HEALTH", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
 
+    def test_infinite_battery_keeps_the_battery_at_a_device_spend(self):
+        """aod_cheat_battery (GitHub #65): the device cost function main+11c9c90 reads the player's battery into s1 at its
+        start and stores max(battery - cost, 0) (capped) with `str s2, [x9, #0xfc]` at main+11c9e94; the set stores
+        max(that, s1) instead, so a spend leaves the battery and an increase still lands. No flags; off unless
+        CHEAT_BATTERY is on."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("aod_cheat_battery", names)
+        index = names.index("aod_cheat_battery")
+        self.assertEqual(table.sets[index], ("aod_cheat_battery", "TOTK_CHEAT_BATTERY", 0))
+        self.assertEqual(sorted(at for at, row in table.sites["main"].items() if row[0] == index), [0x11c9e94])
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        _, _, was = table.sites["main"][0x11c9e94]
+        self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), 0x11c9e94)],
+                         ["str s2, [x9, #0xfc]"])
+        _, words = table.for_module("main", 0x7000000000)[0x7000000000 + 0x11c9e94]
+        self.assertEqual([f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                          for i in dis.disasm(struct.pack("<I", w), 0x70011c9e94 + 4 * n)],
+                         ["fmaxnm s2, s2, s1", "str s2, [x9, #0xfc]"])
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        self.assertIn('{"CHEAT_BATTERY", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
+
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)

@@ -384,6 +384,8 @@ export const zh: Record<string, string> = {
   "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.": "作弊功能：购买和其他花费不会减少你的卢比，赚到的卢比仍会增加。关闭时游戏保持原样。",
   "Infinite health": "无限生命",
   "A cheat: the characters of your team never lose health in battle. Enemies and every other unit are as they were. Off is the game as it is.": "作弊功能：你队伍中的角色在战斗中永远不会失去生命。敌人和其他所有单位保持原样。关闭时游戏保持原样。",
+  "Infinite battery": "无限电池",
+  "A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is.": "作弊功能：放置左纳乌装置不会消耗电池。关闭时游戏保持原样。",
   "Test and assign controllers": "测试并分配手柄",
   "Texture decoding": "纹理解码",
   "The build stopped.": "构建已停止。",

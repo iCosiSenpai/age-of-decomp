@@ -29,8 +29,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   effect when the game starts again). The characters of your team, the one you play and your partner, keep all their
   hearts in battle: hits still land and enemies fall as before. Checked here in a story battle among enemies that took
   hearts away with the cheat off: with it on, both characters stayed full for minutes, with either one played, while
-  the enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65); infinite battery is still in
-  my tasks. It needs the game built again by this version.
+  the enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65). It needs the game built again
+  by this version.
+- A third cheat, off by default: Infinite battery (Game settings, in the launcher and in RecompLauncher; it takes
+  effect when the game starts again). Placing a Zonai device leaves the battery's cells as they are. Checked here in a
+  story battle: with the cheat on, four fire devices placed one after the other left the battery full; with it off,
+  two of them took it from 900 to 542 (three cells are 900). Thanks to @GiseleLafontaine for the request (#65). It
+  needs the game built again by this version.
 
 ### Controllers
 - The tutorials' pictures show the ZL and ZR of the controller you use, or your keys, in place of the Switch's: the

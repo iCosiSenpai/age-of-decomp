@@ -336,3 +336,13 @@ site aod_cheat_rupees main 014fdbcc b9000909 d503201f
 set aod_cheat_health TOTK_CHEAT_HEALTH 0
 site aod_cheat_health main 011c5b48 bd004c00 bd405400 bd004c00
 site aod_cheat_health main 011c5b50 bd004c00 53027d4b 5ac0116b 53057d6b 4b0b03eb 1e26000c b940540d 0a0b01ad 0a2b018c 2a0d018c 1e270180 bd004c00
+# Infinite battery (set aod_cheat_battery, CHEAT_BATTERY): the Zonai devices' battery is a f32 per player (300 per cell,
+# 900 for three cells) at +0xfc + 4 x player of a battle object; a device's cost is taken by main+11c9c90 (w0 = the
+# player, s0 = the cost), which reads the battery into s1 at its start and stores max(battery - cost, 0), capped at the
+# maximum (+0x104 and a bonus), with `str s2, [x9, #0xfc]` at main+11c9e94. The set stores max(that, s1) there: a cost
+# leaves the battery as it was, anything that adds to it still adds. Found 2026-12-04 in "Una minaccia nel sottosuolo":
+# holding a device (R + A) only previews its cost; placing it (Y) spent about 157 of the battery per device, a value
+# written there showed in the HUD's cells at once (800 = two cells and two thirds), and a hardware watch on it during
+# a placement showed main+11c9c90 writing it (called from main+edd9a0 and main+ec1500).
+set aod_cheat_battery TOTK_CHEAT_BATTERY 0
+site aod_cheat_battery main 011c9e94 bd00fd22 1e216842 bd00fd22

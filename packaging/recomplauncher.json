@@ -1171,6 +1171,29 @@
       }
     },
     {
+      "id": "cheat_battery",
+      "label": "Infinite battery",
+      "help": "A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_battery": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_battery": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_battery": "0"
+      }
+    },
+    {
       "id": "volume",
       "label": "Master volume",
       "help": "Above 100 % boosts quiet speakers.",
