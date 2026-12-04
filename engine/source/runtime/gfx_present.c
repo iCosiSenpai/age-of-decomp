@@ -29,7 +29,6 @@
 #include "platform/platform.h"
 
 #define FRAMES 2
-#define MAX_IMAGES 16
 #define VSYNC_NS 1000000000ull
 #define VSYNC_HZ 60
 
@@ -118,9 +117,14 @@ static int g_sc_hdr;                        // HDR10 (TOTK_HDR, vk_hdr.c): PQ co
 static VkExtent2D g_sc_ext;
 static int g_scaler;                        // the last present: 0 the game image 1:1, 1 scaled by the blit, 2 by FSR
 static uint32_t g_sc_n;
-static VkImage g_sc_img[MAX_IMAGES];
-static VkImageView g_sc_view[MAX_IMAGES];   // colour attachment views for the menu overlay
-static VkSemaphore g_render_done[MAX_IMAGES];
+// Age of Decomp: as many of each as the swapchain has images (g_sc_cap allocated, grown by create_swapchain); before,
+// arrays of 16 left a 17th image out and made the swapchain again at every acquire of it.
+static uint32_t g_sc_cap;
+static VkImage *g_sc_img;
+static VkImageView *g_sc_view;   // colour attachment views for the menu overlay
+static VkSemaphore *g_render_done;
+static uint32_t g_sc_held;       // images of the current swapchain that given-up frames acquired and never presented
+static unsigned g_given_up, g_skip;   // frames given up in a row; presents still skipped before a new swapchain
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb[FRAMES];
 static VkFence g_fence[FRAMES];
@@ -273,11 +277,15 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     const char *e = cfg_value("TOTK_VK_PRESENT");
     VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    // Age of Decomp: a query that failed lists no mode (FIFO, which every surface has, is taken); its array was read
+    // whatever the calls said.
     uint32_t n = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
+    VkResult rq = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
     VkPresentModeKHR m[16];
+    if (rq != VK_SUCCESS) n = 0;
     if (n > 16) n = 16;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
+    if (n) rq = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
+    if (rq != VK_SUCCESS && rq != VK_INCOMPLETE) n = 0;
     VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
     // Frame generation shows several frames per rendered one, from a thread of Streamline's, and DLSS-G on Vulkan
@@ -300,6 +308,8 @@ const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_go
 
 // Queues the present of a blit vk_present_blit left waiting (g_pl held). A swapchain rebuild and the next blit flush it
 // first; the device release drops it.
+static int present_fail(const char *kind);   // TOTK_PRESENT_FAIL, below
+static void reclaim_spent(VkCtx *c);          // abandon_frame's spent semaphores, below
 static void flip_locked(void) {
     if (!g_flip_on) return;
     g_flip_on = 0;
@@ -309,10 +319,20 @@ static void flip_locked(void) {
                            .pImageIndices = &g_flip_idx};
     vk_queue_lock();
     // through Streamline while DLSS or frame generation runs (the generated frames go out from a thread of its own)
-    VkResult r = aod_dlss_present(vk_ctx()->gfx_queue, &pi, &g_flip_fg);
+    VkResult r = present_fail("present") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : aod_dlss_present(vk_ctx()->gfx_queue, &pi, &g_flip_fg);
     vk_queue_unlock();
     vk_device_fault_report(r);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
+    // Age of Decomp: any other failure (out of memory) may leave the image acquired: a new swapchain takes it back,
+    // where before repeated failures could use up the images that can be acquired. Such an image counts as held, so no
+    // frame acquires from this swapchain again until the new one is made (present_image).
+    if (r != VK_SUCCESS) plat_xchg32(&g_dirty, 1);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR &&
+        r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
+        g_sc_held++;
+        if (++g_given_up >= 8) g_skip = 30;   // a refused present counts as a frame given up (abandon_frame)
+    } else if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        g_given_up = 0;
+    }
 }
 
 static void free_capture(void) {
@@ -322,6 +342,62 @@ static void free_capture(void) {
     g_cap_ptr = NULL;
     g_cap_size = 0;
     g_cap_valid = 0;
+}
+
+// The per-image semaphores and views of the current swapchain, made by create_swapchain (null ones skipped).
+static void drop_swapchain_images(VkCtx *c) {
+    for (uint32_t i = 0; i < g_sc_n; i++) {
+        if (g_render_done[i]) vkDestroySemaphore(c->device, g_render_done[i], NULL);
+        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
+        g_render_done[i] = VK_NULL_HANDLE;
+        g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    g_sc_n = 0;
+}
+
+// TOTK_PRESENT_FAIL=<kind>@<frame>[x<count>] (a test of GitHub #71's video memory at its budget): from that presented
+// frame on, one call is answered VK_ERROR_OUT_OF_DEVICE_MEMORY (or VK_ERROR_OUT_OF_HOST_MEMORY), <count> times (once
+// without it), each at least two presented frames after the last. Kinds: swapchain (a new swapchain is asked for and its
+// creation fails), begin, end, submit (the present command buffer's), present (the queue present), reset (the fence
+// reset after an acquire: the fence keeps its signal), resetall (that reset and the new fence that replaces it), double
+// (the submit and the empty batch that recovers its slot), shutdown (the wait before the window's objects go).
+// present_fail_armed says the moment has come; present_fail takes one failure.
+static char g_fail_kind[16];
+static long long g_fail_at = -2;   // -2 not read yet, -1 off
+static int g_fail_left;
+static long long g_fail_last = -1;   // the presented frame of the last failure
+static int g_fail_recovery;          // double: the slot's recovery batch fails too
+static int present_fail_armed(const char *kind) {
+    if (g_fail_at == -2) {
+        const char *v = cfg_get("TOTK_PRESENT_FAIL");
+        int count = 1;
+        int got = v ? sscanf(v, "%15[a-z]@%lldx%d", g_fail_kind, &g_fail_at, &count) : 0;
+        g_fail_left = got >= 2 && g_fail_at >= 0 && count > 0 ? count : 0;
+        if (!g_fail_left) g_fail_at = -1;
+    }
+    long long frames = (long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    return g_fail_at >= 0 && !strcmp(kind, g_fail_kind) && frames >= g_fail_at &&
+           (g_fail_last < 0 || frames >= g_fail_last + 2);
+}
+// Age of Decomp: a failure that comes back every frame is logged its first eight times and then every 600th, with
+// the count (round 5 of the 2026-12-03 audit: a refusal that lasted wrote two lines a frame).
+static int log_some(int *n) { return ++*n <= 8 || *n % 600 == 0; }
+// TOTK_MENU_EARLY=0: the menu and its HDR target are made at its first opening, not ahead (menu.cpp warm_up)
+static int menu_early(void) {
+    static int early = -1;
+    if (early < 0) {
+        const char *e = cfg_get("TOTK_MENU_EARLY");
+        early = !(e && *e && !atoi(e));
+    }
+    return early;
+}
+
+static int present_fail(const char *kind) {
+    if (!present_fail_armed(kind)) return 0;
+    g_fail_last = (long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (--g_fail_left <= 0) g_fail_at = -1;
+    rt_log("gfx: TOTK_PRESENT_FAIL: this %s fails, as a test (%d more)", kind, g_fail_left);
+    return 1;
 }
 
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
@@ -348,12 +424,20 @@ static int create_swapchain(void) {
         rt_log("gfx: swapchain test: the window goes from %dx%d to %dx%d while its swapchain is made", cw, ch, cw - 160, ch - 90);
         wsys_resize(cw - 160, ch - 90);
     }
+    // Age of Decomp: both queries' results are checked (VK_INCOMPLETE: the first 64 formats were written); before, a
+    // second query that failed left the array unwritten and fmts[0] was read all the same. Tried again at the next present.
     uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, NULL);
+    VkResult rf = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, NULL);
     VkSurfaceFormatKHR fmts[64];
+    if (rf != VK_SUCCESS) nf = 0;
     if (nf > 64) nf = 64;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, fmts);
-    if (!nf) return plat_xchg32(&g_dirty, 1), 0;
+    if (nf) rf = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, fmts);
+    if (rf != VK_SUCCESS && rf != VK_INCOMPLETE) nf = 0;
+    if (!nf) {
+        static int told;
+        if (!told++) rt_log("gfx: the surface's formats could not be read (%d): tried again at the next present", (int)rf);
+        return plat_xchg32(&g_dirty, 1), 0;
+    }
     // The menu and optional colour/FSR passes operate on display-encoded values. Keep the
     // swapchain UNORM, and reinterpret sRGB game sources through an exact copy before them.
     // A direct sRGB -> UNORM blit would decode the source without re-encoding the destination.
@@ -375,7 +459,19 @@ static int create_swapchain(void) {
 
     vk_queue_lock();
     aod_fg_pause();                // with frame generation: Streamline stops generating, and its own queues drain too
-    vk_device_idle(c->device);
+    VkResult idle = vk_device_idle(c->device);
+    if (idle != VK_SUCCESS) {
+        // Age of Decomp: nothing is proven finished, so nothing the old swapchain's frames use goes now: it stays the
+        // current one (it was not retired) and the change is tried again at the next present.
+        vk_device_fault_report(idle);
+        static int told;
+        if (log_some(&told))
+            rt_log("gfx: waiting for the device before a new swapchain failed (%d, %d times): tried again later", (int)idle,
+                   told);
+        vk_queue_unlock();
+        plat_xchg32(&g_dirty, 1);
+        return 0;
+    }
     VkSwapchainKHR old = g_sc;
     int fg = aod_fg_ready();
     if (fg && old) {
@@ -389,6 +485,7 @@ static int create_swapchain(void) {
         g_sc_n = 0;
         aod_fg_destroy_swapchain(c->device, old);
         old = g_sc = VK_NULL_HANDLE;
+        reclaim_spent(c);   // the device is idle and their swapchain went
     }
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surface, .minImageCount = count,
@@ -399,19 +496,27 @@ static int create_swapchain(void) {
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
     VkResult r = aod_fg_create_swapchain(c->device, &ci, &g_sc);
+    if (present_fail("swapchain") && r == VK_SUCCESS) {   // TOTK_PRESENT_FAIL test: as if the driver had said no
+        aod_fg_destroy_swapchain(c->device, g_sc);
+        r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     if (r != VK_SUCCESS) {
-        rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        g_sc = old;
+        static int told;
+        if (log_some(&told)) rt_log("gfx: vkCreateSwapchainKHR failed (%d, %d times)", (int)r, told);
+        // Age of Decomp: the old swapchain is retired even when its successor could not be made (Vulkan's rule), and
+        // no image can be acquired from it any more: it goes now (the device is idle), and the next present makes a
+        // new one from nothing. It was kept as the current one, and the next present acquired from it.
+        drop_swapchain_images(c);
+        if (old) aod_fg_destroy_swapchain(c->device, old);
+        if (old) reclaim_spent(c);   // the device is idle and their swapchain went
+        g_sc = VK_NULL_HANDLE;
         vk_queue_unlock();
         plat_xchg32(&g_dirty, 1);
         return 0;
     }
-    for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkDestroySemaphore(c->device, g_render_done[i], NULL);
-        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-        g_sc_view[i] = VK_NULL_HANDLE;
-    }
+    drop_swapchain_images(c);
     if (old) aod_fg_destroy_swapchain(c->device, old);
+    if (old) reclaim_spent(c);   // Age of Decomp: the device is idle and their swapchain went; before, kept to the end
     g_sc_fmt = sf.format;
     g_sc_hdr = hdr;
     vk_hdr_set_active(hdr);
@@ -428,13 +533,27 @@ static int create_swapchain(void) {
     // array without bringing a larger count down to what it has.
     uint32_t n_img = 0;
     VkResult ri = aod_fg_swapchain_images(c->device, g_sc, &n_img, NULL);
-    if (n_img > MAX_IMAGES) n_img = MAX_IMAGES;
-    memset(g_sc_img, 0, sizeof g_sc_img);
-    if (ri == VK_SUCCESS && n_img) ri = aod_fg_swapchain_images(c->device, g_sc, &n_img, g_sc_img);
-    while (n_img && !g_sc_img[n_img - 1]) n_img--;
-    g_sc_n = ri == VK_SUCCESS || ri == VK_INCOMPLETE ? n_img : 0;
+    if (ri == VK_SUCCESS && n_img > g_sc_cap) {
+        VkImage *img = realloc(g_sc_img, n_img * sizeof *img);
+        if (img) g_sc_img = img;
+        VkImageView *view = img ? realloc(g_sc_view, n_img * sizeof *view) : NULL;
+        if (view) g_sc_view = view;
+        VkSemaphore *done = view ? realloc(g_render_done, n_img * sizeof *done) : NULL;
+        if (done) g_render_done = done, g_sc_cap = n_img;
+        else ri = VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    if (ri == VK_SUCCESS && n_img) {
+        memset(g_sc_img, 0, g_sc_cap * sizeof *g_sc_img);
+        memset(g_sc_view, 0, g_sc_cap * sizeof *g_sc_view);
+        memset(g_render_done, 0, g_sc_cap * sizeof *g_render_done);
+        ri = aod_fg_swapchain_images(c->device, g_sc, &n_img, g_sc_img);   // VK_INCOMPLETE: it grew since: tried again
+    }
+    while (ri == VK_SUCCESS && n_img && !g_sc_img[n_img - 1]) n_img--;
+    g_sc_n = ri == VK_SUCCESS ? n_img : 0;
+    g_sc_held = 0;
     if (!g_sc_n) {
-        rt_log("gfx: the swapchain gave no images (%d)", (int)ri);
+        static int told;
+        if (log_some(&told)) rt_log("gfx: the swapchain gave no images (%d, %d times)", (int)ri, told);
         aod_fg_destroy_swapchain(c->device, g_sc);
         g_sc = VK_NULL_HANDLE;
         vk_queue_unlock();
@@ -443,11 +562,29 @@ static int create_swapchain(void) {
     }
     VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
+        VkResult rs = vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
+        if (rs != VK_SUCCESS) g_render_done[i] = VK_NULL_HANDLE;
+        VkResult rv = rs == VK_SUCCESS ? vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) : rs;
+        if (rv != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
+        if (rv != VK_SUCCESS) {
+            // Age of Decomp: every image needs its semaphore (the submit signals it) and its view (the menu draws into
+            // it). One that could not be made was used anyway (an undefined semaphore in the submit) or left the menu
+            // out of that image for good: the swapchain goes, and the next present tries again.
+            static int told;
+            if (log_some(&told))
+                rt_log("gfx: the swapchain's image %u has no %s (%d, %d times): making the swapchain again", i,
+                       rs != VK_SUCCESS ? "semaphore" : "view", (int)rv, told);
+            g_sc_n = i + 1;
+            drop_swapchain_images(c);
+            aod_fg_destroy_swapchain(c->device, g_sc);
+            g_sc = VK_NULL_HANDLE;
+            vk_queue_unlock();
+            plat_xchg32(&g_dirty, 1);
+            return 0;
+        }
     }
     free_capture();
     vk_queue_unlock();
@@ -497,6 +634,17 @@ static VkImage encoded_source(VkCommandBuffer cb, unsigned slot, VkImage src, Vk
                               VkFormat format, int x, int y, int w, int h) {
     VkCtx *c = vk_ctx();
     EncodedPresent *e = &g_encoded[slot];
+    // Age of Decomp (round 7 of the 2026-12-03 audit): after a copy image that could not be made, every frame goes out
+    // from its source for the next 120 presents, then one tries again. Each frame slot has its own image, and before,
+    // with one made and the other refused, the colours changed at every frame for as long as video memory stayed full.
+    // Until every slot has its image again (degraded), none copies: one slot copying and the other not would still
+    // change the colours from frame to frame.
+    static unsigned skip;
+    static int degraded;
+    if (skip) {
+        skip--;
+        return VK_NULL_HANDLE;
+    }
     if (e->image && (e->format != format || e->width != w || e->height != h)) {
         // present_image waited this slot's fence before recording or replacing its image.
         vmaDestroyImage(c->vma, e->image, e->allocation);
@@ -510,10 +658,26 @@ static VkImage encoded_source(VkCommandBuffer cb, unsigned slot, VkImage src, Vk
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VkResult r = vmaCreateImage(c->vma, &ii, &ai, &e->image, &e->allocation, NULL);
-        if (r != VK_SUCCESS) rt_fatal("gfx: encoded present image %dx%d format %d failed (%d)", w, h, (int)format, (int)r);
+        if (r != VK_SUCCESS) {
+            // Age of Decomp: with video memory full the frames go out from their source as it is, nothing recorded here
+            // (their colours may be off), for the next 120 presents (skip, above). It was rt_fatal.
+            static int logged;
+            if (log_some(&logged))
+                rt_log("gfx: encoded present image %dx%d format %d failed (%d, %d times): the source as it is for 2 s",
+                       w, h, (int)format, (int)r, logged);
+            memset(e, 0, sizeof *e);
+            skip = 120;
+            degraded = 1;
+            return VK_NULL_HANDLE;
+        }
         e->format = format;
         e->width = w;
         e->height = h;
+    }
+    if (degraded) {
+        for (unsigned i = 0; i < FRAMES; i++)
+            if (!g_encoded[i].image) return VK_NULL_HANDLE;
+        degraded = 0;
     }
     sync_barrier(cb, src, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                  VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -646,9 +810,12 @@ int vk_thumbs_read(uint64_t frame, uint8_t *rgba) {
         unsigned ring = (unsigned)(frame % (uint64_t)g_th_n);
         if (g_th_tag[ring] == frame) {
             VkCtx *c = vk_ctx();
-            vmaInvalidateAllocation(c->vma, g_th_alloc, TH_BYTES * ring, TH_BYTES);
-            memcpy(rgba, g_th_ptr + TH_BYTES * ring, TH_BYTES);
-            ok = g_th_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_th_fmt == VK_FORMAT_B8G8R8A8_SRGB ? 2 : 1;
+            // Age of Decomp: pixels the host may not see yet are not handed out (before, they were whatever the
+            // invalidation said)
+            if (vmaInvalidateAllocation(c->vma, g_th_alloc, TH_BYTES * ring, TH_BYTES) == VK_SUCCESS) {
+                memcpy(rgba, g_th_ptr + TH_BYTES * ring, TH_BYTES);
+                ok = g_th_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_th_fmt == VK_FORMAT_B8G8R8A8_SRGB ? 2 : 1;
+            }
         }
     }
     plat_rmutex_unlock(&g_pl);
@@ -707,20 +874,124 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
     out[0] = (dw - out[2]) / 2, out[1] = (dh - out[3]) / 2;
 }
 
+// Age of Decomp: a frame given up after its image was acquired (its recording or submit failed, its fence could not be
+// reset, or the image is one the swapchain did not say it had). Its acquire semaphore was signalled for it: an empty
+// batch waits it, and signals the slot's fence when that fence was reset (fence_reset), so the slot's next frame finds
+// both as it expects. When that batch fails, the reset fence stays unsignalled with nothing to signal it: the slot's
+// next frame neither waits for it nor resets it (g_fence_fresh). The semaphore, still signalled or waited without a
+// fence, gets a new one in its place and is spent: destroyed once the device was idle and the swapchain it was acquired
+// for went (reclaim_spent). When no new one can be made, the slot keeps it and its next frame first finishes with it
+// (finish_acquire: a batch that waits it, then a wait for the queue); before round 5 of the 2026-12-03 audit that case,
+// and a reset fence's batch that failed with no new fence, ended the game. What this frame's recording published goes
+// back: the sRGB copy's layout, the thumbnail. The acquired image is not presented: it is held until a new swapchain
+// takes it back. After eight frames given up in a row, the swapchain is made again only every 30th present (g_skip):
+// before, a refusal that lasted waited for the device and made a swapchain at every frame. Called with g_pl held.
+enum { ACQ_CLEAN, ACQ_SIGNALLED, ACQ_WAITED };
+static uint8_t g_acq_state[FRAMES];     // what the slot's acquire semaphore still needs before an acquire signals it
+static uint8_t g_fence_fresh[FRAMES];   // the slot's fence is reset and nothing was submitted with it since
+static VkSemaphore g_spent_acquire[16];
+static int g_spent_n;
+static void reclaim_spent(VkCtx *c) {   // the device was idle and the swapchains of the spent semaphores' acquires went
+    for (; g_spent_n > 0; g_spent_n--) vkDestroySemaphore(c->device, g_spent_acquire[g_spent_n - 1], NULL);
+}
+static VkResult acquire_wait_batch(VkCtx *c, unsigned slot, VkFence fence) {   // an empty batch that waits the semaphore
+    VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
+                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+    VkSubmitInfo2 none = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1,
+                          .pWaitSemaphoreInfos = &wait};
+    vk_queue_lock();
+    VkResult e = vkQueueSubmit2(c->gfx_queue, 1, &none, fence);
+    vk_queue_unlock();
+    return e;
+}
+static void abandon_frame(VkCtx *c, unsigned slot, VkResult why, int fence_reset) {
+    vk_device_fault_report(why);
+    g_encoded[slot].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    g_th_pending[slot] = 0;
+    g_sc_held++;
+    plat_xchg32(&g_dirty, 1);
+    if (++g_given_up >= 8) g_skip = 30;
+    VkResult e = g_fail_recovery ? (g_fail_recovery = 0, VK_ERROR_OUT_OF_DEVICE_MEMORY)   // TOTK_PRESENT_FAIL=double
+                                 : acquire_wait_batch(c, slot, fence_reset ? g_fence[slot] : VK_NULL_HANDLE);
+    if (e == VK_ERROR_DEVICE_LOST) return vk_device_fault_report(e);   // nothing runs any more: the slot stays as it is
+    if (fence_reset) g_fence_fresh[slot] = e != VK_SUCCESS;   // the batch signals the reset fence, or nothing does
+    if (e == VK_SUCCESS && fence_reset) return;   // the fence tells the slot's next frame when the wait has run
+    if (g_spent_n == (int)(sizeof g_spent_acquire / sizeof *g_spent_acquire)) {
+        // Sixteen frames given up with no new swapchain between them: one wait for the device lets them go now.
+        vk_queue_lock();
+        VkResult idle = vk_device_idle(c->device);
+        vk_queue_unlock();
+        if (idle == VK_SUCCESS && g_sc) {
+            drop_swapchain_images(c);
+            aod_fg_destroy_swapchain(c->device, g_sc);
+            g_sc = VK_NULL_HANDLE;
+            g_sc_held = 0;
+            reclaim_spent(c);
+        }
+    }
+    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSemaphore acquire = VK_NULL_HANDLE;
+    if (g_spent_n < (int)(sizeof g_spent_acquire / sizeof *g_spent_acquire) &&
+        vkCreateSemaphore(c->device, &semi, NULL, &acquire) == VK_SUCCESS) {
+        g_spent_acquire[g_spent_n++] = g_acquire[slot];
+        g_acquire[slot] = acquire;
+        return;
+    }
+    g_acq_state[slot] = e == VK_SUCCESS ? ACQ_WAITED : ACQ_SIGNALLED;
+    static int told;
+    if (log_some(&told))
+        rt_log("gfx: a given-up frame's semaphore could not be replaced (%d times): its slot finishes with it first", told);
+}
+// The slot's acquire semaphore that abandon_frame kept, made ready for an acquire again: a batch waits it if it is still
+// signalled, then the queue is waited for (that batch had no fence). 0 while it cannot be: the frame is skipped.
+static int finish_acquire(VkCtx *c, unsigned slot) {
+    if (g_acq_state[slot] == ACQ_SIGNALLED) {
+        VkResult e = acquire_wait_batch(c, slot, VK_NULL_HANDLE);
+        vk_device_fault_report(e);
+        if (e != VK_SUCCESS) return 0;
+        g_acq_state[slot] = ACQ_WAITED;
+    }
+    if (g_acq_state[slot] == ACQ_WAITED) {
+        vk_queue_lock();
+        VkResult e = vkQueueWaitIdle(c->gfx_queue);
+        vk_queue_unlock();
+        vk_device_fault_report(e);
+        if (e != VK_SUCCESS) return 0;
+        g_acq_state[slot] = ACQ_CLEAN;
+    }
+    return 1;
+}
+
 static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer) {
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
     gfx_window_start();
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
     flip_locked();
+    if (present_fail_armed("swapchain")) plat_xchg32(&g_dirty, 1);
     if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
-        if (!wsys_minimized() && !create_swapchain() && !g_sc) goto out;
+        // Age of Decomp: images that given-up frames still hold come back only with a new swapchain: while it cannot be
+        // made, the frame is skipped, where before the old swapchain was acquired from again.
+        // After eight frames given up in a row, a new swapchain is tried only every 30th present (abandon_frame).
+        if (g_skip && (!g_sc || g_sc_held)) {
+            g_skip--;
+            goto out;
+        }
+        if (!wsys_minimized() && !create_swapchain() && (!g_sc || g_sc_held)) {
+            if (++g_given_up >= 8) g_skip = 30;
+            goto out;
+        }
     }
     if (wsys_minimized() || !g_sc) goto out;
 
     unsigned slot = g_frame % FRAMES;
-    if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
-        rt_log("gfx: present fence wait timed out");
+    // a fence reset by a frame given up, with nothing submitted since: nothing would signal it, and it is reset already
+    VkResult fw = g_fence_fresh[slot] ? VK_SUCCESS : vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+    if (fw != VK_SUCCESS) {
+        vk_device_fault_report(fw);   // Age of Decomp: a lost device is reported as one, not as a timeout
+        static int told;
+        if (log_some(&told)) rt_log("gfx: present fence wait %s (%d, %d times)", fw == VK_TIMEOUT ? "timed out" : "failed",
+                                    (int)fw, told);
         goto out;
     }
     uint64_t tv[2];
@@ -728,6 +999,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                                                VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && tv[1] >= tv[0])
         perf_present_gpu((uint64_t)((double)(tv[1] - tv[0]) * g_ts_period));
     g_ts_on[slot] = 0;
+    if (!finish_acquire(c, slot)) goto out;
     uint32_t idx = 0;
     uint32_t fg_frame = g_fg_next;   // the game's frame this image shows (vk_present_frame), 0 when none was named
     g_fg_next = 0;
@@ -740,7 +1012,37 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     vk_device_fault_report(r);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
     if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
-    vkResetFences(c->device, 1, &g_fence[slot]);
+    int fail_all = 0;   // TOTK_PRESENT_FAIL=resetall: the new fence cannot be made either
+    r = present_fail("reset") || (fail_all = present_fail("resetall")) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                                                       : g_fence_fresh[slot] ? VK_SUCCESS
+                                                                       : vkResetFences(c->device, 1, &g_fence[slot]);
+    if (r != VK_SUCCESS) {
+        // Age of Decomp: the fence keeps its signal (it is in use by nothing: its wait just returned). A new unsignalled
+        // fence takes its place; when that cannot be made either, the frame is given up with the old one kept, its
+        // semaphore consumed by a batch without a fence. Before, any failure here ended the game.
+        vk_device_fault_report(r);
+        if (r == VK_ERROR_DEVICE_LOST) goto out;
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fresh = VK_NULL_HANDLE;
+        VkResult rc = fail_all ? VK_ERROR_OUT_OF_HOST_MEMORY : vkCreateFence(c->device, &fi, NULL, &fresh);
+        static int told;
+        if (told++ < 4)
+            rt_log("gfx: present fence reset failed (%d): %s", (int)r,
+                   rc == VK_SUCCESS ? "a new fence took its place" : "no new fence either: the frame is given up");
+        if (rc != VK_SUCCESS) {
+            abandon_frame(c, slot, r, 0);
+            goto out;
+        }
+        vkDestroyFence(c->device, g_fence[slot], NULL);
+        g_fence[slot] = fresh;
+    }
+    if (idx >= g_sc_n) {
+        // Age of Decomp: an image the swapchain did not say it had has no view nor semaphore: it cannot be drawn into
+        static int told;
+        if (!told++) rt_log("gfx: the swapchain gave image %u of the %u it said it had: skipped", idx, g_sc_n);
+        abandon_frame(c, slot, VK_ERROR_OUT_OF_HOST_MEMORY, 1);
+        goto out;
+    }
     if (g_sc_hdr && !aod_fg_ready()) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
     if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
@@ -757,6 +1059,18 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     window_settings_live();
     // The menu overlay: laid out before recording (its first frame starts the ImGui back end and uploads the font)
     const char *menu_shot = NULL;
+    // Age of Decomp (round 8): with HDR the menu draws into an RGBA8 picture of the swapchain's size; it is made once
+    // the game shows pictures, as the menu's own set-up (menu.cpp warm_up), not at the menu's first opening. One try
+    // per size; TOTK_MENU_EARLY=0 leaves it to the opening.
+    static uint32_t hdr_ui_tried;   // width << 16 | height of the last try
+    uint32_t hdr_ui_size = g_sc_ext.width << 16 | (g_sc_ext.height & 0xffff);
+    if (g_sc_hdr && hdr_ui_tried != hdr_ui_size && __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) >= 120 &&
+        menu_early()) {
+        hdr_ui_tried = hdr_ui_size;
+        int made = vk_hdr_ui_prepare(g_sc_ext.width, g_sc_ext.height);
+        rt_log("gfx: the menu's HDR target (%ux%u) %s", g_sc_ext.width, g_sc_ext.height,
+               made ? "made ahead" : "could not be made ahead: the menu makes it when it opens");
+    }
     MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue,
                      g_sc_hdr ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt, g_sc_ext.width, g_sc_ext.height, cw, ch, g_scaler};
     int overlay = g_sc_view[idx] &&
@@ -765,10 +1079,18 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     int thumb = g_th_n && ensure_thumbs();
 
     VkCommandBuffer cb = g_cb[slot];
-    vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(cb, &bi);
+    r = vkResetCommandBuffer(cb, 0);
+    if (r == VK_SUCCESS) r = vkBeginCommandBuffer(cb, &bi);
+    if (r == VK_SUCCESS && present_fail("begin")) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (r != VK_SUCCESS) {   // Age of Decomp: nothing is recorded into a command buffer that did not begin
+        static int told;
+        if (log_some(&told)) rt_log("gfx: present command buffer could not begin (%d, %d times)", (int)r, told);
+        if (overlay) menu_overlay_not_drawn();   // the menu laid this frame out; it counts frames that never showed
+        abandon_frame(c, slot, r, 1);
+        goto out;
+    }
     if (perf_gpu_timing() && !g_ts_state) g_ts_state = (g_ts_pool = vk_ts_pool(FRAMES, &g_ts_period)) ? 1 : -1;
     int timed = perf_gpu_timing() && g_ts_state > 0;
     if (timed) {
@@ -779,9 +1101,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     vk_crumb(cb, VK_CRUMB_PRESENT, crumb);
     VkFormat encoded = encoded_format(fmt);
     if (encoded) {
-        src = encoded_source(cb, slot, src, layout, encoded, cx, cy, cw, ch);
-        fmt = encoded;
-        w = cw; h = ch; cx = cy = 0;
+        VkImage converted = encoded_source(cb, slot, src, layout, encoded, cx, cy, cw, ch);
+        if (converted) {
+            src = converted;
+            fmt = encoded;
+            w = cw; h = ch; cx = cy = 0;
+        }
     }
     VkImage dst = g_sc_img[idx];
     sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
@@ -840,7 +1165,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     VkAccessFlags2 last_write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     // HDR10: the menu goes into vk_hdr.c's RGBA8 image, which is then blended onto the swapchain image at its white
     VkImageView menu_view = overlay && g_sc_hdr ? vk_hdr_ui_target(cb, g_sc_ext.width, g_sc_ext.height) : VK_NULL_HANDLE;
-    if (overlay && g_sc_hdr && !menu_view) overlay = 0;
+    if (overlay && g_sc_hdr && !menu_view) overlay = 0, menu_overlay_not_drawn();   // Age of Decomp: the menu knows
     if (overlay) {
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, last_stage, last_write,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -866,6 +1191,14 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                 .imageExtent = {g_sc_ext.width, g_sc_ext.height, 1}};
         vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_cap_buf, 1, &bc);
+        // Age of Decomp: the copy's writes are made visible to the host's reads after the fence (below); before, only
+        // the thumbnail's path recorded this dependency, so with thumbnails off the capture had none.
+        VkMemoryBarrier2 host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                 .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                                 .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+        VkDependencyInfo hd = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &host};
+        vkCmdPipelineBarrier2(cb, &hd);
+        g_cap_valid = 0;   // Age of Decomp: the buffer is being written again: no reader until its fence (below)
         last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         last_write = 0;
@@ -885,7 +1218,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                  last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
     if (timed) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ts_pool, 2 * slot + 1);
-    vkEndCommandBuffer(cb);
+    VkResult ended = present_fail("end") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkEndCommandBuffer(cb);   // Age of Decomp: a command buffer that did not end is not submitted
 
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
                                   .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
@@ -896,9 +1229,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
     vk_queue_lock();
-    r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
+    r = ended != VK_SUCCESS     ? ended
+        : present_fail("submit") || (g_fail_recovery = present_fail("double")) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                 : vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        g_fence_fresh[slot] = 0;
         g_ts_on[slot] = (uint8_t)timed;
         g_flip_on = 1;
         g_flip_idx = idx;
@@ -910,16 +1246,23 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         if (!defer) flip_locked();
     } else {
         vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
+        static int told;
+        if (log_some(&told)) rt_log("gfx: present submit failed (%d, %d times)", (int)r, told);
+        if (overlay) menu_overlay_not_drawn();   // recorded with the menu, never run
+        abandon_frame(c, slot, r, 1);   // a failed submit leaves nothing pending: the slot is made whole again
     }
     g_frame++;
-    if (cap) {
-        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
-        vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
-        g_cap_w = (int)g_sc_ext.width;
-        g_cap_h = (int)g_sc_ext.height;
-        g_cap_valid = 1;
-        if (menu_shot) save_capture(menu_shot);
+    if (cap && r == VK_SUCCESS) {
+        // Age of Decomp: the capture is complete only when its submission ran and its fence signalled.
+        if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) == VK_SUCCESS) {
+            if (vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE) != VK_SUCCESS) goto out;
+            g_cap_w = (int)g_sc_ext.width;
+            g_cap_h = (int)g_sc_ext.height;
+            g_cap_valid = 1;
+            if (menu_shot) save_capture(menu_shot);
+        } else {
+            rt_log("gfx: the frame's capture did not finish; it is not kept");
+        }
     }
 out:
     plat_rmutex_unlock(&g_pl);
@@ -960,8 +1303,21 @@ void gfx_window_release_vk(void) {
     if (c && g_started) {
         vk_queue_lock();
         aod_fg_pause();
-        vk_device_idle(c->device);
+        VkResult idle = present_fail("shutdown") ? VK_ERROR_OUT_OF_HOST_MEMORY : vk_device_idle(c->device);
         vk_queue_unlock();
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+            // Age of Decomp: the GPU may still use what the window and the menu own (a wait that ran out of memory
+            // proves nothing finished): they are left to the end of the process, where before they were destroyed in
+            // use. A lost device runs nothing any more, so its objects still go. vk_device.c destroy_all does the same.
+            rt_log("gfx: the device did not go idle at shutdown (%d): the window's Vulkan objects are left to the "
+                   "process's end", (int)idle);
+            vk_device_keep_objects();
+            g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0; g_spent_n = 0;
+            g_flip_on = 0;
+            g_started = 0;
+            plat_rmutex_unlock(&g_pl);
+            return;
+        }
         g_flip_on = 0;   // its blit is done (device idle); the swapchain goes away unpresented
         if (g_ts_pool) vkDestroyQueryPool(c->device, g_ts_pool, NULL);
         g_ts_pool = VK_NULL_HANDLE;
@@ -988,8 +1344,14 @@ void gfx_window_release_vk(void) {
         }
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
         if (g_sc) aod_fg_destroy_swapchain(c->device, g_sc);
+        // abandon_frame's replaced semaphores, now that the device is idle and the swapchain of their acquires went
+        // (before, they went first: one of the current swapchain's, from a frame given up just before, with its acquire
+        // never waited for; tests/hwaoi/test_present_faults.py)
+        reclaim_spent(c);
         if (g_surface) aod_fg_destroy_surface(c->instance, g_surface);
-        g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0; g_sc_held = 0;
+        free(g_sc_img), free(g_sc_view), free(g_render_done);
+        g_sc_img = NULL, g_sc_view = NULL, g_render_done = NULL, g_sc_cap = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);
@@ -1007,17 +1369,24 @@ void gfx_window_start(void) {
 
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = c->gfx_family};
-        vkCreateCommandPool(c->device, &pci, NULL, &g_pool);
+        // Age of Decomp: each result checked: the present cannot run without them (they were used unchecked).
+        VkResult made = vkCreateCommandPool(c->device, &pci, NULL, &g_pool);
+        if (made != VK_SUCCESS) rt_fatal("gfx: the present's command pool could not be made (%d)", (int)made);
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = FRAMES};
-        vkAllocateCommandBuffers(c->device, &ai, g_cb);
+        made = vkAllocateCommandBuffers(c->device, &ai, g_cb);
+        if (made != VK_SUCCESS) rt_fatal("gfx: the present's command buffers could not be made (%d)", (int)made);
         VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (int i = 0; i < FRAMES; i++) {
-            vkCreateFence(c->device, &fi, NULL, &g_fence[i]);
-            vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]);
+            made = vkCreateFence(c->device, &fi, NULL, &g_fence[i]);
+            if (made == VK_SUCCESS) made = vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]);
+            if (made != VK_SUCCESS) rt_fatal("gfx: the present's fences and semaphores could not be made (%d)", (int)made);
         }
         g_frame = 0;
+        memset(g_acq_state, 0, sizeof g_acq_state);
+        memset(g_fence_fresh, 0, sizeof g_fence_fresh);
+        g_given_up = g_skip = 0;
         g_started = 1;
         plat_rmutex_lock(&g_pl);
         create_swapchain();

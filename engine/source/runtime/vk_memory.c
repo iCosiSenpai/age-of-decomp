@@ -619,6 +619,7 @@ static void shadow_log(uint64_t frame);
 static int dead_pending(void);
 
 static void vram_log(uint64_t frame);
+static void hot_window(int clear);
 
 void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
@@ -632,6 +633,7 @@ void vk_mem_census(uint64_t frame) {
         for (int c = 0; c < VK_MCLS_N; c++)
             for (int u = 0; u < VK_MUSE_N; u++) plat_xchg64(&traffic[c][u], 0);
         window_start = frame;
+        hot_window(1);
         return;
     }
     // Frame 600 as well: runs on slow machines end before 1800.
@@ -671,6 +673,7 @@ void vk_mem_census(uint64_t frame) {
         for (int u = 0; u < VK_MUSE_N; u++) v[u] = plat_xchg64(&traffic[c][u], 0) / 1048576.0 / (double)(frames ? frames : 1);
         rt_log("mem:   %s: %.2f %.2f %.2f %.2f %.3f %.2f %.2f %.3f", cls[c], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     }
+    hot_window(0);
     window_start = frame;
 }
 
@@ -920,8 +923,92 @@ static int dc_class(const PoolRec *r) {
     return c == VK_MCLS_HOST_CACHED ? DC_CACHED : c == VK_MCLS_HOST_UNC ? DC_UNC : DC_OTHER;
 }
 
-void vk_mem_bound_note(void *pool) {
+// ---------------------------------------------------------------- hot set (TOTK_TRACE=perf)
+// Which parts of the large imported pools the replay binds (GitHub #74: a 4.6 GB pool whose whole mirror cannot fit
+// a 6 GB card's budget; a mirror of the parts that are bound might). vk_mem_bound_note marks the 64 KiB pages of every
+// bound range of an imported pool of HOT_MIN or more; vk_mem_census logs, with its traffic lines: the pages bound in
+// the window (the first one starts at frame 1200, loading over), those bound since the first note, those first bound
+// in the window, and the runs (stretches of adjacent pages) of the window's set. Bound ranges, not bytes read: a
+// binding may read less than its range. A descriptor build the replay reuses from its cache (and a vertex binding the
+// same as the draw before's) adds no note, so a window can miss pages a reused build reads; the set since the first
+// note has them. hot_lock: notes come from the replay, the census from the present path.
+#define HOT_PAGE 0x10000ull
+#define HOT_MIN (64ull << 20)
+#define HOT_POOLS 32
+typedef struct { uint64_t serial, size, npages, *win, *ever; uint32_t idle; } HotPool;
+static HotPool hot[HOT_POOLS];
+static int nhot;
+static PlatMutex hot_lock = PLAT_MUTEX_INIT;
+
+static void hot_note(const PoolRec *r, uint64_t offset, uint64_t bytes) {
+    if (r->kind != POOL_IMPORT || r->import_hi - r->import_lo < HOT_MIN) return;
+    uint64_t size = r->import_hi - r->import_lo;
+    if (offset >= size) return;
+    if (!bytes) bytes = 1;   // a length only the GPU knows (an indirect draw's indices): the page of its start
+    if (bytes > size - offset) bytes = size - offset;
+    plat_mutex_lock(&hot_lock);
+    HotPool *h = NULL;
+    for (int i = 0; i < nhot && !h; i++)
+        if (hot[i].serial == r->storage_serial) h = &hot[i];
+    if (!h && nhot < HOT_POOLS) {
+        uint64_t np = (size + HOT_PAGE - 1) / HOT_PAGE, words = (np + 63) / 64;
+        uint64_t *w = calloc(words, 8), *e = calloc(words, 8);
+        if (w && e) h = &hot[nhot++], *h = (HotPool){r->storage_serial, size, np, w, e, 0};
+        else free(w), free(e);
+    }
+    if (h)
+        for (uint64_t p = offset / HOT_PAGE, last = (offset + bytes - 1) / HOT_PAGE; p <= last; p++)
+            h->win[p >> 6] |= 1ull << (p & 63);
+    plat_mutex_unlock(&hot_lock);
+}
+
+// clear: frame 1200, the window starts again (loading is over); otherwise logs and starts a new window. A pool with no note in three
+// windows in a row is dropped (finalized, or no longer bound).
+static void hot_window(int clear) {
+    plat_mutex_lock(&hot_lock);
+    uint64_t all_size = 0, all_win = 0, all_ever = 0;
+    int logged = 0;
+    for (int i = 0; i < nhot; i++) {
+        HotPool *h = &hot[i];
+        uint64_t words = (h->npages + 63) / 64, win = 0, fresh = 0, ever = 0, runs = 0;
+        if (clear) {
+            for (uint64_t k = 0; k < words; k++) h->ever[k] |= h->win[k];
+            memset(h->win, 0, words * 8);
+            continue;
+        }
+        for (uint64_t k = 0; k < words; k++) {
+            win += (uint64_t)__builtin_popcountll(h->win[k]);
+            fresh += (uint64_t)__builtin_popcountll(h->win[k] & ~h->ever[k]);
+            h->ever[k] |= h->win[k];
+            ever += (uint64_t)__builtin_popcountll(h->ever[k]);
+            // runs: each set bit whose lower neighbour is clear starts one
+            uint64_t below = h->win[k] << 1 | (k && h->win[k - 1] >> 63);
+            runs += (uint64_t)__builtin_popcountll(h->win[k] & ~below);
+        }
+        double M = 1048576.0 / (double)HOT_PAGE;
+        rt_log("mem: hot pool %d: %.0f MiB; bound in this window %.1f MiB in %llu runs, since the first note %.1f MiB, "
+               "first bound in this window %.1f MiB (64 KiB pages of bound ranges, not bytes read)", i,
+               h->size / 1048576.0, win / M, (unsigned long long)runs, ever / M, fresh / M);
+        all_size += h->size, all_win += win, all_ever += ever, logged++;
+        memset(h->win, 0, words * 8);
+        h->idle = win ? 0 : h->idle + 1;
+    }
+    if (logged)
+        rt_log("mem: hot set of %d imported pools of %llu MiB or more (%.0f MiB): bound in this window %.1f MiB, since "
+               "the first note %.1f MiB", logged, (unsigned long long)(HOT_MIN >> 20), all_size / 1048576.0,
+               all_win * (double)HOT_PAGE / 1048576.0, all_ever * (double)HOT_PAGE / 1048576.0);
+    int n = 0;
+    for (int i = 0; i < nhot; i++) {
+        if (hot[i].idle >= 3) free(hot[i].win), free(hot[i].ever);
+        else hot[n++] = hot[i];
+    }
+    nhot = n;
+    plat_mutex_unlock(&hot_lock);
+}
+
+void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes) {
     PoolRec *r = pool;
+    hot_note(r, offset, bytes);
     if (r->bound_sub == dirty_sub) return;
     r->bound_sub = dirty_sub;
     if (r->bufbound) return;

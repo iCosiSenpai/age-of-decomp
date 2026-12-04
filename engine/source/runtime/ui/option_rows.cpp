@@ -157,6 +157,15 @@ static void description_lines(ImDrawList *dl, ImVec2 p, float w, const char *tex
 void opt_end(void) {
     card_end();
     g_channels.Merge(ImGui::GetWindowDrawList());
+    // Age of Decomp (round 8 of the 2026-12-03 audit): when the rows go on below, the last visible one fades into the
+    // panel instead of being cut through its middle by the description panel's top edge (1280x720 at 200 %).
+    if (ImGui::GetScrollY() < ImGui::GetScrollMaxY() - 0.5f) {
+        ImVec2 lo = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+        float fade = 40 * g_scale, bottom = lo.y + sz.y;   // round 10: a whole line of help, not half of one
+        ImU32 clear = theme::surface1 & ~IM_COL32_A_MASK;
+        ImGui::GetWindowDrawList()->AddRectFilledMultiColor(ImVec2(lo.x, bottom - fade), ImVec2(lo.x + sz.x, bottom), clear,
+                                                            clear, theme::surface1, theme::surface1);
+    }
     ImGui::PopStyleVar();
     ImGui::EndChild();
     // The hovered row (mouse) wins, else the selected one (controller), else the last shown, else the first row.

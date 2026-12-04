@@ -990,7 +990,7 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
     vkCmdPipelineBarrier2(ex->cb, &di);
     ex->recorded += 2;
     vk_mem_count(source.cls, VK_MUSE_COPY_SRC, size);
-    VK_MEM_BOUND(source);
+    VK_MEM_BOUND(source, size);
     ex->cb = vk_sync_split_wait();   // this prefix, not ex->fence (only the final part signals that value)
     split_draws = 0;
     part_start = ex->recorded;

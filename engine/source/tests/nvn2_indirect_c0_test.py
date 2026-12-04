@@ -66,7 +66,7 @@ static VkPipeline vk_pipeline_compute(const GfxShader *shader, const VkPipeInfo 
 }
 static void vk_exec_barrier(VkExec *ex) { (void)ex; barriers++; }
 #define VK_MEM_USE(sp) ((void)(sp))
-#define VK_MEM_BOUND(sp) ((void)(sp))
+#define VK_MEM_BOUND(sp, n) ((void)(sp), (void)(n))
 static void bind_pipeline(VkExec *ex, unsigned point, VkPipeline pipe) { (void)ex; (void)point; (void)pipe; }
 static void c0_lay_set(VkExec *ex, const GfxShader *shader) { (void)ex; (void)shader; }
 static void bind_resources(VkExec *ex, const VkPipeInfo *info) {

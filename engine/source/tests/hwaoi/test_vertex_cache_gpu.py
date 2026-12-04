@@ -49,7 +49,7 @@ int vk_mem_changed(uint64_t a,uint64_t n,uint32_t since,uint32_t *now){(void)a;(
 int vk_texture_cpu_stale(uint64_t a,uint64_t n){(void)a;(void)n;return texture_stale;}
 int vk_mem_vram(uint64_t *used,uint64_t *budget,int *exact){*used=0;*budget=8ull<<30;*exact=1;return 1;}
 void vk_mem_use(VkMemSpan *s){(void)s;CHECK(0);}
-void vk_mem_bound_note(void *p){(void)p;}
+void vk_mem_bound_note(void *p,uint64_t o,uint64_t n){(void)p;(void)o;(void)n;}
 typedef struct{VkBuffer buffer;VmaAllocation allocation;} Retired;
 static Retired retired[VERTEX_ENTRIES+32];static unsigned nretired;
 void vk_defer_buffer(VkBuffer b,VmaAllocation a){CHECK(nretired<VERTEX_ENTRIES+32);retired[nretired++]=(Retired){b,a};}

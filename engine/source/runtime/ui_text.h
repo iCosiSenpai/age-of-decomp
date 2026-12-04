@@ -20,6 +20,12 @@ typedef enum {
     UI_MENU_ON, UI_MENU_OFF, UI_MENU_AUTO,
     UI_MENU_SET_BY_ENV,       // note on a setting an environment variable fixes
     UI_MENU_SAVE_FAILED,
+    UI_MENU_NOT_OPENED,
+    UI_MENU_CLOSED_UNDRAWN,
+    UI_MENU_NOTICE_NOT_OPENED,   // the notice in the picture (menu.cpp notice_draw): what happened
+    UI_MENU_NOTICE_CLOSED,
+    UI_MENU_NOTICE_RETRY,        // %s = UI_MENU_NOTICE_KEYS or the gamepad's Minus + Plus
+    UI_MENU_NOTICE_KEYS,
     UI_MENU_VERSION,          // Project title and compiler version, beside the title
     UI_MENU_PAGE_SCREEN, UI_MENU_PAGE_GAME, UI_MENU_PAGE_SOUND, UI_MENU_PAGE_CONTROLS, UI_MENU_PAGE_MENU,
     UI_MENU_PAGE_ADVANCED,

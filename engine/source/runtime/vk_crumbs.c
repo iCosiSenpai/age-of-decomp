@@ -38,6 +38,13 @@ static uint32_t draw_no;
 static uint64_t test_frame;
 static uint32_t test_watch;    // the test: draws left in which a draw code of the GPU's own is looked for
 static uint32_t dispatches, last_dispatch;   // dispatches marked, and the number of the last one (for the test)
+// TOTK_DRAW_CRUMBS_WATCH=<the 16 hex digits of an NVN 2 stage's name> (with TOTK_DRAW_CRUMBS=1): the draws and dispatches
+// with that vertex, fragment or compute stage are counted; the first four and then one in a thousand are logged when
+// they are recorded and again once the GPU has finished them (word 1 named a later crumb). GitHub #64 and #45: a lost
+// device in cs e697777647454fab at the first battle on 591.x drivers; this says whether and where the same dispatch
+// runs to its end on another driver, on a route that can be run again.
+static uint64_t watch_name;
+static uint32_t watch_seen, watch_pending[8], watch_npending;
 
 void vk_crumbs_init(VkCtx *c) {
     if (!c->has_buffer_marker) {
@@ -64,16 +71,29 @@ void vk_crumbs_init(VkCtx *c) {
     if (cfg_bool("TOTK_DRAW_CRUMBS") && (notes = calloc(NOTES, sizeof *notes))) {
         const char *test = cfg_get("TOTK_DRAW_CRUMBS_TEST");
         test_frame = test && *test ? strtoull(test, NULL, 10) : 0;
+        const char *watch = cfg_get("TOTK_DRAW_CRUMBS_WATCH");
+        watch_name = watch && *watch ? strtoull(watch, NULL, 16) : 0;
         rt_log("vk: GPU breadcrumbs: every draw is marked too (draw_crumbs = 1)");
+        if (watch_name)
+            rt_log("vk: GPU breadcrumbs: watch: the draws and dispatches of stage %016llx", (unsigned long long)watch_name);
     }
+}
+
+// The watch's count, at the game's end (gfx_exit_log: the game ends without vk_crumbs_release) and at a release.
+void vk_crumbs_exit_log(void) {
+    if (watch_name)
+        rt_log("vk: GPU breadcrumbs: watch: %u draws or dispatches of stage %016llx were recorded", watch_seen,
+               (unsigned long long)watch_name);
 }
 
 void vk_crumbs_release(void) {
     VkCtx *c = vk_ctx();
     if (buf && c) vmaDestroyBuffer(c->vma, buf, alloc);
     buf = VK_NULL_HANDLE, alloc = NULL, words = NULL, write_marker = NULL;
+    vk_crumbs_exit_log();
     free(notes);
     notes = NULL, draw_no = 0, test_frame = 0, test_watch = 0, dispatches = 0, last_dispatch = 0;
+    watch_name = 0, watch_seen = 0, watch_npending = 0;
 }
 
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
@@ -227,6 +247,26 @@ uint32_t vk_crumbs_draw(const VkDrawNote *n) {
     slot->no = draw_no;
     if (!n->dispatch && (!prev || prev->pass != n->pass || prev->sub != n->sub)) slot->after |= VK_DRAW_AFTER_NEW_PASS;
     if (n->dispatch) dispatches++, last_dispatch = draw_no;
+    if (watch_npending) {   // finished: the GPU's word 1 names a later draw or dispatch, all before it had ended
+        uint32_t f = words[1], k = f >> 28, fno = f & DRAW_MAX;
+        for (uint32_t i = 0; (k == VK_CRUMB_DRAW || k == VK_CRUMB_DISPATCH) && i < watch_npending;)
+            if (fno > watch_pending[i]) {
+                rt_log("vk: GPU breadcrumbs: watch: %u finished (the GPU had finished everything before %u)",
+                       watch_pending[i], fno);
+                watch_pending[i] = watch_pending[--watch_npending];
+            } else {
+                i++;
+            }
+    }
+    if (watch_name && (slot->vs == watch_name || slot->fs == watch_name)) {
+        if (++watch_seen <= 4 || watch_seen % 1000 == 0) {
+            rt_log("vk: GPU breadcrumbs: watch: the %u%s of stage %016llx recorded:", watch_seen,
+                   watch_seen == 1 ? "st" : watch_seen == 2 ? "nd" : watch_seen == 3 ? "rd" : "th",
+                   (unsigned long long)watch_name);
+            draw_line(slot);
+            if (watch_npending < 8) watch_pending[watch_npending++] = draw_no;
+        }
+    }
     if (test_frame && n->frame >= test_frame && draw_no > 6) {
         test_frame = 0;
         rt_log("vk: GPU breadcrumbs: TOTK_DRAW_CRUMBS_TEST: the report of a lost device, with the GPU's own two codes "

@@ -119,7 +119,7 @@ int vk_vertex_cache_prepare(VkExec *ex,uint32_t streams) {
             e->gpu_epoch=epoch;e->cpu_generation=now;
         }else hits++;
         e->used=++sequence;e->checked_fence=ex->fence;
-        prepared[b]=(VkDescriptorBufferInfo){e->buffer,0,n};VK_MEM_BOUND(span);
+        prepared[b]=(VkDescriptorBufferInfo){e->buffer,0,n};VK_MEM_BOUND(span,n);
     }
     if(copied){
         VkMemoryBarrier2 memory={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,

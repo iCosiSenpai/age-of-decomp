@@ -1,9 +1,9 @@
 // Application state shared by the pages (Svelte 5 runes).
 
-import { api } from './api';
+import { api, PREPARE_STAGES } from './api';
 import { padFamily, type PadFamily } from './controller-glyphs';
 import catalogJson from './settings/catalog.json';
-import { resolveLocale, setLocale } from './i18n.svelte';
+import { resolveLocale, setLocale, tr } from './i18n.svelte';
 import type { Catalog, CatalogSetting, DlssStatus, LauncherState, NvidiaFile, PageId, Pad, PrepareEvent, SettingValues, SystemInfo, UpdateInfo } from './types';
 
 export const catalog = catalogJson as unknown as Catalog;
@@ -22,8 +22,8 @@ class AppState {
   showAdvanced = $state(false);
   toasts = $state<{ id: number; text: string; tone: 'ok' | 'warn' | 'err' | 'info' }[]>([]);
   // The stage's own text is shown from PREPARE_STAGES, in the window's language: the events carry the backend's English.
-  prepare = $state<{ running: boolean; stage: number; fraction: number; elapsed: number; eta: number | null; log: string[]; result: 'done' | 'error' | 'cancelled' | null; error: string | null }>({
-    running: false, stage: 0, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null,
+  prepare = $state<{ running: boolean; stage: number; fraction: number; elapsed: number; eta: number | null; log: string[]; result: 'done' | 'error' | 'cancelled' | null; error: string | null; code: string | null }>({
+    running: false, stage: 0, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null, code: null,
   });
   game = $state<{ running: boolean; lastExit: number | null; fps: number | null }>({ running: false, lastExit: null, fps: null });
   /** NVIDIA's DLSS file for Upscaling = NVIDIA DLSS (src-tauri/src/dlss.rs): its status, the download or the check of a file the player
@@ -188,6 +188,14 @@ class AppState {
       p.running = false;
       p.result = 'error';
       p.error = e.text ?? null;
+      p.code = e.code ?? null;
+      if (e.code === 'saves-not-back') {
+        // The game is built: every stage is done, only the saves wait beside the folder (prepare.rs put_back_before_ready)
+        p.stage = PREPARE_STAGES.length + 1;
+        p.fraction = 1;
+        p.eta = null;
+        p.error = tr('The game is built, but the saves set aside during the build could not go back. They are safe in {path}. Close any program that may have them open (a cloud sync or backup tool, the game), then press Put the saves back.', { path: e.path ?? '' });
+      }
     } else if (e.kind === 'cancelled') {
       p.running = false;
       p.result = 'cancelled';

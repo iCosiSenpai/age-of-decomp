@@ -139,7 +139,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *s) {
 }
 void vk_mem_pick(VkMemSpan *s) { NEED(s->buffer == H(VkBuffer, 20)); s->buffer = H(VkBuffer, 20 + selected); }
 void vk_mem_count(int cls, int use, uint64_t n) { NEED(cls == VK_MCLS_HOST_CACHED && use == VK_MUSE_COPY_SRC && n); }
-void vk_mem_bound_note(void *p) { NEED(p == (void *)1); }
+void vk_mem_bound_note(void *p, uint64_t offset, uint64_t bytes) { (void)offset; (void)bytes; NEED(p == (void *)1); }
 void vk_exec_barrier(VkExec *ex) { NEED(ex == &X); ex->in_pass = 0; ex->recorded++; barriers++; }
 void vk_exec_draw_new_cb(void) { NEED(X.cb == slots[cur_slot].cb && !X.in_pass); binds++; }
 VkResult vmaCreateBuffer(VmaAllocator a, const VkBufferCreateInfo *b, const VmaAllocationCreateInfo *i,

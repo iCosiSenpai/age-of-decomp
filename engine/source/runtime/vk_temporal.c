@@ -90,6 +90,8 @@ static struct {
     // its jitter, the mask made from them (bias), and a 1x1 stencil for a depth target without one (nost).
     Img zprev, bias, hist, nost;
     Img mvsr;   // the upscalers' motion vectors: mv, or far outside the picture where the history is dropped
+    Img mark;   // TEMPORAL_EDGE_MARK (a test): a picture of the colour input's format, all magenta
+    VkFormat mark_fmt;
     int zprev_ok, bias_ok;
     float pjx, pjy;
     void *ctx;
@@ -294,6 +296,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
         T.ctx = NULL;
         free_img(&T.mv), free_img(&T.zcopy), free_img(&T.out), free_img(&T.cin);
         free_img(&T.zprev), free_img(&T.bias), free_img(&T.hist), free_img(&T.nost), free_img(&T.mvsr);
+        free_img(&T.mark);
     }
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -399,6 +402,18 @@ static int inv4(const double m[16], double o[16]) {
 // 0.03: a hand in front of a body differs by more, a slope seen at a low angle by less inside its 3x3 pixels.
 #define BIAS_TOLERANCE 0.03f
 
+// Age of Decomp (GitHub #35): whether a pixel whose history is another surface's gets a motion out of the picture
+// (temporal_mv.comp's pc.drop) when TEMPORAL_DROP does not say. FSR takes that motion as "no history here" (the
+// shader's comment says every upscaler does: DLSS does not). With DLSS, where the camera turned around Zelda or she
+// moved across the picture, the background she uncovered took dark copies of her outline (the cave of the first
+// mission, 2560x1440, DLSS Quality and DLAA, SDR: copies in 7 of 8 runs with it, the eighth's shots catching no move;
+// none in 8 runs without it). They are dark, not the picture's edge: with that edge painted magenta (TEMPORAL_EDGE_MARK,
+// below) they stayed dark, so DLSS does not take the edge's pixel there; how it comes to darken them cannot be seen from outside it. So DLSS gets the
+// plain motion there, and what it keeps of such a pixel's history is its own choice. Frame generation always takes the
+// plain motion (mv_out). tests/hwaoi/test_temporal_mv_gpu.py checks this choice with the shader on a synthetic scene
+// (a check of the choice and of the shader, not of DLSS).
+static int temporal_drop_default(int dlss) { return !dlss; }
+
 // sv: the scene depth's stencil (VK_NULL_HANDLE: the target has none, and characters get the camera's motion).
 // TEMPORAL_CHARS: the stencil bits of a character (HWAoI's G-buffer writes 1 for characters, 2 for the rest of the
 // scene; seen in a frame dump on 2026-11-23); 0 gives every pixel the camera's motion, as before.
@@ -425,7 +440,7 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint3
         if (mode != 1) rt_log("temporal: DLSS history mask: %s", mode == 0 ? "off" : mode == 2 ? "a second on, a second off" : "every pixel");
         e = cfg_get("TOTK_TEMPORAL_CHARS");
         chars = e && *e ? (int)(strtol(e, NULL, 0) & 0xff) : 1;
-        drop = knob("TEMPORAL_DROP", 1);
+        drop = knob("TEMPORAL_DROP", temporal_drop_default(backend() == BACKEND_DLSS));   // GitHub #35: off with DLSS
         rt_log("temporal: characters %s; a history that is another surface's is %s", chars ? "get their own motion (stencil bit 1)" : "get the camera's motion only",
                drop ? "dropped (motion out of the picture)" : "kept");
     }
@@ -558,6 +573,57 @@ static void fg_only_done(void) {
                (unsigned long long)T.nocam, (double)T.cam_pos[0], (double)T.cam_pos[1], (double)T.cam_pos[2]);
 }
 
+// TOTK_TEMPORAL_EDGE_MARK=1 (a test, GitHub #35, round 5 of the 2026-12-03 audit): the outermost 4 pixels of DLSS's
+// colour input are painted magenta before each evaluation. Where a motion points out of the picture and DLSS takes the
+// edge's pixel instead of dropping that history, magenta comes in there: the colour of the trails says whether they
+// come from the picture's edge. Off unless asked for; the picture's own edge shows the paint too. Seen on 2026-12-03:
+// the area the camera's turn brings in at the left or right edge takes magenta (up to ~200 pixels wide at 2560x1440),
+// as at any edge; the dark copies the drop leaves around a character stay dark.
+static void edge_mark(VkExec *ex, VkImage color, VkFormat cf, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+    VkCommandBuffer cb = ex->cb;
+    static int told;
+    if (!(usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || w < 8 || h < 8) {
+        if (!told++) rt_log("temporal: TEMPORAL_EDGE_MARK: the colour input cannot be written to (usage 0x%x)", usage);
+        return;
+    }
+    if (T.mark.img && T.mark_fmt != cf) free_img(&T.mark);
+    if (!T.mark.img) {
+        if (!image2d(w, h, cf, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &T.mark)) {
+            if (!told++) rt_log("temporal: TEMPORAL_EDGE_MARK: no image for the paint");
+            return;
+        }
+        T.mark_fmt = cf;
+        VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                    .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                    .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = T.mark.img,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                               .pImageMemoryBarriers = &ib};
+        vkCmdPipelineBarrier2(cb, &di);
+        VkClearColorValue magenta = {.float32 = {1.0f, 0.0f, 1.0f, 1.0f}};
+        VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cb, T.mark.img, VK_IMAGE_LAYOUT_GENERAL, &magenta, 1, &all);
+        full_barrier(cb);
+        ex->recorded += 3;
+        rt_log("temporal: TEMPORAL_EDGE_MARK: the outermost 4 pixels of DLSS's colour input (%ux%u, format %d) are magenta",
+               w, h, (int)cf);
+    }
+    const uint32_t b = 4;
+    VkImageSubresourceLayers s = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    VkImageCopy r[4] = {
+        {s, {0, 0, 0}, s, {0, 0, 0}, {w, b, 1}},                                         // top
+        {s, {0, (int32_t)(h - b), 0}, s, {0, (int32_t)(h - b), 0}, {w, b, 1}},           // bottom
+        {s, {0, 0, 0}, s, {0, 0, 0}, {b, h, 1}},                                         // left
+        {s, {(int32_t)(w - b), 0, 0}, s, {(int32_t)(w - b), 0, 0}, {b, h, 1}}};          // right
+    vkCmdCopyImage(cb, T.mark.img, VK_IMAGE_LAYOUT_GENERAL, color, VK_IMAGE_LAYOUT_GENERAL, 4, r);
+    full_barrier(cb);
+    ex->recorded += 2;
+}
+
 // FSR from color (the render size) into T.out (RGBA16F, the output size), then T.out blitted into dst: the lighting
 // target (R11G11B10F), or the game's upscaled 8-bit image. fsr4-vk takes only float colour, so an 8-bit input
 // (upscaling) is blitted into T.cin first; sRGB images decode there and encode again into dst.
@@ -586,6 +652,8 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
         ex->recorded += 2;
         d.color = (VkFfxImage){T.cin.img, VK_FORMAT_R16G16B16A16_SFLOAT, w, h};
     }
+    if (backend() == BACKEND_DLSS && knob("TEMPORAL_EDGE_MARK", 0))
+        edge_mark(ex, d.color.image, d.color.format, w, h, copy ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : T.color.img->usage);
     rec_drain();   // the upscaler records into the command buffer itself: the recorder thread must have made every call so far
     if (backend() == BACKEND_DLSS) {
         const VkImageUsageFlags work = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |

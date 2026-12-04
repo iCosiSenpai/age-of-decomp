@@ -49,6 +49,7 @@ extern "C" {
 #include "ui_text.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void vk_device_fault_report(VkResult r);   // vk.h
 int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);
@@ -92,9 +93,8 @@ static std::atomic<int> g_reset;    // opened or closed since the last laid-out 
 // (F1, Esc), the polling thread (combo) and the present path (Continue, B) race.
 static PlatMutex open_lock = PLAT_MUTEX_INIT;
 
-// want 0 or 1 sets the state; -1 flips it. Returns the new state.
-static int change_open(int want) {
-    plat_mutex_lock(&open_lock);
+// want 0 or 1 sets the state; -1 flips it. Returns the new state. Called with open_lock held.
+static int change_open_locked(int want) {
     int open = want < 0 ? !g_open.load() : want;
     if (g_open.load() != open) {
         g_open.store(open);
@@ -102,16 +102,54 @@ static int change_open(int want) {
         input_menu(open);
         rt_log("menu: %s", open ? "open" : "closed");
     }
+    return open;
+}
+static int change_open(int want) {
+    plat_mutex_lock(&open_lock);
+    int open = change_open_locked(want);
     plat_mutex_unlock(&open_lock);
     return open;
 }
 
 static void set_open(int open) { change_open(open); }
 
-static int g_failed_flag();
+// A menu whose set-up, font upload or drawing fails (video memory short, GitHub #71) closes at once, so the game keeps
+// its input, and the window's title says that it could not open and that the menu key tries again (a note that costs no
+// video memory: nothing of the menu can be drawn then). The player's next press tries again at once, on the first tab
+// (the lightest). Round 6 of the 2026-12-03 audit: before, the menu opened again by itself about two seconds later, over
+// live play, and a press meanwhile kept or cancelled that opening by a count the player could not see.
+static std::atomic<int> g_press;   // the player opened the menu: its set-up does not wait for g_retry_ns
+static int g_noted;                // present thread: the window's title carries the note
+static int g_first_tab;            // present thread: the next opening starts on the first tab
+static int g_shown;                // present thread: the open menu drew a frame since it opened
+// present thread: a notice in the picture until then (round 8 of the 2026-12-03 audit: the title is not seen in
+// borderless fullscreen), drawn with what the menu made ahead (warm_up), and which text; round 9: two short lines for
+// 8 s (or until the next press), the keys of the device in use
+static uint64_t g_notice_ns;
+static UiTextId g_notice_id;
+static uint64_t g_note_until;      // present thread: when the window title's note goes (round 9: not for the whole run)
+static float g_perf_left;          // present thread: the left edge of the frame rate overlay drawn this frame, 0 none
 extern "C" int menu_is_open(void) { return g_open.load(std::memory_order_relaxed); }
 extern "C" void menu_toggle(void) {
-    if (!g_failed_flag()) change_open(-1);
+    plat_mutex_lock(&open_lock);
+    if (change_open_locked(-1)) g_press.store(1);
+    plat_mutex_unlock(&open_lock);
+}
+// Present thread: the menu could not be shown; it closes and the window's title says why (drawn: it had been on screen,
+// and closed; else it could not open).
+static void close_unshown(int drawn) {
+    set_open(0);
+    g_first_tab = 1;
+    uint64_t now = plat_now_ns();
+    g_notice_id = drawn ? UI_MENU_CLOSED_UNDRAWN : UI_MENU_NOT_OPENED;
+    g_notice_ns = now + 8000000000ull;
+    // The title's note: each failure sets it again (the taskbar button flashes each time) and it goes 30 s later, or when
+    // the menu opens (round 9: it used to stay for the rest of the run and flash only once).
+    g_noted = 1;
+    static int64_t note_ms = -1;   // TOTK_MENU_NOTE_MS (a test): how long the note stays, default 30 s
+    if (note_ms < 0) note_ms = cfg_get("TOTK_MENU_NOTE_MS") ? atoll(cfg_get("TOTK_MENU_NOTE_MS")) : 30000;
+    g_note_until = now + (uint64_t)note_ms * 1000000ull;
+    gfx_window_note(ui_text(g_notice_id));
 }
 
 // ---- events from the window adapter, queued while the menu is open; the present path hands them to ImGui
@@ -218,8 +256,13 @@ static void pad_events(ImGuiIO &io, int reset) {
 
 // ---- ImGui and its Vulkan back end (present path)
 static int g_ctx_ok;              // context made
-static std::atomic<int> g_failed; // set-up failed for good (the menu stays closed)
-static int g_failed_flag() { return g_failed.load(std::memory_order_relaxed); }
+static uint64_t g_retry_ns;       // a failed set-up or font upload is not tried again before this (present thread)
+static int g_setup_failures;      // failed set-ups in a row
+// Age of Decomp: frames laid out but not drawn in a row (the back end's buffers or the HDR target could not be made,
+// video memory short), and the closes they caused in a row: present thread. Three such frames close the menu for a
+// later try as a failed set-up does, so the game has its input back instead of a menu that takes it and shows nothing.
+static int g_draw_failures, g_draw_closes, g_overlay_undrawn;
+extern "C" void menu_overlay_not_drawn(void) { g_draw_failures++; }
 static int g_vk_ok;               // back end initialised for g_vk_fmt
 static theme::Fonts g_fonts;
 const theme::Fonts &theme::fonts() { return g_fonts; }
@@ -233,9 +276,14 @@ static uint64_t g_cost_ns, g_cost_frames;   // CPU time of layout and recording 
 // Sizes are tuned for 1080 lines and follow the window's height. Under 720 lines at 100% display scale they stay at the
 // 720 size; that floor grows with the window's DPI, so a small window on a 150% or 200% display (sizes are physical
 // pixels) still gets text as large as the display scale asks for.
+// At least 720 lines' worth at the screen's DPI, for legibility, but never more than the window's own height laid out
+// as 720 lines: the menu's panel takes the window's size, so a larger scale than that does not fit in it. Before, a
+// 1280x720 window at 200 % (DPI 192) got the scale of 1440 lines and the side bar's tabs ran under the version line.
 static float menu_scale(uint32_t h) {
     float least = 720.0f * (float)gfx_window_dpi() / 96.0f;
-    return ((float)h >= least ? (float)h : least) / 1080.0f;
+    float scale = ((float)h >= least ? (float)h : least) / 1080.0f;
+    float most = (float)h / 720.0f;
+    return scale < most ? scale : most;
 }
 
 static void style_init(ImGuiStyle &s) {
@@ -336,18 +384,23 @@ static void vk_down(void) {
 }
 
 // A failed Vulkan call of ImGui's (an allocation when video memory is short) is logged, the first eight times; the
-// frame's menu is then not drawn (imgui_impl_vulkan.cpp CreateOrResizeBuffer, GitHub #71). Before, nothing was checked.
+// frame's menu is then not drawn (imgui_impl_vulkan.cpp CreateOrResizeBuffer, GitHub #71), and a set-up or font upload
+// that failed is tried again later (menu_overlay_frame). Before 0.3.9 nothing was checked.
+// A lost device goes to the runtime's own report (vk_device.c), as every other Vulkan call of the game's does.
 static void vk_result(VkResult r) {
     static std::atomic<int> failures{0};
     if (r < 0 && failures.fetch_add(1) < 8) rt_log("menu: a Vulkan call of the menu's drawing failed (%d): its frame is not drawn", (int)r);
+    if (r == VK_ERROR_DEVICE_LOST) vk_device_fault_report(r);
 }
 
 static int vk_up(const MenuTarget *t) {
     if (g_vk_ok && g_vk_fmt == t->format) return 1;
     if (g_vk_ok) {   // the swapchain changed format: pipelines for the new one
         vk_queue_lock();
-        vkQueueWaitIdle(t->queue);
+        VkResult idle = vkQueueWaitIdle(t->queue);
         vk_queue_unlock();
+        if (idle != VK_SUCCESS) vk_result(idle);
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) return 0;   // nothing proven finished: nothing destroyed
         vk_down();
     }
     ImGui_ImplVulkan_InitInfo ii = {};
@@ -422,10 +475,21 @@ extern "C" int menu_font_check(void) {
 // (each language is named in its own script), and every Simplified Chinese text of the menu with them; the title font
 // takes the page titles'. Made again when the window height changes; the old texture goes after the queue is idle
 // (CreateFontsTexture).
+// Round 9 of the 2026-12-03 audit (GitHub #71): the atlas is made beside the one in use, and replaces it only once its
+// texture is uploaded (imgui_impl_vulkan.cpp keeps the texture in use until then). When the upload fails (video memory
+// full at a new window size), the menu keeps the letters it has, drawn at the new size (ImGuiIO::FontGlobalScale), and
+// the next try waits 30 s (fonts_due). Before, the atlas in use was cleared first and a failure left no letters at all.
+static uint64_t g_font_tried_ns;   // present thread: when a new atlas for g_font_tried_scale last failed
+static float g_font_tried_scale;
+static bool fonts_due(float scale, uint64_t now) {
+    return g_font_scale != scale && (scale != g_font_tried_scale || now - g_font_tried_ns >= 30000000000ull);
+}
 static int fonts_up(float scale) {
     enum { N = sizeof kCjk / sizeof *kCjk };
-    ImFontAtlas *fa = ImGui::GetIO().Fonts;
-    fa->Clear();
+    ImGuiIO &io = ImGui::GetIO();
+    ImFontAtlas *old = io.Fonts;
+    theme::Fonts old_fonts = g_fonts;
+    ImFontAtlas *fa = IM_NEW(ImFontAtlas)();
     ImFontConfig fc;
     fc.FontDataOwnedByAtlas = false;
     g_fonts.text = fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 25.0f * scale, &fc, kRanges);
@@ -480,15 +544,39 @@ static int fonts_up(float scale) {
     }
     g_fonts.brand = fa->AddFontFromMemoryTTF((void *)cinzel_ttf, (int)sizeof cinzel_ttf, 24.0f * scale, &fc, kRanges);
     fa->AddFontFromMemoryTTF((void *)inter_ttf, (int)sizeof inter_ttf, 24.0f * scale, &merge, kCyrillic);
-    ImGui::GetIO().FontDefault = g_fonts.text;
-    vk_queue_lock();   // the upload submits on the queue and waits for it
-    int ok = ImGui_ImplVulkan_CreateFontsTexture();
-    vk_queue_unlock();
+    io.Fonts = fa;
+    io.FontDefault = g_fonts.text;
+    // TOTK_MENU_FONT_FAIL=<n> (a test): the next n uploads of a new atlas while one is there fail as if video memory
+    // were full (the first atlas is not failed: the test is about the letters kept).
+    static int test_fails = -1;
+    if (test_fails < 0) test_fails = cfg_get("TOTK_MENU_FONT_FAIL") ? atoi(cfg_get("TOTK_MENU_FONT_FAIL")) : 0;
+    int ok = 0;
+    if (test_fails > 0 && g_font_scale > 0) {
+        test_fails--;
+    } else {
+        vk_queue_lock();   // the upload submits on the queue and waits for it
+        ok = ImGui_ImplVulkan_CreateFontsTexture();
+        vk_queue_unlock();
+    }
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px, merged %d of %d CJK system fonts", 25.0f * scale, merged, (int)N);
-    g_font_scale = ok ? scale : 0;
+    if (ok) {
+        IM_DELETE(old);
+        g_font_scale = scale;
+        rt_log("menu: font atlas at %.1f px, merged %d of %d CJK system fonts", 25.0f * scale, merged, (int)N);
+    } else {
+        io.Fonts = old;   // its texture is still the back end's (or there is none: g_font_scale stays 0)
+        g_fonts = old_fonts;
+        io.FontDefault = old_fonts.text;
+        IM_DELETE(fa);
+        g_font_tried_scale = scale;
+        g_font_tried_ns = plat_now_ns();
+        static int said;
+        if (++said <= 8)
+            rt_log("menu: font atlas at %.1f px could not be uploaded (video memory short?)%s", 25.0f * scale,
+                   g_font_scale ? "; the letters already made are kept, drawn at the new size" : "");
+    }
     return ok;
 }
 
@@ -1477,6 +1565,13 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     dl->AddText(theme::fonts().small, ImGui::GetFontSize(), ImVec2(origin.x + 24 * scale, bar_y - 52 * scale),
                 theme::text_faint, version);
     ImGui::PopFont();
+    static float overlap_logged;   // a layout check the menu's tests read: the tabs must end above the version line
+    float tabs_end = origin.y + 123 * scale + (float)TAB_COUNT * item_h;
+    if (tabs_end > bar_y - 52 * scale && overlap_logged != scale) {
+        overlap_logged = scale;
+        rt_log("menu: the side bar's tabs run under the version line (scale %.2f, %.0f > %.0f)", scale, tabs_end,
+               bar_y - 52 * scale);
+    }
 
     float page_x = origin.x + rail + 32 * scale, page_w = end.x - page_x - 32 * scale;
     float y = origin.y + 28 * scale;
@@ -1755,6 +1850,7 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
     ImGui::Begin("##perf", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+    g_perf_left = ImGui::GetWindowPos().x;   // for notice_draw (the window's size from its last frame)
     // under the menu while it is open (the settings stay readable), else over everything
     if (g_open.load(std::memory_order_relaxed)) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
     else ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
@@ -1837,9 +1933,69 @@ static void perf_draw(const MenuTarget *t, float scale) {
     ImVec2 sz = ImGui::CalcTextSize(g_perf_text);
     float pad = 6 * scale;
     ImVec2 p(w - 12 * scale - sz.x - pad * 2, PERF_TOP * scale);   // the top right corner, under the game's label
+    g_perf_left = p.x;
     dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2),
                       theme::alpha(theme::surface1, 200.0f / 255), 6 * scale);
     dl->AddText(ImVec2(p.x + pad, p.y + pad), theme::text, g_perf_text);
+}
+
+// Round 7 of the 2026-12-03 audit (GitHub #71): the menu sets itself up once the game shows its pictures (from its 120th
+// frame), not at its first opening: its pipeline, its font atlas and every frame's vertex and index buffers are made
+// while video memory is not full yet, so that opening it later, with the game's memory at its budget, needs nothing new.
+// Round 8: whatever the frame rate overlay shows (gfx_present.c makes the HDR target ahead the same way). Round 9: a new
+// window size no longer makes a new atlas during play (91 ms on the present thread, a stutter); the opening makes it, and
+// when it cannot, the letters already made are kept (fonts_up). One try; a failure leaves it to the opening, as before.
+// TOTK_MENU_EARLY=0 leaves it all to the first opening.
+static void warm_up(uint64_t frame, const MenuTarget *t) {
+    static int tried, disabled = -1;
+    if (tried || frame < 120) return;
+    if (disabled < 0) {
+        const char *e = cfg_get("TOTK_MENU_EARLY");
+        disabled = e && *e && !atoi(e);
+    }
+    if (disabled) return;
+    tried = 1;
+    float scale = menu_scale(t->height);
+    uint64_t t0 = plat_now_ns();
+    if (!g_ctx_ok) make_context();
+    int ok = vk_up(t) && (g_font_scale == scale || fonts_up(scale));
+    int buffers = ok && ImGui_ImplVulkan_ReserveFrameBuffers(1u << 20, 512u << 10);
+    rt_log("menu: %s when the game started (%.0f ms)%s", ok ? "set up" : "could not set itself up",
+           (double)(plat_now_ns() - t0) / 1e6,
+           !ok ? "; its first opening tries again" : buffers ? "; its frames' buffers reserved"
+                                                             : "; its frames' buffers are made when it opens");
+}
+
+// The notice of close_unshown: what happened, then the keys of the device in use and what frees memory, at the top of
+// the picture on the menu's surface colour, left of the frame rate overlay when it is on (round 9).
+static void notice_draw(const MenuTarget *t, float scale) {
+    // in the menu's own language (MENU_LANG), as the menu would have been
+    const char *head = menu_text(g_notice_id == UI_MENU_CLOSED_UNDRAWN ? UI_MENU_NOTICE_CLOSED : UI_MENU_NOTICE_NOT_OPENED);
+    char keys[96], retry[384];
+    if (!input_keyboard_active() && input_pad_type()) {
+        snprintf(keys, sizeof keys, "%s + %s", binds_pad_hint(B_MINUS, "-", NULL), binds_pad_hint(B_PLUS, "+", NULL));
+    } else {
+        snprintf(keys, sizeof keys, "%s", menu_text(UI_MENU_NOTICE_KEYS));
+    }
+    snprintf(retry, sizeof retry, menu_text(UI_MENU_NOTICE_RETRY), keys);
+    static uint64_t logged_for;
+    static int logged;
+    if (logged_for != g_notice_ns) {
+        logged_for = g_notice_ns;
+        if (++logged <= 8) rt_log("menu: notice in the picture: %s / %s", head, retry);
+    }
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *f = g_fonts.text ? g_fonts.text : ImGui::GetFont();
+    float size = 22.0f * scale, pad = 12.0f * scale, gap = 4.0f * scale;
+    float right = g_perf_left > 0 ? g_perf_left - 12.0f * scale : (float)t->width;   // clear of the overlay
+    float wrap = fmaxf(160.0f * scale, fminf((float)t->width * 0.8f, right - 24.0f * scale)) - 2 * pad;
+    ImVec2 a = f->CalcTextSizeA(size, FLT_MAX, wrap, head), b = f->CalcTextSizeA(size, FLT_MAX, wrap, retry);
+    float w = fmaxf(a.x, b.x) + 2 * pad, h = a.y + gap + b.y + 2 * pad;
+    float x = fmaxf(12.0f * scale, fminf((float)t->width * 0.5f - w * 0.5f, right - w));
+    ImVec2 p(x, 24.0f * scale);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), theme::alpha(theme::surface1, 235.0f / 255), 8 * scale);
+    dl->AddText(f, size, ImVec2(p.x + pad, p.y + pad), theme::text, head, NULL, wrap);
+    dl->AddText(f, size, ImVec2(p.x + pad, p.y + pad + a.y + gap), theme::text_dim, retry, NULL, wrap);
 }
 
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
@@ -1851,7 +2007,26 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (g_test.next_set < g_test.n_sets && frame >= g_test.sets[g_test.next_set].frame) test_apply_sets(frame);
     if (g_perf_save.exchange(0)) cfg_save();
     perf_tick(plat_now_ns(), t);
+    if (g_press.exchange(0)) g_retry_ns = 0, g_notice_ns = 0;   // the player's own press tries again at once
     bool open = g_open.load(std::memory_order_relaxed);
+    warm_up(frame, t);
+    uint64_t now = plat_now_ns();
+    if (g_noted && now >= g_note_until) {   // the title's note goes 30 s after the last failure
+        g_noted = 0;
+        gfx_window_note(NULL);
+    }
+    bool notice = !open && now < g_notice_ns;
+    // Round 9: a notice whose own frame could not be drawn (the back end that just failed, video memory still short)
+    // goes at once, and its failures are not the frame rate overlay's; the window's title says it instead.
+    static uint64_t notice_failed_for;
+    if (notice && g_draw_failures > 0 && notice_failed_for != g_notice_ns) {
+        notice_failed_for = g_notice_ns;
+        g_notice_ns = 0;
+        notice = false;
+        if (!g_perf_mode) g_draw_failures = 0;
+        static int said;
+        if (++said <= 8) rt_log("menu: its notice could not be drawn either (video memory short?); the window's title says it");
+    }
     if (!open) {
         if (g_save_pending) g_save_pending = opt_save_tick(1);   // closed: the last change goes to totk.ini now
         if (g_test.at && !g_test.opened && frame >= g_test.at) {
@@ -1860,22 +2035,61 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode) {
+        } else if (!g_perf_mode && !notice) {
             return 0;
         }
-    }
-    if (g_failed_flag()) {
-        set_open(0);
-        return 0;
     }
     uint64_t t0 = plat_now_ns();
     if (!g_ctx_ok) make_context();
     float scale = menu_scale(t->height);
-    if (!vk_up(t) || (g_font_scale != scale && !fonts_up(scale))) {
-        rt_log("menu: Dear ImGui Vulkan back end set-up failed; the menu stays closed");
-        g_failed.store(1);
-        set_open(0);
+    // A set-up or font upload that failed (video memory ran out: imgui_impl_vulkan.cpp now says so, GitHub #71) is tried
+    // again two seconds later by the frame rate overlay, at once by the player's next press; meanwhile nothing is drawn
+    // and a menu that opened otherwise (the test hook) closes. Before 0.3.10 any failure kept the menu closed for the
+    // rest of the run.
+    // The notice of a menu that could not be shown is drawn during that wait with what exists (warm_up): no set-up. Any
+    // atlas will do (round 9: one of another window size, drawn at this one's).
+    bool ready = g_vk_ok && g_font_scale > 0, skip_setup = false;
+    if (t0 < g_retry_ns) {
+        if (open) close_unshown(0), open = false;
+        if (!notice || !ready) return 0;
+        skip_setup = true;
+    }
+    if (g_draw_failures >= 3) {
+        g_draw_failures = 0;
+        g_retry_ns = t0 + 2000000000ull;
+        if (!open) {   // the frame rate overlay alone: no menu to close, and the menu's own count stays as it is
+            if (++g_overlay_undrawn <= 8)
+                rt_log("menu: 3 frames of the frame rate overlay in a row could not be drawn (%d in a row; video memory "
+                       "short?): tried again in 2 s", g_overlay_undrawn);
+            return 0;
+        }
+        if (++g_draw_closes <= 8)
+            rt_log("menu: 3 frames in a row could not be drawn (%d in a row; video memory short?): closed; the menu key "
+                   "tries again", g_draw_closes);
+        close_unshown(g_shown);
         return 0;
+    }
+    // TOTK_MENU_SETUP_FAIL=<n> (a test): the first n set-ups fail as if video memory were short, before any Vulkan call.
+    static int test_fails = -1;
+    if (test_fails < 0) test_fails = atoi(cfg_get("TOTK_MENU_SETUP_FAIL") ? cfg_get("TOTK_MENU_SETUP_FAIL") : "0");
+    bool test_failed = !skip_setup && test_fails > 0 && test_fails--;
+    // A new atlas that cannot be uploaded is no failure while one is there (fonts_up keeps it); it is tried again later.
+    // Round 10 of the 2026-12-03 audit: only for the menu (an opening, or no atlas at all): the frame rate overlay alone
+    // keeps the atlas it has, drawn at the new size, so a new window size makes no atlas during play (91 ms) and, with
+    // video memory full, the overlay does not try one every 30 s.
+    bool want_fonts = fonts_due(scale, t0) && (open || !g_font_scale);
+    if (!skip_setup && (test_failed || !vk_up(t) || (want_fonts && !fonts_up(scale) && !g_font_scale))) {
+        if (++g_setup_failures <= 8)
+            rt_log("menu: Dear ImGui Vulkan back end set-up failed (%d in a row; video memory short?): %s",
+                   g_setup_failures, open ? "closed; the menu key tries again" : "tried again in 2 s");
+        g_retry_ns = t0 + 2000000000ull;
+        if (open) close_unshown(0);
+        return 0;
+    }
+    g_setup_failures = 0;
+    if (open && g_noted) {   // the menu opens: the window's title is the game's name again
+        g_noted = 0;
+        gfx_window_note(NULL);
     }
     if (g_style_scale != scale) {
         ImGui::GetStyle() = g_base_style;
@@ -1890,11 +2104,17 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         io.ClearInputMouse();
         g_last_ns = 0;
         g_open_anim_ns = open ? t0 : 0;
+        if (open) g_shown = 0;
+        if (open && g_first_tab) {   // after a menu that could not be shown: its lightest tab (not consumed by a closed
+            g_tab_request = 0;       // frame of the frame rate overlay, round 7)
+            g_first_tab = 0;
+        }
         g_focus_page = g_tab_request >= 0 ? g_tab_request : g_tab;   // opening: the first row has the cursor
         if (GImGui->OpenPopupStack.Size) ImGui::ClosePopupToLevel(0, false);   // a confirmation left open on closing
         g_modal = false;
     }
     io.DisplaySize = ImVec2((float)t->width, (float)t->height);
+    io.FontGlobalScale = g_font_scale > 0 ? scale / g_font_scale : 1.0f;   // 1 unless an atlas of another size is kept
     double dt = g_last_ns ? (t0 - g_last_ns) / 1e9 : 1 / 60.0;
     io.DeltaTime = (float)(dt < 1e-4 ? 1e-4 : dt > 0.1 ? 0.1 : dt);
     g_last_ns = t0;
@@ -1911,10 +2131,23 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     if (open) layout_menu(t->width, t->height, scale);
+    g_perf_left = 0;
     perf_draw(t, scale);
+    if (notice) notice_draw(t, scale);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0);
     g_cost_ns += plat_now_ns() - t0;
+    // The test hook (TOTK_MENU_TEST) keeps a notice's tenth frame as a picture too, to see it where the game draws it.
+    static uint64_t notice_seen, notice_frames;
+    if (notice && g_test.at) {
+        if (notice_seen != g_notice_ns) notice_seen = g_notice_ns, notice_frames = 0;
+        if (++notice_frames == 10) {
+            static char npath[512];
+            const char *dir = cfg_get("TOTK_MENU_TEST_DIR");
+            snprintf(npath, sizeof npath, "%s/menu-notice-%llu.png", dir ? dir : ".", (unsigned long long)frame);
+            *shot = npath;
+        }
+    }
     if (g_test.page >= 0 && frame >= g_test.opened + g_test.per_page * (uint64_t)(g_test.page + 1)) {
         static char path[512];   // this frame's image goes to a file; then the next tab, or the menu closes
         const char *dir = cfg_get("TOTK_MENU_TEST_DIR");
@@ -1930,9 +2163,20 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     return ImGui::GetDrawData()->TotalVtxCount > 0;
 }
 
+static std::atomic<int> g_test_fail_draws;   // menu_test_fail_draws
+extern "C" void menu_test_fail_draws(int n) { g_test_fail_draws.fetch_add(n); }
+extern "C" int menu_test_tab(void) { return g_tab; }
 extern "C" void menu_overlay_draw(VkCommandBuffer cb) {
     uint64_t t0 = plat_now_ns();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
+    // TOTK_MENU_DRAW_FAIL=<n> (a test): the first n frames drawn count as frames the back end could not draw;
+    // menu_test_fail_draws(n) (menu_preview's fail-draws) the next n from then on.
+    static int test_fails = -1;
+    if (test_fails < 0) test_fails = atoi(cfg_get("TOTK_MENU_DRAW_FAIL") ? cfg_get("TOTK_MENU_DRAW_FAIL") : "0");
+    if (int more = g_test_fail_draws.exchange(0)) test_fails += more;
+    bool test_failed = test_fails > 0 && test_fails--;
+    if (test_failed || ImGui_ImplVulkan_RenderDrawDataFailed()) g_draw_failures++;
+    else g_draw_failures = 0, g_draw_closes = 0, g_overlay_undrawn = 0, g_shown |= g_open.load();
     g_cost_ns += plat_now_ns() - t0;
     if (++g_cost_frames == 600) {
         rt_log("menu: %.3f ms CPU per open frame (layout and recording, mean of 600)", g_cost_ns / 600 / 1e6);

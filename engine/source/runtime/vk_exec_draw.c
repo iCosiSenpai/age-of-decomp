@@ -1287,7 +1287,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
         if (written) vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
         count_use(sp.cls, use, n);
-        VK_MEM_BOUND(sp);
+        VK_MEM_BOUND(sp, n);
         return 1;
     }
     if (sp.alloc || direct_only) return 0;
@@ -2897,7 +2897,7 @@ static void bind_vertex_buffers(VkExec *ex) {
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
     if (rt_trace & RT_TRACE_PERF)
         for (int b = 0; b < 17; b++)
-            if (vpool[b]) vk_mem_bound_note(vpool[b]);
+            if (vpool[b]) vk_mem_bound_note(vpool[b], vo[b], vsz[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
     B.vb_valid = 1;
 }
@@ -3560,7 +3560,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
-        VK_MEM_BOUND(sp);
+        VK_MEM_BOUND(sp, bytes);
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
@@ -3591,8 +3591,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     // An imported pool's GPU address is its host address (bind_range reads it the same way); device memory is not.
     if (!ip.alloc && vk_sync_noting()) vk_sync_note_args(d->ind);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_BOUND(ip);
-    VK_MEM_BOUND(ib);
+    VK_MEM_BOUND(ip, sizeof(VkDrawIndexedIndirectCommand));
+    VK_MEM_BOUND(ib, 0);   // the count is the GPU's
 }
 
 // Non-indexed indirect arguments may be GPU-written. Native Vulkan topologies
@@ -3712,7 +3712,7 @@ static int quads_convert(VkExec *ex, const p_draw_ind *d, VkQuadIndirect *out) {
         return quads_fallback_log(QF_PREPARE, -1, d->ind), 0;
     QB.fence = ex->fence, QB.n = 0;
     for (uint32_t i = 0; i < m; i++) {
-        VK_MEM_BOUND(sources[i]);
+        VK_MEM_BOUND(sources[i], sizeof(VkDrawIndirectCommand));
         vk_mem_count(sources[i].cls, VK_MUSE_IND, sizeof(VkDrawIndirectCommand));
         if (i && ok[i]) QB.op[QB.n] = kept[i], QB.conv[QB.n++] = conv[i];
     }
@@ -3809,7 +3809,7 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
     ex->recorded++;
     note_work(ex, 1, 0);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndirectCommand));
-    VK_MEM_BOUND(ip);
+    VK_MEM_BOUND(ip, sizeof(VkDrawIndirectCommand));
 }
 
 // ---- dispatch and uniform buffer updates
@@ -3892,7 +3892,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     ex->recorded++;
     note_work(ex, 3, 0);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDispatchIndirectCommand));
-    VK_MEM_BOUND(ip);
+    VK_MEM_BOUND(ip, sizeof(VkDispatchIndirectCommand));
     if (vk_dump_armed) vk_dump_dispatch(ex, cs, p, info, &(p_dispatch){0, 0, 0, d->caller});
 }
 
