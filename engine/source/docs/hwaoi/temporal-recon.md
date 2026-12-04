@@ -10,6 +10,11 @@ battle replay (work/replays/battle-slow.txt, mid-battle), HWAOI_OUTPUT_RES=1920x
 Pass numbers vary per run and frame (run A frame 3602 started at pass 1664; an earlier dump had the lighting
 at 123), so the criteria below never use them. Shader hashes are SPIR-V hashes as printed in passes.txt.
 
+Age of Decomp, 2026-12-04 (GitHub #82): those SPIR-V hashes are of 0.3.x's translator. 0.4.0's translator changes gave
+every shader other SPIR-V, so the runtime no longer knows the bloom by `ea72...`: it names the bloom's fragment stage
+by its NVN 2 name, `0df22c8c09b94a72` (the second `nvn2` of the bloom pass in passes.txt; runtime/hwaoi_temporal_scene.h),
+which only the game's own code determines. A shader of the game is never named in runtime code by a SPIR-V hash.
+
 ## 1. Frame structure (in order)
 
 | Step | Recognise by | Purpose |

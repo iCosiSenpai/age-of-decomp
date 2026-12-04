@@ -1690,6 +1690,14 @@ static int upd_read(const VkExec *ex, uint64_t a, void *out, size_t n) {
     return 0;
 }
 
+uint64_t vk_exec_fragment_origin(const VkExec *ex) {
+    const uint8_t *ctl, *code;
+    uint32_t len;
+    if (!ex || !ex->prog || !bound_stage(ex, NVN_STAGE_FS, &ctl, &code, &len)) return 0;
+    uint64_t origin = nvn2_origin(code);   // a lowered stage; one still in NVN 2 form is named as vk_dump.c names it
+    return origin ? origin : gfx_shader_is_nvn2(ctl) ? gfx_shader_nvn2_hash(ctl, code) : 0;
+}
+
 int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n) {
     if (stage < 0 || stage >= 6 || slot < 0 || slot >= 18) return 0;
     const p_bind_buf *u = &ex->ubo[stage][slot];
