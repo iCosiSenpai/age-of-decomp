@@ -218,7 +218,10 @@ breadcrumb per draw and per compute dispatch for the report of a lost device (`D
 crumb goes before its command, so one that names N for both codes puts the hang in N or right after it;
 `TOTK_DRAW_CRUMBS_TEST=<frame>` writes that list once, with the count of marked dispatches and the last one's line
 (`DRAW_CRUMBS_TEST=<frame>` to `smoke_game.py`, which adds `HWAOI_`); VK_AMD_buffer_marker is there on NVIDIA's driver too, so it
-runs on this PC). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder
+runs on this PC); GitHub #64's test switches `CS_TEST=<NVN 2 names as the crumbs print them>` with
+`CS_TEST_MODE=noopt|reconverge|skip` (joined with +): those compute stages' pipelines built again without the driver's
+optimiser or with MaximallyReconvergesKHR (`runtime/spirv_reconverge.h`; VK_KHR_shader_maximal_reconvergence is turned on
+only in that mode), or their dispatches left out (`vk_exec_draw.c compute_ready`, `vk_pipeline_compute_test`). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder
 default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Linux client).
 
 Toolchain (`py tools/engine.py toolchain` → `.cache/toolchain/windows/`; never system-wide, never `C:\msys64`):

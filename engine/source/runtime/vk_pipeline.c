@@ -53,6 +53,7 @@
 #include "nvn_hmap.h"
 #include "platform/platform.h"
 #include "spirv_cold.h"
+#include "spirv_reconverge.h"
 #include "tex.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
@@ -3119,16 +3120,21 @@ static void prebuild_start(void) {
 }
 
 // A compute pipeline for cs in layout l; VK_NULL_HANDLE on failure. No lock needed (P.cache is driver-synchronised).
-static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
+// test: GitHub #64's test switches (vk_pipeline_compute_test), 0 for every normal build.
+static VkPipeline compute_build(const GfxShader *cs, const Layout *l, unsigned test) {
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
-    VkShaderModule m = make_module(code, words);
+    uint64_t rn = 0;
+    uint32_t *rw = (test & VK_CS_TEST_RECONVERGE) && vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(code, words, &rn) : NULL;
+    VkShaderModule m = rw ? make_module(rw, rn) : make_module(code, words);
+    free(rw);
     if (!m) return VK_NULL_HANDLE;
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqc;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = l->layout};
+    if (test & VK_CS_TEST_NOOPT) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     pin_subgroup32(&ci.stage, &rqc, code, words);
     VkPipeline pipe = VK_NULL_HANDLE;
     cache_build_begin();
@@ -3137,6 +3143,8 @@ static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
     vkDestroyShaderModule(P.device, m, NULL);
     return pipe;
 }
+
+static VkPipeline compute_create(const GfxShader *cs, const Layout *l) { return compute_build(cs, l, 0); }
 
 // The layout of a compute shader in *B; NULL with *why on failure. Caller holds P.lock.
 static Layout *compute_layout(const GfxShader *cs, Bindings *B, const char **why) {
@@ -3304,6 +3312,50 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         break;
     }
     if (!p) return VK_NULL_HANDLE;
+    if (info) *info = &p->info;
+    return p->info.pipeline;
+}
+
+// GitHub #64's test switches (CS_TEST / CS_TEST_MODE, vk_exec_draw.c compute_ready): the pipeline of a chosen compute
+// shader built again with VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT (VK_CS_TEST_NOOPT) and/or the execution mode
+// MaximallyReconvergesKHR (VK_CS_TEST_RECONVERGE, spirv_reconverge.h; only when the device has the extension, which
+// vk_device.c turns on for that mode alone), kept apart from the shader's normal pipeline and built on the calling
+// thread. VK_NULL_HANDLE on failure: the caller then uses the normal pipeline.
+VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info) {
+    if (info) *info = NULL;
+    test &= VK_CS_TEST_NOOPT | VK_CS_TEST_RECONVERGE;
+    if (!cs || !test || !ensure_init()) return VK_NULL_HANDLE;
+    struct { const GfxShader *cs; uint32_t compute; } k;
+    memset(&k, 0, sizeof k);
+    k.cs = cs, k.compute = 0x100u | test;
+    uint64_t h = key_hash(&k, sizeof k);
+    plat_mutex_lock(&P.lock);
+    Pipe *p = pipe_find(&k, sizeof k, h);
+    if (!p) {
+        const char *why = NULL;
+        Bindings B = {0};
+        Layout *l = compute_layout(cs, &B, &why);
+        VkPipeline pipe = VK_NULL_HANDLE;
+        double t0 = now_ms();
+        if (!why) {
+            plat_mutex_unlock(&P.lock);
+            pipe = compute_build(cs, l, test);
+            plat_mutex_lock(&P.lock);
+            if (!pipe) why = "pipeline creation failed";
+        }
+        const uint8_t *key = gfx_shader_key(cs);
+        int rec = (test & VK_CS_TEST_RECONVERGE) != 0;
+        rt_log("vk_pipeline: CS_TEST: cs %02x%02x%02x%02x%02x%02x%02x%02x built%s%s%s in %.0f ms%s%s", key[0], key[1], key[2],
+               key[3], key[4], key[5], key[6], key[7], test & VK_CS_TEST_NOOPT ? " without driver optimisation" : "",
+               rec && vk_ctx()->has_maximal_reconvergence ? " with maximal reconvergence" : "",
+               rec && !vk_ctx()->has_maximal_reconvergence ? " (maximal reconvergence asked for, the device has no "
+                                                        "VK_KHR_shader_maximal_reconvergence: left out)" : "",
+               now_ms() - t0, why ? ": failed, " : "", why ? why : "");
+        if (!(p = pipe_find(&k, sizeof k, h))) p = pipe_add(&k, sizeof k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
+        else if (pipe) vkDestroyPipeline(P.device, pipe, NULL);
+    }
+    plat_mutex_unlock(&P.lock);
+    if (!p || !p->info.pipeline) return VK_NULL_HANDLE;
     if (info) *info = &p->info;
     return p->info.pipeline;
 }

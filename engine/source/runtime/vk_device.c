@@ -316,6 +316,7 @@ typedef struct {
     VkPhysicalDeviceRobustness2FeaturesEXT rob2;
     VkPhysicalDeviceFaultFeaturesEXT fault;
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fsi;
+    VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR mrc;   // CS_TEST_MODE=reconverge only (GitHub #64)
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
     VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbl;
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR lr;
@@ -360,6 +361,12 @@ static int create_device(void) {
     // Ryujinx's SPIR-V declares fragment shader interlock whenever the host reports it (vk_pipeline.c spirv_fixup).
     OPTIONAL_EXT(has_fragment_shader_interlock, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, fsi,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT);
+    // GitHub #64's test switch CS_TEST_MODE=reconverge (vk_pipeline.c vk_pipeline_compute_test): only then, so no other
+    // run gets a device with one more extension.
+    const char *cs_test = cfg_get("TOTK_CS_TEST"), *cs_mode = cfg_get("TOTK_CS_TEST_MODE");
+    if (cs_test && *cs_test && cs_mode && strstr(cs_mode, "reconverge"))
+        OPTIONAL_EXT(has_maximal_reconvergence, VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME, mrc,
+                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MAXIMAL_RECONVERGENCE_FEATURES_KHR);
     // Feedback loops (vk.h VkCtx.feedback): the layout, and barriers inside dynamic rendering
     int has_fbl = 0, has_lr = 0;
     if (has_ext(ep, ne, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) &&

@@ -28,6 +28,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   @The-Gaymer (#85) and @jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
   the game built again by this version.
 
+- For the first battle that stops on NVIDIA's 591 drivers in one compute shader, while 621 plays it (#64): switches
+  for a test run, to learn what the old driver does with that shader. In hwaoi.ini, `cs_test = e697777647454fab` (the
+  name the log's GPU breadcrumbs give it) with `cs_test_mode = noopt` (that shader built without the driver's
+  optimiser), `reconverge` (built asking the driver to keep its threads together, VK_KHR_shader_maximal_reconvergence)
+  or `skip` (its work left out, a test only), alone or joined with +. Without them nothing changes. Checked here (RTX
+  5070 Ti, 621.47) in the training field: each mode runs, and Vulkan's validation found no error with noopt and
+  reconverge together. Thanks to @LeePoseidon for the runs on both drivers (#64).
+
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
   before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the
