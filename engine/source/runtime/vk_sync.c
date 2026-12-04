@@ -463,7 +463,11 @@ static VkCommandBuffer split_impl(int wait) {
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1};
+    VkSemaphoreSubmitInfo binds = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                   .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     vk_queue_lock();
+    if ((binds.value = vk_mem_sparse_flush(&binds.semaphore)))   // a partial mirror's pages (vk_memory.c)
+        si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &binds;
     VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, prefix);
     vk_queue_unlock();
     if (r != VK_SUCCESS) {
@@ -547,7 +551,11 @@ uint64_t vk_sync_submit_record(VkSyncRecordFn record, void *context, uint64_t su
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
+    VkSemaphoreSubmitInfo binds = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                   .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     vk_queue_lock();
+    if ((binds.value = vk_mem_sparse_flush(&binds.semaphore)))   // a partial mirror's pages (vk_memory.c)
+        si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &binds;
     VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
     vk_queue_unlock();
     if (r != VK_SUCCESS) {

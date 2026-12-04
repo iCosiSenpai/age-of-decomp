@@ -65,6 +65,15 @@ typedef struct PoolRec {
                                        // (or in a copy queued before its next use)
     MirrorFlush *flush;                // flush_lock: sorted disjoint refresh intervals; never fill gaps between them
     int nflush, cflush;
+    // Partial mirror (GitHub #74, "partial mirror" below): mbuf is a sparse buffer over the whole range with
+    // device-local pages bound only where the replay used it. Replay thread only, but for destroy_rec.
+    uint8_t partial;
+    uint32_t pgshift;                  // log2 of the sparse page size (the buffer's alignment, 64 KiB on desktop GPUs)
+    uint32_t ptypes;                   // memory types its pages may come from
+    struct PPage *pg;                  // one per sparse page
+    uint64_t npg;
+    VkSparseMemoryBind *pb;            // binds and unbinds for the next vkQueueBindSparse
+    int npb, cpb;
     // Shadow storage (POOL_IMPORT in shadow mode, "shadow storage" below): buf is a host-visible copy of the guest pages.
     VmaAllocation salloc;
     uint8_t *smap;                     // its mapping; offsets as in buf (from import_lo)
@@ -240,8 +249,11 @@ static PoolRec *phys_find(const pool_t *key) {
     return NULL;
 }
 
+static void partial_free(VkCtx *c, PoolRec *r);   // "partial mirror": its pages, its buffer
+
 static void destroy_rec(VkCtx *c, PoolRec *r) {
-    if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
+    if (r->partial) partial_free(c, r);
+    else if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
     if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
@@ -1521,6 +1533,393 @@ static void refuse(PoolRec *r, int why, const char *what) {
     plat_add64(&m_refused_bytes[why], (int64_t)n);
 }
 
+static void mlist_add(PoolRec *r) {
+    plat_mutex_lock(&pool_lock);
+    if (nm == mcap) grow((void **)&mlist, &mcap, sizeof *mlist);
+    int at = nm;
+    while (at > 0 && mlist[at - 1]->import_lo > r->import_lo) at--;
+    memmove(mlist + at + 1, mlist + at, (size_t)(nm - at) * sizeof *mlist);
+    mlist[at] = r;
+    nm++;
+    plat_mutex_unlock(&pool_lock);
+}
+
+// ---------------------------------------------------------------- partial mirror (GitHub #74)
+// A pool whose whole mirror does not fit (the game's 4655 MiB pool on a 6 GB card, whose budget is 5226 MiB) gets a
+// sparse buffer of its size instead, with device-local pages bound only where the replay uses it: VK_MEM_USE and
+// VK_MEM_PICK carry the bytes an access covers, and a battle binds about 80 MiB of that pool. Offsets stay those of the
+// imported buffer, so the whole mirror's rules hold per page: a page is copied from guest memory in the prologue of the
+// part that bound it, the CPU's writes reach resident pages through mirror_sync and the flush ranges, and the GPU's
+// writes go back at the end of the submission. The binds go to the graphics queue (vkQueueBindSparse) right before the
+// part that needs them, and every part waits for the last bind batch (vk_mem_sparse_flush). When the pages would pass
+// the room the VRAM budget leaves (a whole mirror's own headroom, budget / 8, kept), pages that no unfinished submission
+// used are unbound, least recently used first, and their memory is freed once the unbind is done. A span the pages
+// cannot cover (more than half the room, no page free) keeps the imported buffer, as a pool without a mirror does.
+// TOTK_PARTIAL_MIRROR=0 leaves such pools imported; TOTK_PARTIAL_MB sets the room (a test switch).
+typedef struct PPage {
+    VmaAllocation a;                   // NULL: not resident
+    uint32_t last;                     // msub of the last submission that used it
+    int32_t pend;                      // its entry in the pool's pb, -1 none
+} PPage;
+typedef struct { VmaAllocation a; uint64_t val; } PFree;   // freed once psem reaches val (0: its unbind is not sent yet)
+typedef struct { uint32_t age; uint32_t i; PoolRec *r; } PCand;
+
+static int partial_state;              // 0 not checked yet, 1 available, -1 not
+static VkSemaphore psem;               // timeline: each bind batch signals the next value
+static uint64_t pval;                  // replay: the value of the last batch sent
+static volatile int64_t president;     // bytes of resident pages, every partial pool
+static uint64_t pcap;                  // replay: the room for them
+static PoolRec **plist;                // plist_lock: live partial pools (eviction)
+static int npl, cpl;
+static PlatMutex plist_lock = PLAT_MUTEX_INIT;
+static PoolRec **ppend;                // replay: pools with binds for the next batch
+static int nppend, cppend;
+static PFree *pfree;                   // replay: the memory of unbound pages
+static int npfree, cpfree;
+static uint64_t sub_fence[256];        // replay: the timeline value of submission msub, by msub & 255
+static VkSparseBufferMemoryBindInfo *pinfo;
+static int cpinfo;
+static MRange *ptmp;                   // replay: partial_filter's output
+static int nptmp, cptmp;
+static volatile int64_t p_binds, p_unbinds, p_fallback, p_batches, p_evictions;
+
+static int partial_available(VkCtx *c) {
+    if (partial_state) return partial_state > 0;
+    partial_state = -1;
+    const char *e = cfg_get("TOTK_PARTIAL_MIRROR");
+    if (e && !strcmp(e, "0")) {
+        rt_log("mem: no partial mirror (TOTK_PARTIAL_MIRROR=0)");
+        return 0;
+    }
+    VkPhysicalDeviceFeatures f;
+    vkGetPhysicalDeviceFeatures(c->phys, &f);   // vk_device.c enables every supported feature
+    VkQueueFamilyProperties qp[32];
+    uint32_t nq = 32;
+    vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, qp);
+    int queue = c->gfx_family < nq && (qp[c->gfx_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
+    if (!f.sparseBinding || !f.sparseResidencyBuffer || !queue) {
+        rt_log("mem: no partial mirror: sparseBinding %d, sparseResidencyBuffer %d, sparse binds on the graphics queue %d",
+               (int)f.sparseBinding, (int)f.sparseResidencyBuffer, queue);
+        return 0;
+    }
+    VkSemaphoreTypeCreateInfo t = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                   .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &t};
+    if (vkCreateSemaphore(c->device, &si, NULL, &psem) != VK_SUCCESS) {
+        rt_log("mem: no partial mirror: its semaphore could not be made");
+        return 0;
+    }
+    partial_state = 1;
+    return 1;
+}
+
+// The bytes partial pools may keep resident: what the VRAM budget leaves beside a whole mirror's headroom, with the
+// pages already resident (they are in `used`).
+static uint64_t partial_room(void) {
+    const char *mb = cfg_get("TOTK_PARTIAL_MB");
+    if (mb && *mb) return strtoull(mb, NULL, 10) << 20;
+    uint64_t used, budget, have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
+    int exact;
+    if (!vk_mem_vram(&used, &budget, &exact) || !budget) return (256ull << 20) > have ? 256ull << 20 : have;
+    return (used + budget / 8 < budget ? budget - used - budget / 8 : 0) + have;
+}
+
+static int partial_create(PoolRec *r, uint64_t n, const char *why) {
+    VkCtx *c = vk_ctx();
+    if (!partial_available(c)) return 0;
+    uint64_t room = partial_room();
+    if (room < (64ull << 20)) {
+        rt_log("mem: pool %#llx+%#llx: no partial mirror either, %.0f MiB of VRAM room", (unsigned long long)r->lo,
+               (unsigned long long)r->size, room / 1048576.0);
+        return 0;
+    }
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                             .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+                             .size = n, .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VkBuffer b;
+    VkResult res = vkCreateBuffer(c->device, &bi, NULL, &b);
+    if (res != VK_SUCCESS) {
+        rt_log("mem: no partial mirror: a sparse buffer of %.1f MiB could not be made (%d)", n / 1048576.0, (int)res);
+        return 0;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(c->device, b, &req);
+    uint32_t sh = 0;
+    while (sh < 63 && (1ull << sh) < req.alignment) sh++;
+    if (!req.alignment || (1ull << sh) != req.alignment || sh < 12 || sh > 21 || (req.size & (req.alignment - 1)) ||
+        req.size < n || !req.memoryTypeBits) {
+        rt_log("mem: no partial mirror: sparse pages of %llu bytes, %llu in all, memory types %#x",
+               (unsigned long long)req.alignment, (unsigned long long)req.size, req.memoryTypeBits);
+        vkDestroyBuffer(c->device, b, NULL);
+        return 0;
+    }
+    uint64_t npg = req.size >> sh;
+    PPage *pg = calloc((size_t)npg, sizeof *pg);
+    if (!pg) rt_fatal("vk: out of memory (partial mirror pages)");
+    for (uint64_t i = 0; i < npg; i++) pg[i].pend = -1;
+    r->pg = pg, r->npg = npg, r->pgshift = sh, r->ptypes = req.memoryTypeBits, r->partial = 1;
+    r->mbuf = b, r->malloc_ = NULL;
+    pcap = room;
+    mlist_add(r);
+    plat_mutex_lock(&plist_lock);
+    if (npl == cpl) grow((void **)&plist, &cpl, sizeof *plist);
+    plist[npl++] = r;
+    plat_mutex_unlock(&plist_lock);
+    r->acc_sub = msub;
+    r->mstate = MS_ON;
+    plat_inc64(&m_live_n);
+    char f[160];
+    flag_names(r->flags, f, sizeof f);
+    rt_log("mem: pool %#llx+%#llx (%s) gets a partial mirror: %s; device-local pages of %llu KiB where it is used, up "
+           "to %.0f MiB now", (unsigned long long)r->lo, (unsigned long long)r->size, f, why,
+           (unsigned long long)(req.alignment >> 10), room / 1048576.0);
+    return 1;
+}
+
+// pool_lock exclusive (mirror_forget): no more evictions from it.
+static void partial_forget(PoolRec *r) {
+    plat_mutex_lock(&plist_lock);
+    for (int i = 0; i < npl; i++)
+        if (plist[i] == r) { plist[i] = plist[--npl]; break; }
+    plat_mutex_unlock(&plist_lock);
+}
+
+// destroy_rec, the GPU done with the pool: its pages and its buffer.
+static void partial_free(VkCtx *c, PoolRec *r) {
+    for (uint64_t i = 0; i < r->npg; i++)
+        if (r->pg[i].a) {
+            vmaFreeMemory(c->vma, r->pg[i].a);
+            plat_add64(&president, -(int64_t)(1ull << r->pgshift));
+        }
+    if (r->mbuf) vkDestroyBuffer(c->device, r->mbuf, NULL);
+    r->mbuf = VK_NULL_HANDLE;
+    free(r->pg);
+    free(r->pb);
+}
+
+// Page i's bind (mem) or unbind (VK_NULL_HANDLE) for the next batch; a later one for the same page replaces it.
+static void pb_put(PoolRec *r, uint64_t i, VkDeviceMemory mem, VkDeviceSize off) {
+    VkSparseMemoryBind b = {.resourceOffset = i << r->pgshift, .size = 1ull << r->pgshift, .memory = mem,
+                            .memoryOffset = off};
+    if (r->pg[i].pend >= 0) {
+        r->pb[r->pg[i].pend] = b;
+        return;
+    }
+    if (!r->npb) {
+        if (nppend == cppend) grow((void **)&ppend, &cppend, sizeof *ppend);
+        ppend[nppend++] = r;
+    }
+    if (r->npb == r->cpb) grow((void **)&r->pb, &r->cpb, sizeof *r->pb);
+    r->pg[i].pend = r->npb;
+    r->pb[r->npb++] = b;
+}
+
+static int page_bind(VkCtx *c, PoolRec *r, uint64_t i) {
+    uint64_t ps = 1ull << r->pgshift;
+    VkMemoryRequirements req = {.size = ps, .alignment = ps, .memoryTypeBits = r->ptypes};
+    VmaAllocationCreateInfo ai = {.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    VmaAllocation a;
+    VmaAllocationInfo info;
+    if (vmaAllocateMemory(c->vma, &req, &ai, &a, &info) != VK_SUCCESS) return 0;
+    r->pg[i].a = a;
+    pb_put(r, i, info.deviceMemory, info.offset);
+    range_add(&pend, &npend, &cpend, r, i << r->pgshift, ps);   // its bytes, in the prologue (copy_ranges clips the end)
+    plat_add64(&president, (int64_t)ps);
+    plat_inc64(&p_binds);
+    mrep.first_n++, mrep.first_bytes += ps;
+    return 1;
+}
+
+static void page_unbind(PoolRec *r, uint64_t i) {
+    if (npfree == cpfree) grow((void **)&pfree, &cpfree, sizeof *pfree);
+    pfree[npfree++] = (PFree){r->pg[i].a, 0};
+    r->pg[i].a = NULL;
+    pb_put(r, i, VK_NULL_HANDLE, 0);
+    plat_add64(&president, -(int64_t)(1ull << r->pgshift));
+    plat_inc64(&p_unbinds);
+}
+
+// Submission s has finished on the GPU (the timeline reached `done`). Older than the ring: its value is not above the
+// ring's oldest one.
+static int sub_done(uint32_t s, uint64_t done) {
+    uint32_t age = msub - s;
+    if (!age) return 0;
+    if (age >= 256) s = msub - 255;
+    uint64_t f = sub_fence[s & 255];
+    return f && f <= done;
+}
+
+static int pcand_cmp(const void *x, const void *y) {   // the longest unused first
+    const PCand *a = x, *b = y;
+    return a->age < b->age ? 1 : a->age > b->age ? -1 : 0;
+}
+
+// Unbinds pages no unfinished submission used, the longest unused first, until `want` bytes are free, and at least an
+// eighth of the room so that evictions come in batches. Returns 1 when `want` bytes were freed.
+static int partial_evict(uint64_t want) {
+    VkCtx *c = vk_ctx();
+    uint64_t done = 0;
+    vkGetSemaphoreCounterValue(c->device, c->timeline, &done);
+    uint64_t goal = want > pcap / 8 ? want : pcap / 8, freed = 0;
+    PCand *cand = NULL;
+    int nc = 0, cc = 0;
+    plat_mutex_lock(&plist_lock);
+    for (int k = 0; k < npl; k++) {
+        PoolRec *r = plist[k];
+        for (uint64_t i = 0; i < r->npg; i++)
+            if (r->pg[i].a && sub_done(r->pg[i].last, done)) {
+                if (nc == cc) grow((void **)&cand, &cc, sizeof *cand);
+                cand[nc++] = (PCand){msub - r->pg[i].last, (uint32_t)i, r};
+            }
+    }
+    if (nc) qsort(cand, (size_t)nc, sizeof *cand, pcand_cmp);
+    for (int j = 0; j < nc && freed < goal; j++) {
+        freed += 1ull << cand[j].r->pgshift;
+        page_unbind(cand[j].r, cand[j].i);
+    }
+    plat_mutex_unlock(&plist_lock);
+    free(cand);
+    plat_inc64(&p_evictions);
+    return freed >= want;
+}
+
+static int partial_fallback(const PoolRec *r, uint64_t off, uint64_t len, const char *why) {
+    if (plat_inc64(&p_fallback) <= 8)
+        rt_log("mem: partial mirror: %.1f MiB at offset %#llx of pool %#llx stay on the imported buffer: %s",
+               len / 1048576.0, (unsigned long long)off, (unsigned long long)r->lo, why);
+    return 0;
+}
+
+// Replay thread: makes [off, off + len) of the pool resident; 0 when the access must keep the imported buffer.
+static int partial_touch(PoolRec *r, uint64_t off, uint64_t len) {
+    uint64_t lim = r->import_hi - r->import_lo;
+    if (off >= lim) return partial_fallback(r, off, len, "outside the pool");
+    if (!len) return partial_fallback(r, off, len, "the access's size is not known");
+    if (len > lim - off) len = lim - off;
+    uint64_t sh = r->pgshift, p0 = off >> sh, p1 = (off + len - 1) >> sh, need = 0;
+    for (uint64_t p = p0; p <= p1; p++)
+        if (!r->pg[p].a) need += 1ull << sh;
+    if (need) {
+        if ((p1 - p0 + 1) << sh > pcap / 2) return partial_fallback(r, off, len, "larger than half the room");
+        uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
+        if (have + need > pcap) {
+            pcap = partial_room();
+            if (have + need > pcap && !partial_evict(have + need - pcap))
+                return partial_fallback(r, off, len, "no page can be freed");
+        }
+        VkCtx *c = vk_ctx();
+        for (uint64_t p = p0; p <= p1; p++)
+            if (!r->pg[p].a && !page_bind(c, r, p)) return partial_fallback(r, off, len, "a page allocation failed");
+    }
+    for (uint64_t p = p0; p <= p1; p++) r->pg[p].last = msub;
+    return 1;
+}
+
+// The prologue's copies into partial mirrors, cut to the pages resident now (evictions after the copies were queued).
+static void partial_filter(void) {
+    int any = 0;
+    for (int i = 0; i < npend && !any; i++) any = pend[i].r->partial;
+    if (!any) return;
+    nptmp = 0;
+    for (int i = 0; i < npend; i++) {
+        MRange m = pend[i];
+        PoolRec *r = m.r;
+        if (!r->partial) {
+            range_add(&ptmp, &nptmp, &cptmp, r, m.off, m.size);
+            continue;
+        }
+        uint64_t sh = r->pgshift, end = m.off + m.size;
+        for (uint64_t a = m.off; a < end;) {
+            uint64_t p = a >> sh, b = (p + 1) << sh;
+            if (b > end) b = end;
+            if (p < r->npg && r->pg[p].a) range_add(&ptmp, &nptmp, &cptmp, r, a, b - a);
+            a = b;
+        }
+    }
+    MRange *t = pend;
+    int tc = cpend;
+    pend = ptmp, npend = nptmp, cpend = cptmp;
+    ptmp = t, cptmp = tc, nptmp = 0;
+}
+
+uint64_t vk_mem_sparse_flush(VkSemaphore *sem) {
+    *sem = psem;
+    if (!nppend) return pval;   // every part waits for the last batch: batches are not ordered with the parts
+    VkCtx *c = vk_ctx();
+    while (cpinfo < nppend) grow((void **)&pinfo, &cpinfo, sizeof *pinfo);
+    for (int k = 0; k < nppend; k++)
+        pinfo[k] = (VkSparseBufferMemoryBindInfo){ppend[k]->mbuf, (uint32_t)ppend[k]->npb, ppend[k]->pb};
+    uint64_t v = pval + 1, prev = pval;
+    // Each batch waits for the one before: batches may finish out of order, and a timeline only goes up.
+    VkTimelineSemaphoreSubmitInfo ts = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                                        .waitSemaphoreValueCount = prev ? 1u : 0u, .pWaitSemaphoreValues = &prev,
+                                        .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v};
+    VkBindSparseInfo bs = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .pNext = &ts,
+                           .waitSemaphoreCount = prev ? 1u : 0u, .pWaitSemaphores = &psem,
+                           .bufferBindCount = (uint32_t)nppend, .pBufferBinds = pinfo,
+                           .signalSemaphoreCount = 1, .pSignalSemaphores = &psem};
+    VkResult res = vkQueueBindSparse(c->gfx_queue, 1, &bs, VK_NULL_HANDLE);
+    if (res != VK_SUCCESS) {
+        vk_device_fault_report(res);
+        rt_fatal("vk: vkQueueBindSparse of %d pools failed (%d)", nppend, (int)res);
+    }
+    pval = v;
+    plat_inc64(&p_batches);
+    for (int k = 0; k < nppend; k++) {
+        PoolRec *r = ppend[k];
+        for (int j = 0; j < r->npb; j++) r->pg[r->pb[j].resourceOffset >> r->pgshift].pend = -1;
+        r->npb = 0;
+    }
+    nppend = 0;
+    uint64_t sv = 0;   // the memory of pages whose unbind is done goes back to VMA
+    vkGetSemaphoreCounterValue(c->device, psem, &sv);
+    int w = 0;
+    for (int i = 0; i < npfree; i++) {
+        if (!pfree[i].val) pfree[i].val = v;
+        else if (pfree[i].val <= sv) {
+            vmaFreeMemory(c->vma, pfree[i].a);
+            continue;
+        }
+        pfree[w++] = pfree[i];
+    }
+    npfree = w;
+    return v;
+}
+
+// A GPU write through the imported buffer (a span the pages could not cover): the resident pages it overlaps are
+// copied again at the start of the next submission, after it (pstale, vk_mem_mirror_begin).
+static MRange *pstale;
+static int npstale, cpstale;
+static void partial_stale(PoolRec *r, uint64_t off, uint64_t size) {
+    uint64_t lim = r->import_hi - r->import_lo;
+    if (off >= lim) return;
+    if (size > lim - off) size = lim - off;
+    uint64_t sh = r->pgshift;
+    for (uint64_t p = off >> sh, e = (off + size - 1) >> sh; p <= e; p++)
+        if (r->pg[p].a) range_add(&pstale, &npstale, &cpstale, r, p << sh, 1ull << sh);
+}
+
+static void partial_stale_queue(void) {
+    if (!npstale) return;
+    plat_mutex_lock(&plist_lock);
+    for (int i = 0; i < npstale; i++)
+        for (int k = 0; k < npl; k++)
+            if (plist[k] == pstale[i].r) {   // not finalized meanwhile
+                range_add(&pend, &npend, &cpend, pstale[i].r, pstale[i].off, pstale[i].size);
+                break;
+            }
+    plat_mutex_unlock(&plist_lock);
+    npstale = 0;
+}
+
+static void partial_log(uint64_t frame) {
+    if (partial_state <= 0) return;
+    rt_log("mem: partial mirror frame %llu: %.1f MiB resident, room %.0f MiB; %lld pages bound, %lld unbound in %lld "
+           "batches, %lld evictions, %lld spans kept on the imported buffer", (unsigned long long)frame,
+           __atomic_load_n(&president, __ATOMIC_RELAXED) / 1048576.0, pcap / 1048576.0, (long long)p_binds,
+           (long long)p_unbinds, (long long)p_batches, (long long)p_evictions, (long long)p_fallback);
+}
+
 // Replay thread: the pool's mirror on its first buffer use.
 // A discrete allocation can also consume Windows system commit. Leave room
 // for later textures/decoder work instead of exhausting commit at startup.
@@ -1560,38 +1959,37 @@ static void mirror_create(PoolRec *r) {
     plat_mutex_unlock_shared(&pool_lock);
     if (i < 0) return;   // finalized meanwhile
     if (!alone) return refuse(r, MR_OVERLAP, "it overlaps another pool");
-    // TOTK_MIRROR_MAX_MB (a test switch): a pool larger than this stays imported while the others get their mirror, as
-    // the game's 4.6 GiB pool does by itself on a 6 GB card (GitHub #26: a GTX 1060 6 GB faults at its first frame).
-    const char *max_mb = cfg_get("TOTK_MIRROR_MAX_MB");
-    if (max_mb && *max_mb && n > strtoull(max_mb, NULL, 10) << 20) {
-        char why[96];
-        snprintf(why, sizeof why, "its %.1f MiB mirror is larger than TOTK_MIRROR_MAX_MB", n / 1048576.0);
-        return refuse(r, MR_BUDGET, why);
-    }
     uint64_t r0 = r->import_lo >> SNAP_SHIFT, r1 = (r->import_hi - 1) >> SNAP_SHIFT;
     if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
+    // A whole mirror that does not fit gets a partial one where the device has sparse buffers (GitHub #74).
+    char why[192] = "";
+    // TOTK_MIRROR_MAX_MB (a test switch): a pool larger than this does not get a whole mirror while the others get theirs,
+    // as the game's 4.6 GiB pool on a 6 GB card (GitHub #26: a GTX 1060 6 GB faults at its first frame; GitHub #74).
+    const char *max_mb = cfg_get("TOTK_MIRROR_MAX_MB");
     uint64_t used, budget;
     int exact;
-    if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget) {
-        char why[128];
+    double commit_available;
+    if (max_mb && *max_mb && n > strtoull(max_mb, NULL, 10) << 20)
+        snprintf(why, sizeof why, "its %.1f MiB mirror is larger than TOTK_MIRROR_MAX_MB", n / 1048576.0);
+    else if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget)
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
-        return refuse(r, MR_BUDGET, why);
-    }
-    double commit_available;
-    if (!mirror_commit_room(n, &commit_available)) {
-        char why[176];
+    else if (!mirror_commit_room(n, &commit_available))
         snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth included); a %.0f MiB "
-                 "mirror needs 3072 MiB headroom; using the existing host import", commit_available, (double)n / 1048576.0);
-        return refuse(r, MR_BUDGET, why);
-    }
+                 "mirror needs 3072 MiB headroom", commit_available, (double)n / 1048576.0);
     plat_mutex_lock(&gen_lock);
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
-    r->mgen = gen_now;   // the whole-range copy below holds every write observed so far
+    r->mgen = gen_now;   // the whole-range copy below (a partial mirror: each page's when bound) holds every write so far
     plat_mutex_unlock(&gen_lock);
     if (untracked) return refuse(r, MR_UNTRACKED, "its range is not write-watched");
+    if (*why) {
+        if (partial_create(r, n, why)) return;
+        char also[256];
+        snprintf(also, sizeof also, "%s; using the existing host import", why);
+        return refuse(r, MR_BUDGET, also);
+    }
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -1603,14 +2001,7 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why);
     }
-    plat_mutex_lock(&pool_lock);
-    if (nm == mcap) grow((void **)&mlist, &mcap, sizeof *mlist);
-    int at = nm;
-    while (at > 0 && mlist[at - 1]->import_lo > r->import_lo) at--;
-    memmove(mlist + at + 1, mlist + at, (size_t)(nm - at) * sizeof *mlist);
-    mlist[at] = r;
-    nm++;
-    plat_mutex_unlock(&pool_lock);
+    mlist_add(r);
     r->acc_sub = msub;
     r->mstate = MS_ON;
     range_add(&pend, &npend, &cpend, r, 0, n);
@@ -1626,9 +2017,10 @@ static void mirror_forget(PoolRec *r) {
             memmove(mlist + i, mlist + i + 1, (size_t)(nm - i - 1) * sizeof *mlist);
             nm--;
             plat_dec64(&m_live_n);
-            plat_add64(&m_live_bytes, -(int64_t)(r->import_hi - r->import_lo));
+            if (!r->partial) plat_add64(&m_live_bytes, -(int64_t)(r->import_hi - r->import_lo));
             break;
         }
+    if (r->partial) partial_forget(r);
 }
 
 // Finalized mirrored pools waiting for mirror_retire; vk_mem_shutdown destroys those whose callback never ran.
@@ -1675,7 +2067,8 @@ static void mirror_sync(PoolRec *r) {
         const uint32_t *ch = gen_chunk[a >> GEN_CHUNK_SHIFT];   // a 2 MiB region lies in one chunk
         if (!ch) continue;
         for (uint64_t x = a; x < b; x += 1ull << GEN_PAGE_SHIFT)
-            if (ch[(x >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)] > since)
+            if (ch[(x >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)] > since &&
+                (!r->partial || r->pg[(x - lo) >> r->pgshift].a))   // a page bound later is copied whole then
                 range_add(&pend, &npend, &cpend, r, x - lo, 1ull << GEN_PAGE_SHIFT);
     }
     r->mgen = gen_now;
@@ -1693,6 +2086,7 @@ void vk_mem_use(VkMemSpan *sp) {
     if (r->mstate == MS_NONE) mirror_create(r);
     if (r->mstate != MS_ON) return;
     if (r->acc_sub != msub) mirror_sync(r);
+    if (r->partial && !partial_touch(r, sp->offset, sp->want)) return;
     sp->buffer = r->mbuf;
 }
 
@@ -1700,6 +2094,7 @@ void vk_mem_pick(VkMemSpan *sp) {
     PoolRec *r = sp->pool;
     if (!r || r->mstate != MS_ON) return;
     if (r->acc_sub != msub) mirror_sync(r);
+    if (r->partial && !partial_touch(r, sp->offset, sp->want)) return;
     sp->buffer = r->mbuf;
 }
 
@@ -1707,6 +2102,7 @@ int vk_mem_mirror_probe(uint64_t addr) {
     VkMemSpan sp;
     if (!vk_mirror_on || !vk_mem_resolve(addr, 1, &sp) || !sp.pool) return 0;
     mepoch = vk_texture_epoch();
+    sp.want = 1;
     vk_mem_use(&sp);
     return ((PoolRec *)sp.pool)->mstate == MS_ON;
 }
@@ -1745,6 +2141,7 @@ static void mirror_write_diag(const PoolRec *r, const VkMemSpan *sp, uint64_t si
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     if (size) vk_vertex_cache_buffer_written(sp, size);
     PoolRec *r = sp->pool;
+    if (r && r->partial && r->mstate == MS_ON && sp->buffer == r->buf && size) partial_stale(r, sp->offset, size);
     if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
     mirror_write_diag(r, sp, size, (uintptr_t)__builtin_return_address(0));
     range_add(&wbl, &nwbl, &cwbl, r, sp->offset, size);
@@ -1794,6 +2191,7 @@ void vk_mem_mirror_begin(void) {
     msub = msub + 1 ? msub + 1 : 1;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     mepoch = vk_texture_epoch();
+    partial_stale_queue();
     uint64_t q = 0, run0 = 0, run1 = 0;
     int have = 0;
     plat_mutex_lock_shared(&pool_lock);
@@ -1824,6 +2222,7 @@ void vk_mem_mirror_begin(void) {
 int vk_mem_mirror_pending(void) { return npend; }
 
 void vk_mem_mirror_prologue(VkCommandBuffer cb) {
+    partial_filter();
     if (!npend) return;
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -1891,15 +2290,41 @@ static int verify_record(VkCommandBuffer cb, uint64_t fence) {
     if (!j) rt_fatal("vk: out of memory");
     uint64_t left = VERIFY_BYTES, dst = 0;
     plat_mutex_lock_shared(&pool_lock);
-    for (int tries = 0; nm && left && j->n < VERIFY_SAMPLES && tries <= nm; tries++) {
+    // TOTK_VERIFY_RANGE=<lo>-<hi> (hex offsets into a pool, a test switch): every submission compares that range of each
+    // mirrored pool large enough to hold it (resident pages only in a partial mirror) instead of the round robin.
+    static int vr_read;
+    static uint64_t vr_lo, vr_hi;
+    if (!vr_read) {
+        vr_read = 1;
+        const char *e = cfg_get("TOTK_VERIFY_RANGE");
+        if (e && *e && sscanf(e, "%llx-%llx", (unsigned long long *)&vr_lo, (unsigned long long *)&vr_hi) != 2) vr_lo = vr_hi = 0;
+        if (vr_hi > vr_lo) rt_log("mem: verify compares offsets %#llx-%#llx of every mirror at every submission",
+                                  (unsigned long long)vr_lo, (unsigned long long)vr_hi);
+    }
+    for (int i = 0; vr_hi > vr_lo && i < nm && j->n < VERIFY_SAMPLES; i++) {
+        PoolRec *r = mlist[i];
+        if (r->import_hi - r->import_lo < vr_hi) continue;
+        for (uint64_t o = vr_lo & ~4095ull; o < vr_hi && j->n < VERIFY_SAMPLES; o += 4096) {
+            if (r->partial && !r->pg[o >> r->pgshift].a) continue;
+            j->s[j->n++] = (VSample){r, o, 4096, dst, r->mgen};
+            dst += 4096;
+        }
+    }
+    for (int tries = 0; vr_hi <= vr_lo && nm && left && j->n < VERIFY_SAMPLES && tries <= nm; tries++) {
         if (ver_i >= nm) ver_i = 0, ver_off = 0;
         PoolRec *r = mlist[ver_i];
-        uint64_t size = r->import_hi - r->import_lo;
-        if (ver_off >= size) { ver_i++, ver_off = 0; continue; }
+        uint64_t whole = r->import_hi - r->import_lo, size = whole;
+        if (r->partial) {   // a partial mirror: one resident page at a time
+            while (ver_off < whole && !r->pg[ver_off >> r->pgshift].a)
+                ver_off = ((ver_off >> r->pgshift) + 1) << r->pgshift;
+            uint64_t pe = ((ver_off >> r->pgshift) + 1) << r->pgshift;
+            if (pe < size) size = pe;
+        }
+        if (ver_off >= whole) { ver_i++, ver_off = 0; continue; }
         uint64_t len = size - ver_off < left ? size - ver_off : left;
         j->s[j->n++] = (VSample){r, ver_off, len, dst, r->mgen};
         dst += len, left -= len, ver_off += len;
-        if (ver_off >= size) ver_i++, ver_off = 0;
+        if (ver_off >= whole) ver_i++, ver_off = 0;
     }
     plat_mutex_unlock_shared(&pool_lock);
     if (!j->n) { free(j); return 0; }
@@ -1925,6 +2350,7 @@ static int verify_record(VkCommandBuffer cb, uint64_t fence) {
 
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     if (!vk_mirror_on) return 0;
+    sub_fence[msub & 255] = fence;   // partial mirror: when this submission's pages may be unbound
     int rec = 0;
     if (nwbl) {
         mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -1988,6 +2414,7 @@ static void mirror_log(uint64_t frame) {
            a.first_n / f, a.first_bytes / f / M, a.wb_bytes / f / M, a.wb_copies / f, fc / f, fb / f / M,
            a.presnap_queries / f, a.presnap_bytes / f / M, a.sync_queries / f, a.prologues / f, qpc_ms(a.presnap_t + a.sync_t) / f,
            qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, ver);
+    partial_log(frame);
 }
 
 // With TOTK_TRACE=perf every 600 frames: what holds device-local memory, to see what grows over a long session.
@@ -2435,6 +2862,10 @@ void vk_mem_shutdown(void) {
     for (int i = 0; i < pool_index.n; i++) destroy_rec(c, pool_index.e[i].buf);
     pool_index.n = 0;
     nm = npend = nwbl = 0;   // mirrors went with their pools
+    for (int i = 0; i < npfree; i++) vmaFreeMemory(c->vma, pfree[i].a);   // partial mirrors' unbound pages
+    npfree = nppend = npl = 0;
+    if (psem) vkDestroySemaphore(c->device, psem, NULL);
+    psem = VK_NULL_HANDLE, pval = 0, partial_state = 0;
     plat_mutex_lock(&shadow_lock);
     nstouch = nspend = 0;   // shadows too
     s_live_n = s_live_bytes = 0;

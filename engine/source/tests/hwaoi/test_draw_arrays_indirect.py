@@ -36,7 +36,7 @@ def source(mutation=None):
 #define CHECK(x) do { if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);} } while(0)
 #undef VK_MEM_USE
 #undef VK_MEM_BOUND
-#define VK_MEM_USE(s) do { used++; (s).buffer=(VkBuffer)(uintptr_t)0x2222; } while(0)
+#define VK_MEM_USE(s, n) do { (void)(n); used++; (s).buffer=(VkBuffer)(uintptr_t)0x2222; } while(0)
 #define VK_MEM_BOUND(s, n) do { (void)(n); bound++; } while(0)
 VkExecFrame vk_exec_frame;
 static int gpu_quads_draw(VkExec *ex,const p_draw_ind *d){(void)ex;(void)d;return 0;}

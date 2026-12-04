@@ -38,9 +38,11 @@ enum {MS_ON=1};
 // functions' named fields are used. No real pool is cast to this test type.
 typedef struct PoolRec {
  uint64_t storage_serial,lo,size,import_lo,import_hi;
- unsigned mstate;VkBuffer mbuf;
+ unsigned mstate;VkBuffer mbuf,buf;unsigned char partial;
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
+static unsigned stale_calls;   // a partial mirror's write through the imported buffer (none in these cases)
+static void partial_stale(PoolRec *r,uint64_t off,uint64_t size){(void)r;(void)off;(void)size;stale_calls++;}
 static MRange *wbl,last_range;static int nwbl,cwbl;
 static unsigned descriptor_lines,mirror_lines,descriptor_limits,mirror_limits;
 static unsigned config_reads,stage_reads,origin_reads,hash_reads,range_calls;
@@ -122,7 +124,13 @@ int main(int argc,char **argv) {
  span.buffer=pool.mbuf;vk_mem_gpu_wrote(&span,0);CHECK(!range_calls);
  span.offset=17;vk_mem_gpu_wrote(&span,15);CHECK(range_calls==1 && last_range.r==&pool && last_range.off==17 && last_range.size==15);
  vk_mem_gpu_wrote(&span,LARGE);CHECK(range_calls==2 && last_range.off==17 && last_range.size==LARGE);
- CHECK(vertex_invalidations==5); // every nonempty write, including imported backing
+ CHECK(!stale_calls);
+ // A partial mirror (GitHub #74): a write through the imported buffer marks the resident pages stale, nothing goes
+ // back; a write into the mirror is marked as before.
+ pool.partial=1;pool.buf=(VkBuffer)(uintptr_t)4;span.buffer=pool.buf;vk_mem_gpu_wrote(&span,64);
+ CHECK(stale_calls==1 && range_calls==2);
+ span.buffer=pool.mbuf;vk_mem_gpu_wrote(&span,64);CHECK(stale_calls==1 && range_calls==3 && last_range.size==64);
+ CHECK(vertex_invalidations==7); // every nonempty write, including imported backing
  CHECK(config_reads==2);if(!on)CHECK(!stage_reads && !origin_reads && !hash_reads);
  puts("GPU write diagnostic checks passed");return 0;
 }

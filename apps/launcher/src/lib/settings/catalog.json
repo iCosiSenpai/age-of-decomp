@@ -576,7 +576,7 @@
     {
       "key": "memory", "section": "performance", "group": "performance", "kind": "choice", "restart": true,
       "label": "Memory for the game's graphics data", "default": "auto",
-      "help": "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.",
+      "help": "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it; on a graphics card with too little video memory for the whole block, such as a 6 GB card, only the parts the game is using go there. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.",
       "choices": [
         { "value": "auto", "label": "Automatic" },
         { "value": "mirror", "label": "Video memory" },

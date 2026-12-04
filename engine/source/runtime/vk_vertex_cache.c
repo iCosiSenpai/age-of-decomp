@@ -104,7 +104,7 @@ int vk_vertex_cache_prepare(VkExec *ex,uint32_t streams) {
         if(!address || n<4096 || n>VERTEX_MAX_RANGE || (address&3) || (n&3) || address>UINT64_MAX-n)continue;
         VkMemSpan span;VkMemInspect backing;
         if(!vk_mem_resolve(address,n,&span) || !span.pool || !span.buffer || span.avail<n || (span.offset&3))continue;
-        VK_MEM_USE(span);
+        VK_MEM_USE(span,n);
         if(!vk_mem_inspect(address,n,&backing) || backing.pool_kind!=VK_MEM_INSPECT_POOL_IMPORT ||
             backing.mirror_state==VK_MEM_INSPECT_MIRROR_ON || !backing.storage_serial)continue;
         if(vk_texture_cpu_stale(address,n))continue; // a texture's newer image is not represented by this buffer

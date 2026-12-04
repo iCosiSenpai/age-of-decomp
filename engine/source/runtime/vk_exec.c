@@ -964,7 +964,7 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
         addr > UINT64_MAX - size || (addr & 3) || (size & 3)) return 0;
     VkMemSpan source;
     if (!vk_mem_resolve(addr, size, &source) || !source.buffer || source.avail < size || (source.offset & 3)) return 0;
-    VK_MEM_PICK(source);   // choose an existing mirror; a read does not create a new one
+    VK_MEM_PICK(source, size);   // choose an existing mirror; a read does not create a new one
     if (!source.buffer) return 0;
     uint64_t diagnostic_start = readback_diagnostics_on() ? perf_begin() : 0;
     VkCtx *c = vk_ctx();

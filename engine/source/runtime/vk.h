@@ -221,6 +221,7 @@ typedef struct {
     VkDeviceSize alloc_offset;
     int cls;
     void *pool;   // the imported pool record behind the span (NULL for device memory), for VK_MEM_BOUND
+    VkDeviceSize want;   // VK_MEM_USE / VK_MEM_PICK: the bytes from offset the access covers (a partial mirror's pages)
 } VkMemSpan;
 
 // Passive snapshot only, called on the serialized replay thread (mirror state belongs to that thread). Lookup holds
@@ -276,8 +277,10 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 extern int vk_mirror_on;
 void vk_mem_use(VkMemSpan *sp);
 void vk_mem_pick(VkMemSpan *sp);
-#define VK_MEM_USE(sp) do { if (vk_mirror_on && (sp).pool) vk_mem_use(&(sp)); } while (0)
-#define VK_MEM_PICK(sp) do { if (vk_mirror_on && (sp).pool) vk_mem_pick(&(sp)); } while (0)
+// n: the bytes from the span's offset that the binding, copy or fill covers; a partial mirror (GitHub #74) makes them
+// resident, and keeps the imported buffer for the span when it cannot.
+#define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_use(&(sp)); } while (0)
+#define VK_MEM_PICK(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_pick(&(sp)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 void vk_vertex_cache_written(void);       // potential GPU buffer writes invalidate read-only vertex snapshots
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
@@ -291,6 +294,9 @@ void vk_usnap_shutdown(void);                     // vk_exec_draw_shutdown: free
 void vk_mem_mirror_begin(void);
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
 int vk_mem_mirror_pending(void);
+// vk_sync.c, queue lock held, right before a part's vkQueueSubmit2: sends the partial mirrors' page binds and unbinds
+// (vkQueueBindSparse on the graphics queue) and returns the value of *sem the part must wait for (0: none).
+uint64_t vk_mem_sparse_flush(VkSemaphore *sem);
 void vk_mem_mirror_prologue(VkCommandBuffer cb);
 // Shadow storage (vk_memory.c): vk_sync.c calls vk_mem_shadow_sync right before each submit; the replay notes every GPU
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
