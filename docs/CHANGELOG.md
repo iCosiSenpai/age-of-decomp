@@ -27,7 +27,6 @@ logs to find and fix problems: please report what you see, with the newest `game
   any more, and the longest frame went from 22 seconds to a third of a second. Not tried on a Radeon. Thanks to
   @The-Gaymer (#85) and @jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
   the game built again by this version.
-
 - For the first battle that stops on NVIDIA's 591 drivers in one compute shader, while 621 plays it (#64): switches
   for a test run, to learn what the old driver does with that shader. In hwaoi.ini, `cs_test = e697777647454fab` (the
   name the log's GPU breadcrumbs give it) with `cs_test_mode = noopt` (that shader built without the driver's
