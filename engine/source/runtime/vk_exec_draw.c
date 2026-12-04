@@ -337,7 +337,7 @@ int vk_exec_reset_indirect(VkExec *ex, uint64_t list_addr, uint32_t descriptor_b
             rt_fatal("vk: an indirect-reset mapping changed during replay");
         // Commit first-use imports to their mirror before choosing the destination. A later indirect bind must
         // read this same backing rather than create a mirror from the old contents.
-        VK_MEM_USE(span);
+        VK_MEM_USE(span, sizeof record);
         if (ordered) vk_exec_barrier(ex);   // preserves the input order of duplicate or overlapping target ranges
         VkBufferCopy copy = {source_offset, span.offset, sizeof record};
         vkCmdCopyBuffer(ex->cb, source, span.buffer, 1, &copy);
@@ -1295,7 +1295,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
     if (n > max) n = max;
     if (!n) return 0;
     if (sp.offset % align == 0) {
-        VK_MEM_USE(sp);
+        VK_MEM_USE(sp, n);
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
         if (written) vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
         count_use(sp.cls, use, n);
@@ -2896,8 +2896,8 @@ static void bind_vertex_buffers(VkExec *ex) {
         }
         VkMemSpan sp;
         if (!r->address || !vk_mem_resolve(r->address, 1, &sp)) continue;
-        VK_MEM_USE(sp);
         uint64_t n = r->size && r->size < sp.avail ? r->size : sp.avail;
+        VK_MEM_USE(sp, n);
         vb[b] = sp.buffer, vo[b] = sp.offset, vsz[b] = n, vcls[b] = sp.cls, vpool[b] = sp.pool;
     }
     memcpy(B.vcls, vcls, sizeof vcls), memcpy(B.vpool, vpool, sizeof vpool);
@@ -3571,7 +3571,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     } else if (sp.offset % isize[d->itype]) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
-        VK_MEM_USE(sp);
+        VK_MEM_USE(sp, bytes);
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
@@ -3581,6 +3581,19 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
                      (uint32_t)d->base_instance);
     ex->recorded++;
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
+}
+
+// The bytes an indexed indirect draw likely reads from its index buffer, for a partial mirror (GitHub #74,
+// vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address is its host
+// address) gives the last ones written back, and at least 1 MiB.
+static uint64_t indirect_index_bytes(const p_draw_idx_ind *d, const VkMemSpan *ip, const VkMemSpan *ib) {
+    uint64_t isz = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4, n = 1u << 20;
+    if (!ip->alloc && ip->pool) {
+        const VkDrawIndexedIndirectCommand *a = (const VkDrawIndexedIndirectCommand *)(uintptr_t)d->ind;
+        uint64_t e = ((uint64_t)a->firstIndex + a->indexCount) * isz;
+        if (e > n) n = e;
+    }
+    return n < ib->avail ? n : ib->avail;
 }
 
 // DrawElementsIndirect: the arguments are read by the GPU from the pool buffer (they are often written by an earlier
@@ -3597,8 +3610,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
-    VK_MEM_USE(ip);
-    VK_MEM_USE(ib);
+    VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
+    VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;
@@ -3718,7 +3731,7 @@ static int quads_convert(VkExec *ex, const p_draw_ind *d, VkQuadIndirect *out) {
             if (!i) return quads_fallback_log(QF_RESOLVE, -1, d->ind), 0;
             continue;   // converted on its own when the replay reaches it
         }
-        VK_MEM_USE(s);   // the conversion reads the record now
+        VK_MEM_USE(s, sizeof(VkDrawIndirectCommand));   // the conversion reads the record now
         sources[m] = s, addresses[m] = draws[i]->ind, kept[m++] = draws[i];
     }
     VkQuadIndirect conv[QUAD_RUN];
@@ -3813,7 +3826,7 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
     if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndirectCommand), &ip) || !ip.buffer ||
         ip.avail < sizeof(VkDrawIndirectCommand) || (ip.offset & 3) || ip.offset > UINT64_MAX - sizeof(VkDrawIndirectCommand))
         rt_fatal("vk: array indirect arguments at %#llx are not backed or not aligned", (unsigned long long)d->ind);
-    VK_MEM_USE(ip);
+    VK_MEM_USE(ip, sizeof(VkDrawIndirectCommand));
     if (!indirect_batch_on() || !indirect_can_stay_in_pass(ex, d->ind, sizeof(VkDrawIndirectCommand)))
         vk_exec_barrier(ex); // producers and mirror uploads precede indirect-command reads
     else __atomic_fetch_add(&vk_exec_frame.indirect_batches, 1, __ATOMIC_RELAXED);
@@ -3887,7 +3900,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     VkPipeline p = compute_ready(ex, &cs, &info);
     if (!p) return;
     vk_exec_barrier(ex);
-    VK_MEM_USE(ip);
+    VK_MEM_USE(ip, sizeof(VkDispatchIndirectCommand));
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     c0_dim[0] = c0_dim[1] = c0_dim[2] = 0;
     c0_lay_set(ex, cs);
@@ -3921,7 +3934,7 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
     VkBuffer b;
     VkDeviceSize o;
     MX_CPY(scratch(ex, u->size, &b, &o), u->data, u->size);
-    VK_MEM_PICK(sp);
+    VK_MEM_PICK(sp, u->size);
     VkBufferCopy cp = {o, sp.offset, u->size};
     vkCmdCopyBuffer(ex->cb, b, sp.buffer, 1, &cp);
     vk_mem_gpu_wrote(&sp, u->size);

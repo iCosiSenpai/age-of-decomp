@@ -137,7 +137,7 @@ static int gp_read_gpu(uint64_t address, void *out, uint64_t size) {
     VkCtx *c = vk_ctx();
     VkMemSpan source;
     if (!size || size > 4096 || (address | size) & 3 || !vk_mem_resolve(address, size, &source)) return 0;
-    VK_MEM_PICK(source);
+    VK_MEM_PICK(source, size);
     if (!source.buffer || source.avail < size || (source.offset & 3)) return 0;
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation allocation = NULL;

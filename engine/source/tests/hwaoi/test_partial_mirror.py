@@ -1,0 +1,198 @@
+"""CPU fixture for the partial mirror of a pool too large for video memory (GitHub #74, vk_memory.c).
+
+The page bookkeeping, eviction, bind batches and prologue filter are extracted from production source and run against
+inert Vulkan and VMA stubs: no GPU or game is needed. Checked: an access binds exactly the pages it covers and queues
+their copies; a batch sends each page's last bind or unbind once and waits for the batch before it; pages used by an
+unfinished submission are never unbound, the longest unused go first; an unbound page's memory is freed only after
+its batch is done; nothing is bound when no page can be freed; copies queued for pages unbound since are dropped.
+"""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+CC = aod_toolchain.GPU_CC
+DEPS = aod_toolchain.GPU_DEPS / "include"
+sys.path.insert(0, str(ROOT / "tests"))
+from nvn2_compute_c0_test import function  # noqa: E402
+
+
+def between(text, start, end):
+    a = text.index(start)
+    return text[a:text.index(end, a)]
+
+
+def source():
+    m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
+    state = between(m, "typedef struct PPage {", "static int partial_available(")
+    names = ("static void grow(void **arr, int *cap, size_t elem) {", "static void range_add(", "static uint64_t partial_room(", "static void pb_put(",
+             "static int page_bind(", "static void page_unbind(", "static int sub_done(", "static int pcand_cmp(",
+             "static int partial_evict(", "static int partial_fallback(", "static int partial_touch(",
+             "static void partial_filter(", "uint64_t vk_mem_sparse_flush(", "void vk_mem_use_unsized(")
+    code = "\n".join(function(m, n) for n in names)
+    return r'''
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include "vk.h"
+#include "platform/platform.h"
+#define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
+typedef struct PoolRec {
+ uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
+ VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;
+} PoolRec;
+typedef struct {PoolRec *r;uint64_t off,size;} MRange;
+enum {MS_NONE,MS_ON};
+static MRange *wbl;static int nwbl;   // the GPU's writes into mirrors this submission
+static void mirror_create(PoolRec *r) {(void)r;CHECK(0);}
+static uint32_t msub;
+static void mirror_sync(PoolRec *r) {r->acc_sub=msub;}
+typedef struct {uint64_t first_n,first_bytes;} MirrorAcc;
+static MirrorAcc mrep;
+static MRange *pend;static int npend,cpend;
+void rt_fatal(const char *fmt,...) {va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);exit(2);}
+static int logs;
+void rt_log(const char *fmt,...) {(void)fmt;logs++;}
+void plat_mutex_lock(PlatMutex *m) {(void)m;}
+void plat_mutex_unlock(PlatMutex *m) {(void)m;}
+const char *cfg_get(const char *key) {(void)key;return NULL;}
+static VkCtx ctx;
+VkCtx *vk_ctx(void) {return &ctx;}
+static volatile int64_t president;   // vk_memory.c's, a tentative definition before its own
+static uint64_t vram_other,vram_budget;   // used = the resident pages and the rest
+int vk_mem_vram(uint64_t *used,uint64_t *budget,int *exact) {*used=(uint64_t)president+vram_other;*budget=vram_budget;*exact=1;return 1;}
+void vk_device_fault_report(VkResult r) {(void)r;CHECK(0);}
+static int allocs,frees,fail_alloc;
+VkResult vmaAllocateMemory(VmaAllocator a,const VkMemoryRequirements *req,const VmaAllocationCreateInfo *ci,
+                           VmaAllocation *out,VmaAllocationInfo *info) {
+ (void)a;CHECK(req->size==65536 && req->alignment==65536 && req->memoryTypeBits==0x6);
+ CHECK(ci->requiredFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ if(fail_alloc)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ allocs++;*out=(VmaAllocation)(uintptr_t)(0x1000+allocs);
+ memset(info,0,sizeof *info);info->deviceMemory=(VkDeviceMemory)(uintptr_t)0x77;info->offset=(VkDeviceSize)allocs<<16;
+ return VK_SUCCESS;
+}
+void vmaFreeMemory(VmaAllocator a,VmaAllocation x) {(void)a;CHECK(x);frees++;}
+static uint64_t timeline_done,binds_done;
+VkResult vkGetSemaphoreCounterValue(VkDevice d,VkSemaphore s,uint64_t *v) {
+ (void)d;*v=s==(VkSemaphore)(uintptr_t)0x51?binds_done:timeline_done;return VK_SUCCESS;
+}
+static int batches,last_count,last_wait;static uint64_t last_signal;static VkSparseMemoryBind last_binds[64];
+VkResult vkQueueBindSparse(VkQueue q,uint32_t n,const VkBindSparseInfo *b,VkFence f) {
+ (void)q;(void)f;CHECK(n==1 && b->bufferBindCount==1 && b->signalSemaphoreCount==1);
+ const VkTimelineSemaphoreSubmitInfo *t=b->pNext;CHECK(t && t->signalSemaphoreValueCount==1);
+ last_wait=b->waitSemaphoreCount?(int)t->pWaitSemaphoreValues[0]:0;CHECK(b->waitSemaphoreCount==t->waitSemaphoreValueCount);
+ last_signal=t->pSignalSemaphoreValues[0];last_count=(int)b->pBufferBinds[0].bindCount;
+ CHECK(last_count<=64);memcpy(last_binds,b->pBufferBinds[0].pBinds,sizeof *last_binds*(size_t)last_count);
+ batches++;return VK_SUCCESS;
+}
+''' + state + code + r'''
+#define PG 65536ull
+static int resident(PoolRec *r,uint64_t p) {return r->pg[p].a!=NULL;}
+int main(void) {
+ ctx.timeline=(VkSemaphore)(uintptr_t)0x50;psem=(VkSemaphore)(uintptr_t)0x51;
+ PoolRec r={.lo=0x100000,.size=64*PG,.import_lo=0x100000,.import_hi=0x100000+64*PG-100,.partial=1,.pgshift=16,
+            .ptypes=0x6,.npg=64,.mbuf=(VkBuffer)(uintptr_t)9,.buf=(VkBuffer)(uintptr_t)8,.mstate=MS_ON};
+ r.pg=calloc(64,sizeof *r.pg);for(int i=0;i<64;i++)r.pg[i].pend=-1;
+ plist=calloc(4,sizeof *plist);plist[0]=&r;npl=1;cpl=4;
+ vram_budget=16*PG;vram_other=6*PG;pcap=8*PG;msub=1;   // room: 16 - 16/8 - 6 = 8 pages
+ // an access binds the pages it covers, once, and queues their copies (merged)
+ CHECK(partial_touch(&r,PG+16,2*PG));
+ CHECK(!resident(&r,0) && resident(&r,1) && resident(&r,2) && resident(&r,3) && !resident(&r,4));
+ CHECK(allocs==3 && president==(int64_t)(3*PG) && r.npb==3 && nppend==1 && mrep.first_n==3);
+ CHECK(npend==1 && pend[0].off==PG && pend[0].size==3*PG);
+ CHECK(partial_touch(&r,PG,PG) && allocs==3 && r.npb==3);
+ // an access past the pool keeps the imported buffer
+ CHECK(!partial_touch(&r,64*PG,4) && allocs==3);
+ // the batch: three binds, no wait for a batch before it, then every page's entry cleared
+ VkSemaphore s;uint64_t v=vk_mem_sparse_flush(&s);
+ CHECK(v==1 && s==psem && batches==1 && last_count==3 && last_wait==0 && last_signal==1);
+ for(int i=0;i<3;i++)CHECK(last_binds[i].memory==(VkDeviceMemory)(uintptr_t)0x77 && last_binds[i].size==PG);
+ CHECK(r.npb==0 && nppend==0 && r.pg[1].pend==-1 && r.pg[3].pend==-1);
+ // with nothing new, a part still waits for the last batch
+ CHECK(vk_mem_sparse_flush(&s)==1 && batches==1);
+ // submission 1 ended at timeline value 10; submissions 2..4 use pages 10..14
+ sub_fence[1]=10;
+ for(msub=2;msub<=4;msub++){CHECK(partial_touch(&r,(uint64_t)(8+msub)*PG,PG));sub_fence[msub&255]=10+msub;}
+ msub=5;CHECK(president==(int64_t)(6*PG));
+ // the room is 8 pages: 3 more need 1 page freed (and an eighth of the room, 1 page): only pages whose submission
+ // finished go; with the timeline at 11 only submission 1's pages (1..3) may go, page 1..3 are the longest unused
+ timeline_done=11;npend=0;
+ CHECK(partial_touch(&r,40*PG,3*PG));
+ CHECK(resident(&r,40) && resident(&r,41) && resident(&r,42));
+ int unbound=0;for(int i=1;i<=3;i++)unbound+=!resident(&r,i);
+ CHECK(unbound==1 && resident(&r,10) && resident(&r,11) && resident(&r,12) && president<=(int64_t)(8*PG));
+ CHECK(frees==0 && npfree==1 && pfree[0].val==0);
+ // the batch sends the binds and the unbind, waits for batch 1; the freed page's memory waits for batch 2 to end
+ v=vk_mem_sparse_flush(&s);CHECK(v==2 && last_wait==1 && last_count==7);   // pages 10-12 and 40-42 bound, one of 1-3 unbound
+ int unbinds=0;for(int i=0;i<last_count;i++)unbinds+=last_binds[i].memory==VK_NULL_HANDLE;
+ CHECK(unbinds==1 && frees==0 && pfree[0].val==2);
+ binds_done=2;msub=6;CHECK(partial_touch(&r,40*PG,PG));v=vk_mem_sparse_flush(&s);
+ CHECK(v==2 && frees==0);   // nothing new: no batch, no free yet
+ CHECK(partial_touch(&r,50*PG,PG));v=vk_mem_sparse_flush(&s);CHECK(v==3 && frees==1 && npfree==1 && pfree[0].val==3);
+ // over the room with nothing that may be freed (every page used by this submission): bound anyway, since an
+ // access through the imported buffer beside the others through the mirror would not see their writes in order
+ timeline_done=100;msub=7;sub_fence[6]=50;
+ for(uint64_t p=0;p<64;p++)if(resident(&r,p))r.pg[p].last=msub;
+ int before=allocs;CHECK(partial_touch(&r,20*PG,2*PG) && allocs==before+2 && president>(int64_t)(8*PG));
+ v=vk_mem_sparse_flush(&s);CHECK(v==4 && r.npb==0);
+ // a span far larger than the room too (no more "half the room" limit)
+ before=allocs;CHECK(partial_touch(&r,24*PG,6*PG) && allocs==before+6);
+ v=vk_mem_sparse_flush(&s);CHECK(v==5);
+ // a page unbound and bound again before its batch is one entry, the last: page 50, unused since submission 2,
+ // goes first; bound again, its unbind becomes a bind
+ sub_fence[7]=60;msub=8;r.pg[50].last=2;
+ CHECK(partial_touch(&r,30*PG,PG) && !resident(&r,50) && resident(&r,30));
+ int found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory==VK_NULL_HANDLE);}
+ CHECK(found==1);
+ int entries=r.npb;CHECK(partial_touch(&r,50*PG,PG) && resident(&r,50));
+ found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory!=VK_NULL_HANDLE);}
+ CHECK(found==1 && r.npb>=entries);
+ // no video memory for a page: one more eviction, then the imported buffer
+ fail_alloc=1;CHECK(!resident(&r,60) && !partial_touch(&r,60*PG,PG) && !resident(&r,60));fail_alloc=0;
+ // an empty access binds its first page
+ CHECK(!resident(&r,5) && partial_touch(&r,5*PG+8,0) && resident(&r,5));
+ // copies queued for pages unbound since are dropped; the pool's last page is not copied past its end
+ npend=0;range_add(&pend,&npend,&cpend,&r,62*PG,2*PG);range_add(&pend,&npend,&cpend,&r,21*PG,PG);
+ CHECK(!resident(&r,62) && !resident(&r,63) && resident(&r,21));
+ partial_filter();CHECK(npend==1 && pend[0].off==21*PG && pend[0].size==PG);
+ // an indexed indirect draw's indices: the imported buffer, unless the GPU wrote into the mirror there in this
+ // submission; then the mirror, with the written range resident
+ VkMemSpan ib={.buffer=r.buf,.offset=56*PG+64,.pool=&r};
+ MRange w[2]={{&r,2*PG,PG},{&r,57*PG,3*PG}};wbl=w;nwbl=1;
+ vk_mem_use_unsized(&ib,PG);CHECK(ib.buffer==r.buf && !resident(&r,56) && !resident(&r,59));
+ nwbl=2;vk_mem_use_unsized(&ib,PG);
+ CHECK(ib.buffer==r.mbuf && resident(&r,56) && resident(&r,57) && resident(&r,58) && resident(&r,59));
+ CHECK(logs>0 && cpl==4);
+ puts("partial mirror checks passed");return 0;
+}
+'''
+
+
+@unittest.skipUnless(CC.is_file() and DEPS.is_dir(), "C compiler and Vulkan headers required (aod_toolchain.GPU_CC, GPU_DEPS)")
+class PartialMirrorTests(unittest.TestCase):
+    def test_pages_binds_and_evictions(self):
+        with tempfile.TemporaryDirectory(prefix="hwaoi-partial-mirror-") as folder:
+            path = Path(folder) / "fixture.c"
+            path.write_text(source(), encoding="utf-8")
+            for opt in ("-O0", "-O2"):
+                with self.subTest(opt=opt):
+                    executable = Path(folder) / f"fixture{opt}.exe"
+                    compiled = subprocess.run([str(CC), opt, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                               "-Wno-unused-variable", "-I", str(ROOT / "runtime"), "-I", str(DEPS),
+                                               "-I", str(DEPS / "vma"), str(path), "-o", str(executable)],
+                                              capture_output=True, text=True)
+                    self.assertEqual(compiled.returncode, 0, compiled.stderr[-4000:])
+                    run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=20)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertIn("partial mirror checks passed", run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,26 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.1 (2026-12-04)
+
+### Graphics
+- Graphics cards with 6 GB of video memory, and any card whose video memory cannot hold the game's 4.6 GB block of
+  graphics data, no longer read that block from system memory at every draw, which held some battles to about 10
+  frames per second (#33, #74). Only the parts of it the game is using now go to video memory, about 200 MB in a battle, and
+  parts it stopped using make room when it needs more. On this PC, with a 6 GB card's limit simulated on an RTX 5070
+  Ti, the training field went from about 20 to about 57 frames per second, as fast as with the whole block in video
+  memory, and a check of the data copied to video memory against the game's own found no difference that the whole
+  block does not also show. It was not tried on a real 6 or 8 GB card here: please tell me how it goes, with the
+  newest `game-*.log`. It needs a graphics card and driver with Vulkan's sparse buffers (when they are missing, the
+  log says "no partial mirror" and the block is read as before). If something looks
+  wrong, Memory for the game's graphics data set to System memory goes back to the old way. It needs the game built
+  again by this version. Thanks to @felixchenxxx-sudo, whose analysis in #74 showed the cause, and to
+  @FredericVincent0 (#33, RTX 2060) and @resnato (#66, GTX 1660 SUPER), who reported it.
+
+### Launcher
+- The help of Memory for the game's graphics data says what Automatic does on a card with too little video memory.
+- Library updates (the launcher's npm packages, `windows-sys` and the Rust crates' minor versions).
+
 ## 0.4.0 (2026-12-04)
 
 ### Game

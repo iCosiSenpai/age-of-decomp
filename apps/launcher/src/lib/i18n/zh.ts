@@ -249,7 +249,7 @@ export const zh: Record<string, string> = {
   "Graphics card": "显卡",
   "Drawing commands on their own thread": "在单独线程上提交绘制命令",
   "Memory for the game's graphics data": "游戏图形数据使用的内存",
-  "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.": "游戏 4.6 GB 的图形数据块（顶点、常量、缓冲区）存放的位置。在独立显卡上，显存要快得多，但在 Windows 上它也会占用内存和页面文件共享的提交额度。“自动”会在 Windows 有足够空间时使用显存。如果在 16 GB 内存的电脑上游戏只有每秒几帧，请选择“显存”。",
+  "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it; on a graphics card with too little video memory for the whole block, such as a 6 GB card, only the parts the game is using go there. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.": "游戏 4.6 GB 的图形数据块（顶点、常量、缓冲区）存放的位置。在独立显卡上，显存要快得多，但在 Windows 上它也会占用内存和页面文件共享的提交额度。“自动”会在 Windows 有足够空间时使用显存；如果显卡的显存放不下整个数据块（例如 6 GB 显卡），只把游戏正在使用的部分放进显存。如果在 16 GB 内存的电脑上游戏只有每秒几帧，请选择“显存”。",
   "Video memory": "显存",
   "System memory": "系统内存",
   "Handheld": "掌机模式",

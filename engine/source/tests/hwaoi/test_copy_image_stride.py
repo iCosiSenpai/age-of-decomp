@@ -24,7 +24,7 @@ def source():
 #include "vk_exec.h"
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 #undef VK_MEM_PICK
-#define VK_MEM_PICK(m) do {(void)(m);}while(0)
+#define VK_MEM_PICK(m, n) do {(void)(m);(void)(n);}while(0)
 enum {W_REGION,W_BUFFER};
 typedef struct {uint32_t w,h,nz;int bw,bh,bpb;} Sub;
 static int backed=1;static uint64_t available=UINT64_MAX,asked;
