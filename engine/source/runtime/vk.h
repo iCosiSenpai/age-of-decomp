@@ -35,7 +35,8 @@ typedef struct VkCtx {
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
-        has_demote;                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
+        has_demote,                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
+        has_maximal_reconvergence;          // VK_KHR_shader_maximal_reconvergence, on only for CS_TEST_MODE=reconverge
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
         has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
@@ -617,6 +618,9 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 // No-op without vk_pipeline_async_enable, with TOTK_PIPE_PREBUILD=0 or with TOTK_GPU=null.
 void vk_pipeline_prewarm(void);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
+// GitHub #64's test switches (vk_pipeline.c, chosen in vk_exec_draw.c compute_ready from CS_TEST / CS_TEST_MODE).
+enum { VK_CS_TEST_NOOPT = 1, VK_CS_TEST_RECONVERGE = 2, VK_CS_TEST_SKIP = 4 };
+VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay

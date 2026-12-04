@@ -52,6 +52,8 @@
 #include "memx.h"
 #include "nvn_hmap.h"
 #include "platform/platform.h"
+#include "spirv_cold.h"
+#include "spirv_reconverge.h"
 #include "tex.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
@@ -77,6 +79,7 @@ static struct {
     int indep;                         // stage-independent layouts (vk_caps.gpl): vertex set 0, fragment set 1
     int push_stage;                    // GFX_STAGE_* whose set is pushed with independent layouts
     int gpl;                           // draws whose pipeline is building get a fast-linked one (vk_caps.gpl)
+    uint32_t cold;                     // TOTK_PIPELINE_COLD: the value of the unused constant every module carries, 0 off
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
@@ -151,6 +154,10 @@ static uint64_t key_hash(const void *k, size_t n) { return nvn_hm_hash(k, (uint3
 // The cache file lives next to totk.exe, so every build dir (the main build and each private fork) has its own:
 // forks that shared build\v121's cache broke each other's runs (2026-10-22).
 static void cache_path_init(void) {
+    if (P.cold) {   // cold builds: nothing read from the file or written to it
+        P.cache_path[0] = 0;
+        return;
+    }
     const char *cfg_path = cfg_get("TOTK_PIPELINE_CACHE");
     if (cfg_path && *cfg_path && strlen(cfg_path) < sizeof P.cache_path) {
         strcpy(P.cache_path, cfg_path);
@@ -327,6 +334,18 @@ static int ensure_init(void) {
     if (P.dyn_blend_eq) P.dyn[P.n_dyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
     if (P.dyn_wmask) P.dyn[P.n_dyn++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
     if (P.dyn_a2c) P.dyn[P.n_dyn++] = VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT;
+    // TOTK_PIPELINE_COLD=1, a developer switch (GitHub #83, #85): every pipeline and stage library is compiled as on a
+    // player's first start after an update. Each shader module carries one more constant, unused, of a value new to
+    // this process (spirv_cold), so the driver's own disk cache has not seen its SPIR-V, and pipeline-cache.bin is
+    // neither read nor written. With --prepare-shaders it times the cold build of every prepared variant; build_slow
+    // names the ones that take a quarter of a second or more.
+    const char *cold = cfg_get("TOTK_PIPELINE_COLD");
+    if (cold && !strcmp(cold, "1")) {
+        uint64_t t = plat_now_ns();
+        P.cold = (uint32_t)(t ^ t >> 32) | 1u;
+        rt_log("vk_pipeline: cold builds (TOTK_PIPELINE_COLD=1): every shader module carries the unused constant %#x, "
+               "so no cache has seen it", P.cold);
+    }
     cache_load(c);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
@@ -996,6 +1015,9 @@ static VkShaderModule make_module_linked(const uint32_t *w, uint64_t words, int 
     uint64_t fixed_n = 0;
     uint32_t *fixed = geometry_chain ? spirv_fixup_linked(w, words, &fixed_n, 1) : spirv_fixup(w, words, &fixed_n);
     if (fixed) w = fixed, words = fixed_n;
+    uint64_t cold_n = 0;
+    uint32_t *cold = P.cold ? spirv_cold(w, words, P.cold, &cold_n) : NULL;
+    if (cold) free(fixed), fixed = cold, w = cold, words = cold_n;
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
@@ -3098,16 +3120,21 @@ static void prebuild_start(void) {
 }
 
 // A compute pipeline for cs in layout l; VK_NULL_HANDLE on failure. No lock needed (P.cache is driver-synchronised).
-static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
+// test: GitHub #64's test switches (vk_pipeline_compute_test), 0 for every normal build.
+static VkPipeline compute_build(const GfxShader *cs, const Layout *l, unsigned test) {
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
-    VkShaderModule m = make_module(code, words);
+    uint64_t rn = 0;
+    uint32_t *rw = (test & VK_CS_TEST_RECONVERGE) && vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(code, words, &rn) : NULL;
+    VkShaderModule m = rw ? make_module(rw, rn) : make_module(code, words);
+    free(rw);
     if (!m) return VK_NULL_HANDLE;
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqc;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = l->layout};
+    if (test & VK_CS_TEST_NOOPT) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     pin_subgroup32(&ci.stage, &rqc, code, words);
     VkPipeline pipe = VK_NULL_HANDLE;
     cache_build_begin();
@@ -3116,6 +3143,8 @@ static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
     vkDestroyShaderModule(P.device, m, NULL);
     return pipe;
 }
+
+static VkPipeline compute_create(const GfxShader *cs, const Layout *l) { return compute_build(cs, l, 0); }
 
 // The layout of a compute shader in *B; NULL with *why on failure. Caller holds P.lock.
 static Layout *compute_layout(const GfxShader *cs, Bindings *B, const char **why) {
@@ -3168,6 +3197,49 @@ static struct {
 
 static int csp_claim_or_wait(const GfxShader *cs);
 
+// A dispatch that waited a quarter of a second or more for its compute pipeline, named in the log (GitHub #83: stalls of
+// 4 to 9 s on an RX 9070 XT were "pipeline build" time with only the number of compute pipelines a dispatch built
+// itself in the log). The shader by its SPIR-V hash, as vk_dump.c names it in passes.txt, and its size; how: built
+// here with nothing queued ahead, built here after taking it from the prebuild queue, or waited for a prebuild thread.
+static void cs_slow(const GfxShader *cs, double ms, const char *how) {
+    static volatile int32_t told;
+    if (ms < 250.0) return;
+    int32_t n = plat_inc32(&told);
+    if (n > 32 && (n & (n - 1))) return;
+    uint64_t words = 0;
+    const uint32_t *code = gfx_shader_spirv(cs, &words);
+    uint64_t h = code ? fnv(FNV0, code, (size_t)words * 4) : 0;
+    uint32_t local[3];
+    gfx_shader_local_size(cs, local);
+    rt_log("vk_pipeline: a dispatch waited %.0f ms for compute pipeline cs %016llx (%llu SPIR-V words, local size "
+           "%ux%ux%u): %s (%d so far)", ms, (unsigned long long)h, (unsigned long long)words, local[0], local[1],
+           local[2], how, (int)n);
+}
+
+// A compute pipeline or a stage library the driver took a quarter of a second or more to build, named by its shader
+// as vk_dump.c names it in passes.txt, wherever it was built (cs_slow names only the waits a dispatch saw): on a
+// player's first start after an update some of the game's compute shaders take the driver seconds (GitHub #83, #85).
+// what: pipeline or library; where: what built it. The first 256, then every power of two.
+static void build_slow(const GfxShader *sh, double ms, const char *what, const char *where) {
+    static volatile int32_t told;
+    if (ms < 250.0 || !sh) return;
+    int32_t n = plat_inc32(&told);
+    if (n > 256 && (n & (n - 1))) return;
+    uint64_t words = 0;
+    const uint32_t *code = gfx_shader_spirv(sh, &words);
+    uint64_t h = code ? fnv(FNV0, code, (size_t)words * 4) : 0;
+    int st = gfx_shader_stage(sh);
+    const char *name = st == GFX_STAGE_CS ? "cs" : st == GFX_STAGE_FS ? "fs" : st == GFX_STAGE_GS ? "gs" : "vs";
+    char local[48] = "";
+    if (st == GFX_STAGE_CS) {
+        uint32_t l[3];
+        gfx_shader_local_size(sh, l);
+        snprintf(local, sizeof local, ", local size %ux%ux%u", l[0], l[1], l[2]);
+    }
+    rt_log("vk_pipeline: %s %016llx took %.0f ms to build (%s, %s; %llu SPIR-V words%s%s; %d so far)", name,
+           (unsigned long long)h, ms, what, where, (unsigned long long)words, local, P.cold ? ", cold" : "", (int)n);
+}
+
 // A dispatch's compute pipeline. It must exist before the dispatch runs: this game's compute passes carry state from
 // frame to frame (exposure, simulations), so a skipped first dispatch left the picture black for good (measured). A
 // new compute shader can take the driver seconds (a new move's effects: 8.9 and 13.4 s freezes), so they are built
@@ -3180,6 +3252,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     struct { const GfxShader *cs; uint32_t compute; } k = {cs, 1};
     uint64_t h = key_hash(&k, sizeof k);
     Pipe *p;
+    int claim = 0;
     for (int round = 0;; round++) {
         plat_mutex_lock(&P.lock);
         p = pipe_find(&k, sizeof k, h);
@@ -3191,9 +3264,13 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         plat_mutex_unlock(&P.lock);
         if (!round) {
             uint64_t w0 = perf_begin();
-            int waited = csp_claim_or_wait(cs);
+            double t0 = now_ms();
+            claim = csp_claim_or_wait(cs);
             perf_end(PERF_PIPE, w0);
-            if (waited) continue;   // the background build finished: look again
+            if (claim == 1) {   // the background build finished: look again
+                cs_slow(cs, now_ms() - t0, "the prebuild thread was building it");
+                continue;
+            }
         }
         plat_mutex_lock(&P.lock);
         p = pipe_find(&k, sizeof k, h);
@@ -3209,8 +3286,11 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         if (!why) {
             plat_mutex_unlock(&P.lock);
             uint64_t p0 = perf_begin();
+            double t0 = now_ms();
             pipe = compute_create(cs, l);
             perf_end(PERF_PIPE, p0);
+            cs_slow(cs, now_ms() - t0, claim == 2 ? "built here, taken from the prebuild queue"
+                                                  : "built here, not queued ahead");
             plat_mutex_lock(&P.lock);
             if (!pipe) why = "pipeline creation failed";
             else if ((p = pipe_find(&k, sizeof k, h))) {   // built elsewhere meanwhile
@@ -3232,6 +3312,50 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         break;
     }
     if (!p) return VK_NULL_HANDLE;
+    if (info) *info = &p->info;
+    return p->info.pipeline;
+}
+
+// GitHub #64's test switches (CS_TEST / CS_TEST_MODE, vk_exec_draw.c compute_ready): the pipeline of a chosen compute
+// shader built again with VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT (VK_CS_TEST_NOOPT) and/or the execution mode
+// MaximallyReconvergesKHR (VK_CS_TEST_RECONVERGE, spirv_reconverge.h; only when the device has the extension, which
+// vk_device.c turns on for that mode alone), kept apart from the shader's normal pipeline and built on the calling
+// thread. VK_NULL_HANDLE on failure: the caller then uses the normal pipeline.
+VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info) {
+    if (info) *info = NULL;
+    test &= VK_CS_TEST_NOOPT | VK_CS_TEST_RECONVERGE;
+    if (!cs || !test || !ensure_init()) return VK_NULL_HANDLE;
+    struct { const GfxShader *cs; uint32_t compute; } k;
+    memset(&k, 0, sizeof k);
+    k.cs = cs, k.compute = 0x100u | test;
+    uint64_t h = key_hash(&k, sizeof k);
+    plat_mutex_lock(&P.lock);
+    Pipe *p = pipe_find(&k, sizeof k, h);
+    if (!p) {
+        const char *why = NULL;
+        Bindings B = {0};
+        Layout *l = compute_layout(cs, &B, &why);
+        VkPipeline pipe = VK_NULL_HANDLE;
+        double t0 = now_ms();
+        if (!why) {
+            plat_mutex_unlock(&P.lock);
+            pipe = compute_build(cs, l, test);
+            plat_mutex_lock(&P.lock);
+            if (!pipe) why = "pipeline creation failed";
+        }
+        const uint8_t *key = gfx_shader_key(cs);
+        int rec = (test & VK_CS_TEST_RECONVERGE) != 0;
+        rt_log("vk_pipeline: CS_TEST: cs %02x%02x%02x%02x%02x%02x%02x%02x built%s%s%s in %.0f ms%s%s", key[0], key[1], key[2],
+               key[3], key[4], key[5], key[6], key[7], test & VK_CS_TEST_NOOPT ? " without driver optimisation" : "",
+               rec && vk_ctx()->has_maximal_reconvergence ? " with maximal reconvergence" : "",
+               rec && !vk_ctx()->has_maximal_reconvergence ? " (maximal reconvergence asked for, the device has no "
+                                                        "VK_KHR_shader_maximal_reconvergence: left out)" : "",
+               now_ms() - t0, why ? ": failed, " : "", why ? why : "");
+        if (!(p = pipe_find(&k, sizeof k, h))) p = pipe_add(&k, sizeof k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
+        else if (pipe) vkDestroyPipeline(P.device, pipe, NULL);
+    }
+    plat_mutex_unlock(&P.lock);
+    if (!p || !p->info.pipeline) return VK_NULL_HANDLE;
     if (info) *info = &p->info;
     return p->info.pipeline;
 }
@@ -3293,6 +3417,7 @@ static void csp_build(const GfxShader *cs) {
     double t0 = now_ms();
     VkPipeline pipe = compute_create(cs, l);
     double ms = now_ms() - t0;
+    build_slow(cs, ms, "pipeline", "ahead of its first dispatch");
     plat_mutex_lock(&P.lock);
     if (pipe && !pipe_find(&k, sizeof k, h)) {
         pipe_add(&k, sizeof k, h, pipe, l, &B, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
@@ -3338,7 +3463,7 @@ static void csp_main(void *arg) {
 }
 
 // For a dispatch that found no pipeline: 1 after waiting for a background build of cs (look again), 0 when the caller
-// builds it (not queued, or queued and taken over here).
+// builds it and it was not queued, 2 when the caller builds it after taking it from the queue.
 static int csp_claim_or_wait(const GfxShader *cs) {
     plat_mutex_lock(&CSP.lock);
     int waited = 0;
@@ -3355,6 +3480,7 @@ static int csp_claim_or_wait(const GfxShader *cs) {
             if (CSP.q[(CSP.head + i) % CSP_MAX] == cs) CSP.q[(CSP.head + i) % CSP_MAX] = NULL;
         csp_unqueue(cs);
         plat_inc64(&CSP.taken);
+        waited = 2;
     }
     plat_mutex_unlock(&CSP.lock);
     return waited;
@@ -3435,6 +3561,7 @@ static void lb_compute(const GfxShader *cs) {
     double t0 = now_ms();
     VkPipeline pipe = compute_create(cs, l);
     double ms = now_ms() - t0;
+    build_slow(cs, ms, "pipeline", "boot prebuild");
     lb_lock();
     if (pipe && !pipe_find(&k, sizeof k, h)) {
         pipe_add(&k, sizeof k, h, pipe, l, &B, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
@@ -3491,6 +3618,7 @@ static void lb_library(const GfxShader *sh, int vertex, int keep) {
     double t0 = now_ms();
     VkPipeline pipe = lib_create(kind, &s, &k, lay, key);
     double ms = now_ms() - t0;
+    build_slow(sh, ms, "library", keep ? "boot prebuild" : "preparation");
     if (!keep) {
         if (pipe) vkDestroyPipeline(P.device, pipe, NULL);
         lb_count(stat, pipe ? 3 : 2, ms);
@@ -3640,8 +3768,10 @@ static void lb_warm_worker(void *arg) {
             lb_unlock();
             double t0 = now_ms();
             VkPipeline pipe = l ? compute_create(sh, l) : VK_NULL_HANDLE;
+            double ms = now_ms() - t0;
             if (pipe) vkDestroyPipeline(P.device, pipe, NULL);
-            lb_count(2, pipe ? 3 : 2, now_ms() - t0);
+            build_slow(sh, ms, "pipeline", "preparation");
+            lb_count(2, pipe ? 3 : 2, ms);
         } else if (st == GFX_STAGE_VS || st == GFX_STAGE_FS) {
             if (P.gpl) lb_library(sh, st == GFX_STAGE_VS, 0);
             else lb_skip_lib();
@@ -3688,16 +3818,27 @@ static void lb_warm_prepared(const char *dir) {
 // totk.exe --prepare-shaders (tools/prepare_shaders.py): the device sets the translator's host answers (they are in every
 // cache key), the seed next to totk.exe is translated on every core, then every prepared variant's stage library or
 // compute pipeline is built once into the driver's disk cache (lb_warm_prepared). No game runs.
+// The build folder: where pipeline-cache.bin is, or the executable's folder when there is none (TOTK_PIPELINE_COLD=1
+// keeps the cache in memory only, and --prepare-shaders still needs the folder of the seed). 0 when neither gives one.
+static int build_dir(char *dir, size_t size) {
+    if (P.cache_path[0]) snprintf(dir, size, "%s", P.cache_path);
+    else {
+        int n = plat_exe_path(dir, size);
+        if (!n || (size_t)n >= size) return 0;
+    }
+    char *cut = plat_last_sep(dir);
+    if (!cut) return 0;
+    *cut = 0;
+    return 1;
+}
+
 int vk_pipeline_prepare_shaders(void) {
     if (!ensure_init()) {
         fprintf(stderr, "prepare-shaders: no Vulkan device\n");
         return 1;
     }
     char dir[PLAT_PATH_MAX * 2];
-    snprintf(dir, sizeof dir, "%s", P.cache_path);
-    char *cut = plat_last_sep(dir);
-    if (!cut) return 1;
-    *cut = 0;
+    if (!build_dir(dir, sizeof dir)) return 1;
     int cpus = (int)plat_cpu_usable();
     const char *pe = cfg_get("TOTK_PREWARM_XLATE");   // no fixed default: half the CPUs, at most 16, when unset
     int procs = pe && *pe ? atoi(pe) : cpus / 2 > 16 ? 16 : cpus / 2;
@@ -3716,10 +3857,7 @@ int vk_pipeline_warm_shaders(void) {
         return 1;
     }
     char dir[PLAT_PATH_MAX * 2];
-    snprintf(dir, sizeof dir, "%s", P.cache_path);
-    char *cut = plat_last_sep(dir);
-    if (!cut) return 1;
-    *cut = 0;
+    if (!build_dir(dir, sizeof dir)) return 1;
     char prp[PLAT_PATH_MAX * 2 + 32];
     snprintf(prp, sizeof prp, "%s/shader-prepared.bin", dir);
     if (!plat_file_exists(prp)) {
