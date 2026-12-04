@@ -242,6 +242,34 @@ static void verified_save(void) {   // under no stripe lock; writes are whole-fi
     plat_mutex_unlock(&save_lock);
 }
 
+// An entry whose bytes did not give its SHA-256 (RecompLauncher report 176349: "RomFS entry ... failed SHA-256", code
+// 70, with nothing else to go on). It is hashed again: the same wrong bytes twice are what the file holds, a right hash
+// the second time is a read that went wrong once (the drive, its cable or the memory), and a third hash says that the
+// bytes change at every read. The log says which file the bytes came from, the player's .nup or the build's
+// cache.bin (the game's compressed files, unpacked by the setup), and what to do; only the first case plays on.
+static void verify_failed(Entry e, const char *expected, const char *first) {
+    int cache = e.offset >= ROMFS_NUP_SIZE;
+    const char *from = cache ? "the build's cache.bin" : "the .nup";
+    char again[65];
+    sha_range(image, e.offset, e.size, again, 0);
+    rt_log("RomFS: entry %s (%.1f MiB, from %s) read with SHA-256 %s; the index says %s; read again: %s",
+           entry_name(e), e.size / 1048576.0, from, first, expected, again);
+    if (!strcmp(again, expected)) {
+        rt_log("RomFS: %s was read right the second time: one read of %s returned wrong bytes (the drive, its cable "
+               "or the memory); playing on", entry_name(e), from);
+        return;
+    }
+    if (strcmp(again, first))
+        rt_fatal("RomFS entry %s failed SHA-256: every read of it from %s gives other bytes, so the drive, its cable or "
+                 "the memory returns damaged data", entry_name(e), from);
+    if (cache)
+        rt_fatal("RomFS entry %s failed SHA-256: the build's cache.bin changed since the setup made it (a damaged "
+                 "file or drive): build the game again (the launcher's setup, or RecompLauncher's Repair)",
+                 entry_name(e));
+    rt_fatal("RomFS entry %s failed SHA-256: the .nup differs from the copy the game was built from at this file (it "
+             "changed, or the drive damaged it): copy the .nup again from your dump", entry_name(e));
+}
+
 static void verify_entry(uint64_t i) {
     need(i < file_count, "hash entry index");
     if (__atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE)) return;
@@ -254,7 +282,7 @@ static void verify_entry(uint64_t i) {
         hex32(entry_hashes + i * 32, expected);
         double t0 = now_s();
         sha_range(image, e.offset, e.size, actual, 0);
-        if (strcmp(expected, actual)) rt_fatal("RomFS entry %s failed SHA-256", entry_name(e));
+        if (strcmp(expected, actual)) verify_failed(e, expected, actual);
         int64_t ns = (int64_t)((now_s() - t0) * 1e9);
         int64_t total_ns = plat_add64(&verify_ns, ns), total = plat_add64(&verify_bytes, (int64_t)e.size);   // new totals
         int64_t count = plat_add64(&verify_count, 1);

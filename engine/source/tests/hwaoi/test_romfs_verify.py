@@ -1,0 +1,177 @@
+"""A RomFS entry that fails its SHA-256 at first open (runtime/romfs.c verify_failed, RecompLauncher report 176349).
+
+Until 0.4.1 a failed hash stopped the game with "RomFS entry <name> failed SHA-256" and nothing more. The entry is now
+hashed again, and the log says which file the bytes came from (the player's .nup or the build's cache.bin) and what to
+do: the same wrong bytes twice are what the file holds (the .nup to copy again, or the game to build again), a right
+hash the second time was one bad read (the game plays on), and bytes that change at every read are the drive or the
+memory. A synthetic NUP is prepared as the setup does (tools/hwaoi_romfs.py prepare, tools/romfs_index.py write); the
+real romfs.c, sha256.c and platform file run with tests/hwaoi/romfs_mods_fixture.c, and the fixture's own reader puts
+wrong bytes into a read when asked. No game and no game data.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / "runtime"
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests/prototype"))
+from test_formats import make_nup, refresh_toc_hash, TITLE_ID  # noqa: E402
+from hwaoi_romfs import prepare, romfs_inventory, select_romfs  # noqa: E402
+from hwrecomp.nup import Nup  # noqa: E402
+import romfs_index  # noqa: E402
+
+PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024}
+
+# romfs.c reads through fixture_pread (compiled with -Dplat_file_pread=fixture_pread): the platform's own read, then,
+# for reads that start at FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte into the first and
+# FIXTURE_FLIP=always a different one into each.
+READER = r'''
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "platform/platform.h"
+int64_t fixture_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
+    static unsigned flips;
+    int64_t got = plat_file_pread(f, buf, n, off);
+    const char *flip = getenv("FIXTURE_FLIP"), *at = getenv("FIXTURE_FLIP_AT");
+    if (got > 0 && flip && at && off == strtoull(at, NULL, 0) && (!strcmp(flip, "always") || !flips)) {
+        flips++;
+        ((uint8_t *)buf)[0] ^= (uint8_t)flips;
+    }
+    return got;
+}
+'''
+
+
+def compiler():
+    named = os.environ.get("AOD_TEST_CC")
+    if named:
+        return named
+    own = ROOT.parent.parent / ".cache/toolchain/windows/llvm/bin/clang.exe"   # the project's toolchain (Windows)
+    return str(own) if os.name == "nt" and own.exists() else shutil.which("clang")
+
+
+class RomfsVerify(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cc = compiler()
+        if not cc:
+            raise unittest.SkipTest("no clang (set AOD_TEST_CC)")
+        cls.tmp = tempfile.TemporaryDirectory(prefix="aod-romfs-verify-")
+        top = Path(cls.tmp.name)
+        raw, _ = make_nup([{"kind": 0, "title_id": TITLE_ID, "version": 0, "flags": 0,
+                            "files": [(n, d, int(n == "z.bin")) for n, d in PAYLOADS.items()]}])
+        struct.pack_into("<I", raw, 0x80 + 0x30 + 0x10, 1)  # the synthetic tree also serves as RomFS (as test_romfs.py)
+        refresh_toc_hash(raw)
+        cls.nup = top / "fixture.nup"
+        cls.nup.write_bytes(raw)
+        expected = {"title_id": f"{TITLE_ID:016X}", "ncm_version": 0,   # as test_romfs.py's fixture
+                    "exefs_sha256": {n: hashlib.sha256(d).hexdigest() for n, d in PAYLOADS.items()}}
+        with Nup(cls.nup) as archive:
+            expected["romfs_inventory"] = romfs_inventory(select_romfs(archive, archive.packages))
+        cls.romfs = top / "romfs"
+        prepare(cls.nup, cls.romfs, expected, reserve_bytes=0)
+        cls.rows = {row["path"]: row for row in json.loads((cls.romfs / "index.json").read_text())["files"]}
+        cls.build = top / "build"
+        romfs_index.write(cls.romfs, cls.build)
+        windows = os.name == "nt"
+        platform = RUNTIME / "platform" / ("win32.c" if windows else "linux.c")
+        if not windows:   # linux.c's clipboard needs SDL, which the test neither needs nor has (as test_romfs_mods.py)
+            (cls.build / "SDL3").mkdir()
+            (cls.build / "SDL3" / "SDL_clipboard.h").write_text(
+                "#include <stdbool.h>\n"
+                "static inline bool SDL_SetClipboardText(const char *text) { (void)text; return false; }\n")
+        (cls.build / "reader.c").write_text(READER)
+        libraries = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-lwinmm"] if windows
+                     else ["-ldl", "-pthread"])
+        flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections",
+                 "-I", str(cls.build), "-I", str(RUNTIME)]
+        romfs_o = cls.build / "romfs.o"
+        subprocess.run([cc, *flags, "-Dplat_file_pread=fixture_pread", "-c", str(RUNTIME / "romfs.c"), "-o",
+                        str(romfs_o)], check=True)
+        cls.exe = top / ("fixture.exe" if windows else "fixture")
+        subprocess.run([cc, *flags, str(romfs_o), str(cls.build / "reader.c"), str(RUNTIME / "sha256.c"),
+                        str(platform), str(RUNTIME / "platform/common.c"),
+                        str(ROOT / "tests/hwaoi/romfs_mods_fixture.c"), "-Wl,--gc-sections", *libraries, "-o",
+                        str(cls.exe)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(prefix="aod-game-")
+        game = Path(self.dir.name)
+        self.bin = game / "work" / "build" / "hwaoi196608"
+        self.bin.mkdir(parents=True)
+        for name in ("romfs-index.bin", "romfs-hashes.bin"):
+            shutil.copy(self.build / name, self.bin)
+        self.cache_dir = game / "romfs"
+        self.cache_dir.mkdir()
+        shutil.copy(self.romfs / "cache.bin", self.cache_dir)
+        self.nup = game / "fixture.nup"
+        shutil.copy(self.__class__.nup, self.nup)
+        self.profile = game / "profile"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def run_fixture(self, path, **env):
+        environ = {k: v for k, v in os.environ.items() if not k.startswith(("TOTK_", "HWAOI_", "DKB_", "FIXTURE_"))}
+        environ.update(FIXTURE_ROMFS=str(self.cache_dir), FIXTURE_PROFILE=str(self.profile),
+                       TOTK_ROMFS_INDEX=str(self.bin / "romfs-index.bin"), HWAOI_NUP_PATH=str(self.nup), **env)
+        return subprocess.run([str(self.exe), path], env=environ, capture_output=True, text=True, timeout=60)
+
+    def damage(self, file: Path, at: int):
+        data = bytearray(file.read_bytes())
+        data[at] ^= 0x55
+        file.write_bytes(bytes(data))
+
+    def test_an_intact_entry_opens(self):
+        done = self.run_fixture("raw.bin")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("file raw.bin 17 raw fixture bytes", done.stdout)
+        self.assertNotIn("failed SHA-256", done.stdout)
+        self.assertNotIn("read again", done.stdout)
+
+    def test_a_changed_nup_says_to_copy_it_again(self):
+        row = self.rows["raw.bin"]
+        self.assertEqual(row["storage"], "nup")
+        self.damage(self.nup, row["offset"] + 3)
+        done = self.run_fixture("raw.bin")
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("fatal RomFS entry raw.bin failed SHA-256: the .nup differs from the copy the game was built "
+                      "from", done.stdout)
+        self.assertIn("from the .nup) read with SHA-256", done.stdout)
+
+    def test_a_changed_cache_says_to_build_again(self):
+        row = self.rows["z.bin"]
+        self.assertEqual(row["storage"], "cache")
+        self.damage(self.cache_dir / "cache.bin", row["offset"] - self.nup.stat().st_size + 5)
+        done = self.run_fixture("z.bin")
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("fatal RomFS entry z.bin failed SHA-256: the build's cache.bin changed since the setup made it",
+                      done.stdout)
+
+    def test_one_wrong_read_plays_on(self):
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="once", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("raw.bin was read right the second time", done.stdout)
+        self.assertIn("file raw.bin 17 raw fixture bytes", done.stdout)
+
+    def test_bytes_that_change_at_every_read(self):
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="always", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("every read of it from the .nup gives other bytes", done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
