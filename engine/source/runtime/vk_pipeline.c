@@ -3766,16 +3766,27 @@ static void lb_warm_prepared(const char *dir) {
 // totk.exe --prepare-shaders (tools/prepare_shaders.py): the device sets the translator's host answers (they are in every
 // cache key), the seed next to totk.exe is translated on every core, then every prepared variant's stage library or
 // compute pipeline is built once into the driver's disk cache (lb_warm_prepared). No game runs.
+// The build folder: where pipeline-cache.bin is, or the executable's folder when there is none (TOTK_PIPELINE_COLD=1
+// keeps the cache in memory only, and --prepare-shaders still needs the folder of the seed). 0 when neither gives one.
+static int build_dir(char *dir, size_t size) {
+    if (P.cache_path[0]) snprintf(dir, size, "%s", P.cache_path);
+    else {
+        int n = plat_exe_path(dir, size);
+        if (!n || (size_t)n >= size) return 0;
+    }
+    char *cut = plat_last_sep(dir);
+    if (!cut) return 0;
+    *cut = 0;
+    return 1;
+}
+
 int vk_pipeline_prepare_shaders(void) {
     if (!ensure_init()) {
         fprintf(stderr, "prepare-shaders: no Vulkan device\n");
         return 1;
     }
     char dir[PLAT_PATH_MAX * 2];
-    snprintf(dir, sizeof dir, "%s", P.cache_path);
-    char *cut = plat_last_sep(dir);
-    if (!cut) return 1;
-    *cut = 0;
+    if (!build_dir(dir, sizeof dir)) return 1;
     int cpus = (int)plat_cpu_usable();
     const char *pe = cfg_get("TOTK_PREWARM_XLATE");   // no fixed default: half the CPUs, at most 16, when unset
     int procs = pe && *pe ? atoi(pe) : cpus / 2 > 16 ? 16 : cpus / 2;
@@ -3794,10 +3805,7 @@ int vk_pipeline_warm_shaders(void) {
         return 1;
     }
     char dir[PLAT_PATH_MAX * 2];
-    snprintf(dir, sizeof dir, "%s", P.cache_path);
-    char *cut = plat_last_sep(dir);
-    if (!cut) return 1;
-    *cut = 0;
+    if (!build_dir(dir, sizeof dir)) return 1;
     char prp[PLAT_PATH_MAX * 2 + 32];
     snprintf(prp, sizeof prp, "%s/shader-prepared.bin", dir);
     if (!plat_file_exists(prp)) {
