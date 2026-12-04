@@ -22,9 +22,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   prepares its compute shaders when it loads them, minutes before a battle uses them, but it guessed only one of the
   two ways some of them are used: 11 of the 30 largest, which take the graphics driver up to 8 seconds each, were then
   made at the battle's first frame, one after the other (22 seconds in a test here with the driver's cache left out).
-  Both ways are prepared now. Checked against the shaders recorded in play on this PC: all 30 are prepared ahead
-  with this change, 19 before it; not yet seen in a game start here. Thanks to @The-Gaymer (#85) and @jmancometh777
-  (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs the game built again by this version.
+  Both ways are prepared now: of the shaders recorded in play on this PC, all 30 are prepared ahead, 19 before. Checked
+  here (RTX 5070 Ti) in a story battle with the driver's cache left out: no compute shader was made at its first use
+  any more, and the longest frame went from 22 seconds to a third of a second. Not tried on a Radeon. Thanks to
+  @The-Gaymer (#85) and @jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
+  the game built again by this version.
 
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
