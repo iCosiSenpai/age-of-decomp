@@ -1,5 +1,4 @@
 """Exercise actual NVN control exhaustion, callback routing and recording retirement."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CC = aod_toolchain.CLANG
+CC = aod_toolchain.GPU_CC
 sys.path.insert(0, str(ROOT / "tests"))
 from nvn2_compute_c0_test import function
 
 
-@unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
+@unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class ControlMemoryTests(unittest.TestCase):
     def test_exhaustion_callbacks_and_handle_lifetimes(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-control-memory-") as temporary:

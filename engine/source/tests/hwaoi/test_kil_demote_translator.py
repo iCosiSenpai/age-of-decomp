@@ -21,9 +21,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from xlate_smoke import EXIT, PT, SCHED, fragment_code, mov32i  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain
+import aod_toolchain  # noqa: E402
 
-EXE = Path(os.environ.get("HWAOI_TEST_XLATE", str(ROOT / "work/build/hwaoi196608/xlate-managed-irbanks/" /
-                                                     ("totk_xlate.exe" if os.name == "nt" else "totk_xlate"))))
+EXE = aod_toolchain.XLATE
 
 
 def spirv_val():
@@ -137,7 +138,8 @@ def output_store_after_kill(ops):
     return False
 
 
-@unittest.skipUnless(EXE.is_file(), f"translator not built: {EXE} (py tools/engine.py translator)")
+@unittest.skipUnless(EXE.is_file() or aod_toolchain.REQUIRE_XLATE,
+                     f"translator not built: {EXE} (py tools/engine.py translator)")
 class KilDemoteTranslatorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

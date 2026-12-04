@@ -852,6 +852,8 @@ def cmd_toolchain(_args) -> None:
 def cmd_translator(args) -> None:
     dotnet = TC / "DotNet" / "dotnet.exe" if WIN else Path(shutil.which("dotnet") or "dotnet")
     python = TC / "python" / ("python.exe" if WIN else "bin/python3")
+    if not WIN and not python.is_file():
+        python = Path(sys.executable)   # no Linux toolchain (CI's test job): the builder needs only the stdlib
     env = dict(os.environ, PYTHONUTF8="1", HWAOI_NUGET_CACHE=str(TC / "NuGet"))
     env.pop("HWAOI_TOOLS", None)
     if XLATE_OUT.exists():

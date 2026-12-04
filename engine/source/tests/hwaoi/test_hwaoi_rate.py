@@ -1,5 +1,4 @@
 """Original rate-period cases; gameplay speed remains a separate runtime check."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: wher
 import aod_toolchain  # noqa: E402
 
 ROOT=Path(__file__).resolve().parents[2]
-CC=aod_toolchain.CLANG
+CC=aod_toolchain.GPU_CC
 sys.path.insert(0,str(ROOT/"tests"))
 from nvn2_compute_c0_test import function
 
 
-@unittest.skipUnless(os.name=="nt" and CC.is_file(),"Windows Clang required")
+@unittest.skipUnless(CC.is_file(),"C compiler required (aod_toolchain.GPU_CC)")
 class HwaoiRateTests(unittest.TestCase):
     def test_native_step_profile_guard_and_live_rate_word(self):
         source = r'''
@@ -91,7 +90,7 @@ int main(int argc,char **argv){
             (folder/"layout.h").write_text("#define MOD_MAIN_BASE 0x7000000000ull\n",encoding="ascii")
             for opt in ("-O0","-O2"):
                 exe=folder/"fixture.exe"
-                result=subprocess.run([str(CC),opt,"-march=x86-64-v3","-I",str(ROOT/"runtime"),"-I",str(folder),str(path),"-o",str(exe)],capture_output=True,text=True)
+                result=subprocess.run([str(CC),opt,"-march=x86-64-v3","-I",str(ROOT/"runtime"),"-I",str(folder),str(path),"-o",str(exe),*aod_toolchain.LIBM],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 for mode,code in (("good",0),("stale",73),("no_ticks",73),("step_only",73),("player",0),("at60",0)):
                     result=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=10)
@@ -143,7 +142,7 @@ int main(void){
             for opt in ("-O0","-O2"):
                 exe=Path(temp)/"fixture.exe"
                 build=subprocess.run([str(CC),opt,"-Wall","-Wextra","-Werror","-I",str(ROOT/"runtime"),
-                    str(p),"-o",str(exe)],capture_output=True,text=True)
+                    str(p),"-o",str(exe),*aod_toolchain.LIBM],capture_output=True,text=True)
                 self.assertEqual(build.returncode,0,build.stderr)
                 run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
                 self.assertEqual(run.returncode,0,run.stdout+run.stderr)
@@ -179,7 +178,7 @@ int main(void){
                 'X(2,hwaoi_step,"TOTK_RATE_UNLOCK",0) X(3,hwaoi_ticks,"TOTK_RATE_UNLOCK",0)\n',encoding="ascii")
             for opt in ("-O0","-O2"):
                 exe=folder/"fixture.exe"
-                build=subprocess.run([str(CC),opt,"-I",str(folder),"-I",str(ROOT/"runtime"),str(path),"-o",str(exe)],capture_output=True,text=True)
+                build=subprocess.run([str(CC),opt,"-I",str(folder),"-I",str(ROOT/"runtime"),str(path),"-o",str(exe),*aod_toolchain.LIBM],capture_output=True,text=True)
                 self.assertEqual(build.returncode,0,build.stderr)
                 run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
                 self.assertEqual(run.returncode,0,run.stdout+run.stderr)
@@ -207,7 +206,7 @@ int main(void){
             for opt in ("-O0","-O2"):
                 exe=Path(temp)/"fixture.exe"
                 build=subprocess.run([str(CC),opt,"-Wall","-Wextra","-Werror","-I",str(ROOT/"runtime"),
-                    str(p),"-o",str(exe)],capture_output=True,text=True)
+                    str(p),"-o",str(exe),*aod_toolchain.LIBM],capture_output=True,text=True)
                 self.assertEqual(build.returncode,0,build.stderr)
                 run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
                 self.assertEqual(run.returncode,0,run.stdout+run.stderr)

@@ -171,7 +171,8 @@ def fixture_source():
     return HEAD + declarations + STUBS + loop + start + frame + TAIL
 
 
-@unittest.skipUnless(CC.is_file(), "native fixture requires the Windows Clang (aod_toolchain.CLANG)")
+@unittest.skipUnless(os.name == "nt" and CC.is_file(),
+                     "Windows only: the Windows sampler loop (win32.c), with the Windows Clang (aod_toolchain.CLANG)")
 class ProfileIpOnlyTests(unittest.TestCase):
     def test_real_sampler_ip_only_and_legacy_modes(self):
         env = dict(os.environ)
