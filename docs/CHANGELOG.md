@@ -17,6 +17,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
   on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
   request (#67).
+- A cheat, off by default: Infinite rupees (Game settings, in the launcher and in RecompLauncher). Upgrading weapons,
+  buying and the other costs leave your rupees as they are, and the rupees you earn are still added. Right after a
+  purchase the forge's counter can still show the price taken, until it reads the rupees again. Checked here at the
+  forge: with the cheat on, two weapon upgrades of 400 rupees left the 3164 rupees as they were and selling an alloy
+  then made them 3264; with it off, one upgrade took 400. Thanks to @GiseleLafontaine for the request (#65). It needs
+  the game built again by this version.
 
 ### Graphics
 - AMD Radeon cards on Windows no longer freeze the game a few minutes into play (code 70, "device lost", the whole

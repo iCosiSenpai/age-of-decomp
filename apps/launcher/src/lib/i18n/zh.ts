@@ -380,6 +380,8 @@ export const zh: Record<string, string> = {
   "Switch": "Switch",
   "System": "系统",
   "Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items.": "告诉游戏你有《塞尔达无双 灾厄启示录》和《塞尔达传说 王国之泪》的存档，以获得它们的奖励道具。",
+  "Infinite rupees": "无限卢比",
+  "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.": "作弊功能：购买和其他花费不会减少你的卢比，赚到的卢比仍会增加。关闭时游戏保持原样。",
   "Test and assign controllers": "测试并分配手柄",
   "Texture decoding": "纹理解码",
   "The build stopped.": "构建已停止。",

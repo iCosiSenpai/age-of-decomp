@@ -394,6 +394,29 @@ class DisplaySettingsTests(unittest.TestCase):
                 self.assertEqual(int(text[0].split("#")[1], 16), table.page)
                 self.assertEqual(text[1:], ["ldr s1, [x9, #0x220]", f"fmul {reg}, s0, s1"])
 
+    def test_infinite_rupees_leaves_out_the_store_of_every_spend(self):
+        """aod_cheat_rupees (GitHub #65): the 9 inlined rupee spends of main (`subs w9, w9, wN`, a floor at 0, the cap
+        9,999,999, then `str w9, [x8, #8]`) lose their store; off unless CHEAT_RUPEES is on, and nothing else moves."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        self.assertIn("aod_cheat_rupees", names)
+        index = names.index("aod_cheat_rupees")
+        self.assertEqual(table.sets[index], ("aod_cheat_rupees", "TOTK_CHEAT_RUPEES", 0))
+        spends = [0x132dbec, 0x1451f70, 0x1465698, 0x1465ad8, 0x1471284, 0x1471ed4, 0x14726d4, 0x147bcf8, 0x14fdbcc]
+        self.assertEqual(sorted(at for at, row in table.sites["main"].items() if row[0] == index), spends)
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        for at in spends:
+            with self.subTest(site=hex(at)):
+                _, _, was = table.sites["main"][at]
+                self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
+                                 ["str w9, [x8, #8]"])
+                _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                self.assertEqual([f"{i.mnemonic}" for n, w in enumerate(words)
+                                  for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)], ["nop"])
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        self.assertIn('{"CHEAT_RUPEES", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
+
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)

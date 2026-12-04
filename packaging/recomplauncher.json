@@ -1125,6 +1125,29 @@
       }
     },
     {
+      "id": "cheat_rupees",
+      "label": "Infinite rupees",
+      "help": "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_rupees": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_rupees": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_rupees": "0"
+      }
+    },
+    {
       "id": "volume",
       "label": "Master volume",
       "help": "Above 100 % boosts quiet speakers.",

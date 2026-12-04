@@ -301,3 +301,22 @@ site fov main 002cf234 bd5f1e80 bd5f1e80 @page:x8 bd403d01 1e210800
 site fov main 002e74bc bd5f1e60 bd5f1e60 @page:x9 f94003aa f940054a f9406d2b cb0b014a d280ec8c cb0a018c aa0a018c d37ffd8c 91038129 bc6c7931 1e310800
 site fov main 002cf474 bd5f2260 bd5f2260 @page:x9 bd403d30 1e300908
 site fov main 0084acf8 bd414a60 bd414a60 @page:x9 f94003aa f940054a f940692b ca0b014c cb0c03ed aa0d018c d37ffd8c 91038129 bc6c7931 1e310800
+
+# Cheats (GitHub #65), each off unless its setting is on.
+# Infinite rupees (set aod_cheat_rupees, CHEAT_RUPEES): the rupees are a u32 at +8 of the player's data record, which
+# every change reaches through the same chain (a table of records, +0x10, two loads) and clamps to 9,999,999
+# (0x98967f): 15 inlined changes in main, 6 that add (`add w9, w9, wN`) and these 9 that take (`subs w9, w9, wN`, a
+# floor at 0, the cap, then `str w9, [x8, #8]`). The set leaves out their store, so spending keeps the rupees and
+# earning still adds. Found 2026-12-04: the menu's Materiali tab reads the u32 at that place (a memory bisection on the
+# default save copy, 3164 rupees), and the cap constant led to the 15 places (main+1453a6c compares the same field with
+# a price before a purchase).
+set aod_cheat_rupees TOTK_CHEAT_RUPEES 0
+site aod_cheat_rupees main 0132dbec b9000909 d503201f
+site aod_cheat_rupees main 01451f70 b9000909 d503201f
+site aod_cheat_rupees main 01465698 b9000909 d503201f
+site aod_cheat_rupees main 01465ad8 b9000909 d503201f
+site aod_cheat_rupees main 01471284 b9000909 d503201f
+site aod_cheat_rupees main 01471ed4 b9000909 d503201f
+site aod_cheat_rupees main 014726d4 b9000909 d503201f
+site aod_cheat_rupees main 0147bcf8 b9000909 d503201f
+site aod_cheat_rupees main 014fdbcc b9000909 d503201f

@@ -379,6 +379,8 @@ export const it: Record<string, string> = {
   "Switch": "Switch",
   "System": "Sistema",
   "Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items.": "Dice al gioco che hai salvataggi di Age of Calamity e Tears of the Kingdom, per i loro oggetti bonus.",
+  "Infinite rupees": "Rupie infinite",
+  "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.": "Un trucco: acquisti e altri costi lasciano le rupie come sono, e le rupie guadagnate si aggiungono comunque. Spento, il gioco è com'è.",
   "Test and assign controllers": "Prova e assegna i controller",
   "Texture decoding": "Decodifica delle texture",
   "The build stopped.": "La compilazione si è fermata.",

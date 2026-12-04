@@ -51,6 +51,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `operation_mode` | Console mode — Docked is the TV mode. Handheld uses the console's portable settings, lighter on slower PCs. | `docked` Docked, `handheld` Handheld | `docked` |  |
 | `assume_focus` | Keep running in the background — Off pauses the game when you switch to another window. | `0` off, `1` on | `1` |  |
 | `linked_saves` | Bonuses for other games' saves — Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items. | `0` off, `1` on | `1` |  |
+| `cheat_rupees` | Infinite rupees — A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is. | `0` off, `1` on | `0` | yes |
 
 ## Audio
 

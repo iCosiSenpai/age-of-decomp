@@ -182,7 +182,7 @@ cursor hints main+18eaa1c take icon ^01 and the controls panels' "button of an a
 buttons of their own (`BATTLE_A|B|X|Y|L|R|ZL|ZR`, GitHub #20: patch set `hwaoi_battle` at main+141dfa4 reads a battle
 row's pad button, groups 0x2d and 0x2f of table #46, through 32 bytes at page +0x200 that `ov_input.c battle_table`
 writes; `input.c input_battle_button` is the one reading of those keys, and `hud_prompts.c plan_battle` draws a moved
-button's picture on the battle-only sheets, the HUD's and the skill wheel's; the glyph set keeps its own); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
+button's picture on the battle-only sheets, the HUD's and the skill wheel's; the glyph set keeps its own); the infinite rupees cheat (`CHEAT_RUPEES`, GitHub #65: set `aod_cheat_rupees` leaves out the store of the 9 inlined rupee spends, `str w9, [x8, #8]` after a clamp to 9,999,999; the 6 adds stay); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
 set `hwaoi_camera_speed` multiplies the turn rate the battle cameras give their stick readers main+1e9d320 / 1e9d700
 by the float at page +0x220, `ov_input.c camera_rate`; the stick itself is not scaled); the game's own
 button pictures drawn again for the device in use and its
