@@ -76,7 +76,12 @@ typedef struct PoolRec {
     int npb, cpb;
     // Shadow storage (POOL_IMPORT in shadow mode, "shadow storage" below): buf is a host-visible copy of the guest pages.
     VmaAllocation salloc;
-    uint8_t *smap;                     // its mapping; offsets as in buf (from import_lo)
+    uint8_t *smap;                     // its mapping; offsets as in buf (from import_lo). Chunked: the first chunk's
+    // A shadow that one allocation cannot hold (shadow_chunked): buf is a sparse buffer bound to allocations of
+    // shadow_chunk bytes each (the last smaller), each mapped on its own; salloc is then NULL.
+    VmaAllocation *schunk;
+    uint8_t **schunk_map;
+    uint32_t nschunk;
     uint32_t sgen;                     // gen_lock: every page write stamped up to this generation is in the shadow
     volatile uint8_t stouched;         // on the touched list: the GPU may use it in the submission being recorded
 } PoolRec;
@@ -267,6 +272,9 @@ static void destroy_rec(VkCtx *c, PoolRec *r) {
     else if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
+    for (uint32_t k = 0; k < r->nschunk; k++) vmaFreeMemory(c->vma, r->schunk[k]);
+    free(r->schunk);
+    free(r->schunk_map);
     if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
     if (r->alloc) vmaFreeMemory(c->vma, r->alloc);
     free(r->pt);
@@ -314,13 +322,16 @@ int vk_pool_init(pool_t *p) {
         if (ok < 0 && !shadow_on) {
             __atomic_store_n(&shadow_any, 1, __ATOMIC_RELEASE);
             ok = shadow_pool(c, r, (uintptr_t)p->mem, p->size);
-            if (ok) {
+            if (ok && r->salloc) {
                 VmaAllocationInfo si;
                 vmaGetAllocationInfo(c->vma, r->salloc, &si);
                 const VkMemoryType *t = &c->mem_props.memoryTypes[si.memoryType];
                 rt_log("vk: pool %p (flags %#x, %#llx bytes): the import was refused, so it has shadow storage instead "
                        "(memory type %u, heap %u, flags %#x)", (void *)p->mem, p->flags, (unsigned long long)p->size,
                        si.memoryType, t->heapIndex, (unsigned)t->propertyFlags);
+            } else if (ok) {
+                rt_log("vk: pool %p (flags %#x, %#llx bytes): the import was refused, so it has shadow storage instead "
+                       "(%u chunks)", (void *)p->mem, p->flags, (unsigned long long)p->size, r->nschunk);
             }
         }
         if (ok <= 0) {
@@ -1086,64 +1097,186 @@ static PoolRec **stouch;                          // shadow_lock: pools resolved
 static int nstouch, cstouch;
 static SRange *spend;                             // shadow_lock: GPU writes recorded and not copied back yet
 static int nspend, cspend;
+static uint64_t shadow_chunk = 1ull << 30;        // a chunked shadow's allocations (shadow_chunked)
 static int64_t s_live_n, s_live_bytes;            // shadow_lock
 static uint64_t s_syncs, s_copied, s_queries, s_untracked, s_wb_bytes, s_ticks;   // shadow_lock: since the last log
 
-static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
-    r->import_lo = addr & ~0xfffull;
-    r->import_hi = (addr + size + 0xfff) & ~0xfffull;
-    uint64_t n = r->import_hi - r->import_lo;
+// The shadow's bytes at offset off, and how many follow in the same mapping.
+static uint8_t *shadow_at(const PoolRec *r, uint64_t off, uint64_t *run) {
+    if (!r->nschunk) {
+        *run = r->import_hi - r->import_lo - off;
+        return r->smap + off;
+    }
+    uint64_t k = off / shadow_chunk, in = off % shadow_chunk;
+    *run = shadow_chunk - in;   // the last chunk is mapped to the buffer's end or beyond
+    return r->schunk_map[k] + in;
+}
+
+// Guest [a, a+n) into the shadow, or the shadow into the guest.
+static void shadow_move(const PoolRec *r, uint64_t a, uint64_t n, int to_guest) {
+    while (n) {
+        uint64_t run;
+        uint8_t *p = shadow_at(r, a - r->import_lo, &run);
+        if (run > n) run = n;
+        if (to_guest) memcpy((void *)(uintptr_t)a, p, run);
+        else memcpy(p, (const void *)(uintptr_t)a, run);
+        a += run, n -= run;
+    }
+}
+
+// The memory types of a pool's shadow: host-visible and coherent, cached where the device has it (the fence copies
+// read it back on the CPU).
+static const VmaAllocationCreateInfo shadow_ai = {
+    .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT,
+    .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    .preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT};
+
+static void shadow_placement(VkCtx *c, uint64_t addr, uint64_t n, uint32_t type, const void *map, uint64_t writable,
+                             const char *what) {
+    VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
+    vkGetPhysicalDeviceProperties2(c->phys, &p2);
+    const VkMemoryType *t = &c->mem_props.memoryTypes[type];
+    rt_log("vk: pool %#llx: shadow storage%s%s of %.1f MiB in memory type %u (heap %u, flags %#x), mapped at %p, %.1f MiB "
+           "of it writable; the device's largest allocation is %.1f MiB", (unsigned long long)addr, *what ? " " : "", what,
+           n / 1048576.0,
+           type, t->heapIndex, (unsigned)t->propertyFlags, map, writable / 1048576.0,
+           m3.maxMemoryAllocationSize / 1048576.0);
+}
+
+// One buffer, one allocation, one mapping.
+static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-    // Cached where the device has it: the fence copies read it back on the CPU.
-    VmaAllocationCreateInfo ai = {.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                                  .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                  .preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT};
     VmaAllocationInfo info;
-    VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->buf, &r->salloc, &info);
+    VkResult res = vmaCreateBuffer(c->vma, &bi, &shadow_ai, &r->buf, &r->salloc, &info);
     if (res != VK_SUCCESS) {
-        rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)", (unsigned long long)addr, (unsigned long long)size,
+        rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)", (unsigned long long)addr, (unsigned long long)n,
                (int)res);
         r->buf = VK_NULL_HANDLE, r->salloc = NULL;
         return 0;
     }
     r->smap = info.pMappedData;
-    // A mapping shorter than the buffer would fault in the copy below (GitHub #93: a 5306 MiB shadow on an RTX 5070 Ti
-    // faulted in it). A large shadow's placement is logged before the copy, with the device's largest allocation.
+    // A mapping shorter than the buffer would fault in the first copy (GitHub #93: NVIDIA's Windows driver maps host
+    // memory of 4 GiB or more truncated to its low 32 bits, and a 5306 MiB shadow faulted 1210 MiB in).
     uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
-    if (n >= (256ull << 20) || writable < n) {
-        VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
-        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
-        vkGetPhysicalDeviceProperties2(c->phys, &p2);
-        const VkMemoryType *t = &c->mem_props.memoryTypes[info.memoryType];
-        rt_log("vk: pool %#llx: shadow storage of %.1f MiB in memory type %u (heap %u, flags %#x), mapped at %p, %.1f MiB "
-               "of it writable; the device's largest allocation is %.1f MiB", (unsigned long long)addr, n / 1048576.0,
-               info.memoryType, t->heapIndex, (unsigned)t->propertyFlags, (void *)r->smap, writable / 1048576.0,
-               m3.maxMemoryAllocationSize / 1048576.0);
-        // Which memory types a sparse buffer of this size could be bound to (smaller allocations bound side by side).
-        VkPhysicalDeviceFeatures f;
-        vkGetPhysicalDeviceFeatures(c->phys, &f);
-        VkBufferCreateInfo sbi = bi;
-        sbi.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
-        VkBuffer sb;
-        if (f.sparseBinding && vkCreateBuffer(c->device, &sbi, NULL, &sb) == VK_SUCCESS) {
-            VkMemoryRequirements sreq;
-            vkGetBufferMemoryRequirements(c->device, sb, &sreq);
-            vkDestroyBuffer(c->device, sb, NULL);
-            rt_log("vk: pool %#llx: a sparse buffer of that size takes memory types %#x in pages of %llu KiB",
-                   (unsigned long long)addr, sreq.memoryTypeBits, (unsigned long long)(sreq.alignment >> 10));
-        }
-    }
+    if (n >= (256ull << 20) || writable < n) shadow_placement(c, addr, n, info.memoryType, r->smap, writable, "");
     if (writable < n) {
         rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used", (unsigned long long)addr);
         vmaDestroyBuffer(c->vma, r->buf, r->salloc);
         r->buf = VK_NULL_HANDLE, r->salloc = NULL, r->smap = NULL;
         return 0;
     }
+    return 1;
+}
+
+// A sparse buffer bound to allocations of shadow_chunk bytes side by side, each mapped on its own: for a shadow that
+// one allocation cannot hold or map (GitHub #93: the 4.6 GiB pool on an Arc B580, whose driver refused it as one block,
+// and NVIDIA's 32-bit truncated mappings). The binds are done once, here, and waited for.
+static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
+    VkPhysicalDeviceFeatures f;
+    vkGetPhysicalDeviceFeatures(c->phys, &f);   // vk_device.c enables every supported feature
+    VkQueueFamilyProperties qp[32];
+    uint32_t nq = 32;
+    vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, qp);
+    if (!f.sparseBinding || c->gfx_family >= nq || !(qp[c->gfx_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT)) {
+        rt_log("vk: pool %#llx: no chunked shadow either: sparseBinding %d, sparse binds on the graphics queue %d",
+               (unsigned long long)addr, (int)f.sparseBinding,
+               c->gfx_family < nq && (qp[c->gfx_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT));
+        return 0;
+    }
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT,
+                             .size = n, .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VkBuffer b;
+    VkResult res = vkCreateBuffer(c->device, &bi, NULL, &b);
+    if (res != VK_SUCCESS) {
+        rt_log("vk: pool %#llx: no chunked shadow: a sparse buffer of %.1f MiB could not be made (%d)",
+               (unsigned long long)addr, n / 1048576.0, (int)res);
+        return 0;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(c->device, b, &req);
+    uint32_t host = 0;   // the host-visible coherent types among those the sparse buffer takes
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
+        if ((req.memoryTypeBits >> i & 1) && (c->mem_props.memoryTypes[i].propertyFlags & shadow_ai.requiredFlags) ==
+                                                 shadow_ai.requiredFlags)
+            host |= 1u << i;
+    if (!host || !req.alignment || shadow_chunk % req.alignment || req.size < n) {
+        rt_log("vk: pool %#llx: no chunked shadow: the sparse buffer takes memory types %#x (host-visible %#x) in pages "
+               "of %llu bytes, %llu in all", (unsigned long long)addr, req.memoryTypeBits, host,
+               (unsigned long long)req.alignment, (unsigned long long)req.size);
+        vkDestroyBuffer(c->device, b, NULL);
+        return 0;
+    }
+    uint32_t nk = (uint32_t)((req.size + shadow_chunk - 1) / shadow_chunk);
+    VmaAllocation *al = calloc(nk, sizeof *al);
+    uint8_t **map = calloc(nk, sizeof *map);
+    VkSparseMemoryBind *bind = calloc(nk, sizeof *bind);
+    if (!al || !map || !bind) rt_fatal("vk: out of memory for a chunked shadow");
+    uint32_t k = 0;
+    for (; k < nk; k++) {
+        uint64_t off = (uint64_t)k * shadow_chunk, len = req.size - off < shadow_chunk ? req.size - off : shadow_chunk;
+        VkMemoryRequirements cr = {.size = len, .alignment = req.alignment, .memoryTypeBits = host};
+        VmaAllocationInfo info;
+        if ((res = vmaAllocateMemory(c->vma, &cr, &shadow_ai, &al[k], &info)) != VK_SUCCESS) {
+            rt_log("vk: pool %#llx: no chunked shadow: chunk %u of %u (%.1f MiB) could not be allocated (%d)",
+                   (unsigned long long)addr, k, nk, len / 1048576.0, (int)res);
+            break;
+        }
+        map[k] = info.pMappedData;
+        uint64_t writable = map[k] ? plat_mem_writable((uintptr_t)map[k], len) : 0;
+        if (k == 0 || writable < len) {
+            char what[48];
+            snprintf(what, sizeof what, "chunk %u of %u", k, nk);
+            shadow_placement(c, addr, len, info.memoryType, map[k], writable, what);
+        }
+        if (writable < len) {
+            vmaFreeMemory(c->vma, al[k]);
+            break;
+        }
+        bind[k] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = info.deviceMemory,
+                                       .memoryOffset = info.offset};
+    }
+    if (k == nk) {
+        VkSparseBufferMemoryBindInfo bb = {.buffer = b, .bindCount = nk, .pBinds = bind};
+        VkBindSparseInfo si = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .bufferBindCount = 1, .pBufferBinds = &bb};
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence = VK_NULL_HANDLE;
+        res = vkCreateFence(c->device, &fi, NULL, &fence);
+        if (res == VK_SUCCESS) {
+            vk_queue_lock();
+            res = vkQueueBindSparse(c->gfx_queue, 1, &si, fence);
+            vk_queue_unlock();
+        }
+        if (res == VK_SUCCESS) res = vkWaitForFences(c->device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (fence) vkDestroyFence(c->device, fence, NULL);
+        if (res != VK_SUCCESS) {
+            rt_log("vk: pool %#llx: no chunked shadow: its sparse binds failed (%d)", (unsigned long long)addr, (int)res);
+            if (res == VK_ERROR_DEVICE_LOST) vk_device_fault_report(res);
+        }
+    }
+    free(bind);
+    if (k < nk || res != VK_SUCCESS) {
+        vkDestroyBuffer(c->device, b, NULL);
+        for (uint32_t i = 0; i < k && i < nk; i++) vmaFreeMemory(c->vma, al[i]);
+        free(al), free(map);
+        return 0;
+    }
+    r->buf = b, r->schunk = al, r->schunk_map = map, r->nschunk = nk, r->smap = map[0];
+    rt_log("vk: pool %#llx: shadow storage of %.1f MiB in %u chunks of %.0f MiB bound to one sparse buffer",
+           (unsigned long long)addr, n / 1048576.0, nk, shadow_chunk / 1048576.0);
+    return 1;
+}
+
+static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
+    r->import_lo = addr & ~0xfffull;
+    r->import_hi = (addr + size + 0xfff) & ~0xfffull;
+    uint64_t n = r->import_hi - r->import_lo;
+    if (!shadow_single(c, r, addr, n) && !(n > shadow_chunk && shadow_chunked(c, r, addr, n))) return 0;
     plat_mutex_lock(&gen_lock);
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);
-    memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
+    shadow_move(r, r->import_lo, n, 0);
     plat_mutex_lock(&shadow_lock);
     s_live_n++, s_live_bytes += (int64_t)n;
     plat_mutex_unlock(&shadow_lock);
@@ -1179,7 +1312,7 @@ static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b, int i) {
             if (spend[i].hi < b) shadow_copy(r, spend[i].hi, b, i + 1);
             return;
         }
-    memcpy(r->smap + (a - r->import_lo), (const void *)(uintptr_t)a, b - a);
+    shadow_move(r, a, b - a, 0);
     s_copied += b - a;
 }
 
@@ -1254,7 +1387,7 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         plat_mutex_lock(&shadow_lock);
         if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi) {
             mem_thaw(addr, size);
-            memcpy((void *)(uintptr_t)addr, r->smap + (addr - r->import_lo), size);
+            shadow_move(r, addr, size, 1);
             s_wb_bytes += size;
         }
         for (int i = 0; i < nspend; i++)

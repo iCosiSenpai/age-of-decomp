@@ -5,7 +5,8 @@ The game's 4.6 GiB pool could not be imported on an RX 6800 XT with 8 GB of syst
 draw that read it was skipped and the 3D picture stayed black. vk_pool_init, import_pool and shadow_pool are extracted
 from production source and run against inert Vulkan and VMA stubs: no GPU or game is needed. Checked: an import the
 driver takes stays an import; one it refuses gives the pool shadow storage (a host-visible copy of the guest bytes,
-logged with its memory type) and turns the shadow bookkeeping on; a refused import without room for the shadow, a shadow
+logged with its memory type) and turns the shadow bookkeeping on; a shadow one allocation cannot hold is made of
+chunks bound side by side to a sparse buffer, each mapped on its own, with the guest bytes in place; a refused import without room for the shadow, a shadow
 whose mapping is shorter than its buffer, or a range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
 that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
 """
@@ -33,8 +34,12 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "} PoolRec;")
     names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static int import_pool(",
-             "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(", "void vk_mem_gpu_pending(")
-    code = "\n".join(function(m, n) for n in names)
+             "static uint8_t *shadow_at(", "static void shadow_move(", "static void shadow_placement(",
+             "static int shadow_single(", "static int shadow_chunked(",
+             "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(",
+             "void vk_mem_gpu_pending(")
+    code = function(m, "static const VmaAllocationCreateInfo shadow_ai = {") + ";\n"
+    code += "\n".join(function(m, n) for n in names)
     return r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -93,12 +98,19 @@ static VkResult VKAPI_CALL host_props(VkDevice d, VkExternalMemoryHandleTypeFlag
 PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice d, const char *name) {
  (void)d;CHECK(!strcmp(name,"vkGetMemoryHostPointerPropertiesEXT"));return (PFN_vkVoidFunction)host_props;
 }
+static VkDeviceSize sparse_size;
+static int sparse_ok; static uint32_t sparse_types = 0x6;   // type 1 device-local only, type 2 host-visible
+static uint8_t *chunk_map[64]; static VkDeviceSize chunk_len[64]; static int nchunk_alloc, chunk_frees, chunk_fail_at = -1;
+static uint64_t chunk_short = UINT64_MAX;   // a chunk mapping's writable bytes when below its size
 VkResult VKAPI_CALL vkCreateBuffer(VkDevice d, const VkBufferCreateInfo *bi, const VkAllocationCallbacks *a, VkBuffer *b) {
- (void)d;(void)bi;(void)a;buffers++;*b=(VkBuffer)(uintptr_t)(0x100+buffers);return VK_SUCCESS;
+ (void)d;(void)a;buffers++;*b=(VkBuffer)(uintptr_t)(0x100+buffers);
+ if(bi->flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT){*b=(VkBuffer)(uintptr_t)(0x8000+buffers);sparse_size=bi->size;}
+ return VK_SUCCESS;
 }
 void VKAPI_CALL vkDestroyBuffer(VkDevice d, VkBuffer b, const VkAllocationCallbacks *a) {(void)d;(void)a;CHECK(b);buffer_frees++;}
 void VKAPI_CALL vkGetBufferMemoryRequirements(VkDevice d, VkBuffer b, VkMemoryRequirements *req) {
- (void)d;(void)b;memset(req,0,sizeof *req);req->memoryTypeBits=1;
+ (void)d;memset(req,0,sizeof *req);req->memoryTypeBits=1;
+ if((uintptr_t)b>=0x8000){req->memoryTypeBits=sparse_types;req->alignment=0x10000;req->size=(sparse_size+0xffff)&~(VkDeviceSize)0xffff;}
 }
 VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a,
                                      VkDeviceMemory *m) {
@@ -125,8 +137,45 @@ VkResult vmaCreateBuffer(VmaAllocator v, const VkBufferCreateInfo *bi, const Vma
 static int vma_frees;
 void vmaDestroyBuffer(VmaAllocator v, VkBuffer b, VmaAllocation a) {(void)v;CHECK(b && a);vma_frees++;}
 static uint64_t short_map = UINT64_MAX;   // plat_mem_writable's answer when below the size asked
-uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {(void)addr;return n < short_map ? n : short_map;}
-void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice p, VkPhysicalDeviceFeatures *f) {(void)p;memset(f,0,sizeof *f);}
+static int is_chunk(uint64_t addr) {for(int k=0;k<nchunk_alloc;k++)if(chunk_map[k]==(uint8_t *)(uintptr_t)addr)return 1;return 0;}
+uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
+ uint64_t lim = is_chunk(addr) ? chunk_short : short_map; return n < lim ? n : lim;
+}
+static uint64_t shadow_chunk = 1ull << 30;
+void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice p, VkPhysicalDeviceFeatures *f) {
+ (void)p;memset(f,0,sizeof *f);f->sparseBinding=(VkBool32)sparse_ok;
+}
+void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice p, uint32_t *n, VkQueueFamilyProperties *q) {
+ (void)p;CHECK(*n>=1);*n=1;memset(q,0,sizeof *q);q->queueFlags=VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_SPARSE_BINDING_BIT;
+}
+// chunk allocations: their mappings, and the binds that reached the queue
+VkResult vmaAllocateMemory(VmaAllocator v, const VkMemoryRequirements *req, const VmaAllocationCreateInfo *ci,
+                           VmaAllocation *out, VmaAllocationInfo *info) {
+ (void)v;CHECK(req->alignment==0x10000 && req->memoryTypeBits==0x4 && (ci->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT));
+ if(nchunk_alloc==chunk_fail_at)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ int k=nchunk_alloc++;CHECK(k<64);chunk_len[k]=req->size;chunk_map[k]=calloc(1,(size_t)req->size);CHECK(chunk_map[k]);
+ *out=(VmaAllocation)(uintptr_t)(0x2000+k);memset(info,0,sizeof *info);info->memoryType=2;info->size=req->size;
+ info->deviceMemory=(VkDeviceMemory)(uintptr_t)(0x3000+k);info->offset=0x10000;info->pMappedData=chunk_map[k];
+ return VK_SUCCESS;
+}
+void vmaFreeMemory(VmaAllocator v, VmaAllocation a) {(void)v;CHECK(a);chunk_frees++;}
+static VkSparseMemoryBind binds[64]; static int nbinds, bind_calls;
+VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *si, VkFence f) {
+ (void)q;CHECK(n==1 && f && si->bufferBindCount==1 && si->pBufferBinds[0].buffer);bind_calls++;
+ nbinds=(int)si->pBufferBinds[0].bindCount;CHECK(nbinds<=64);
+ memcpy(binds,si->pBufferBinds[0].pBinds,(size_t)nbinds*sizeof *binds);return VK_SUCCESS;
+}
+VkResult VKAPI_CALL vkCreateFence(VkDevice d, const VkFenceCreateInfo *fi, const VkAllocationCallbacks *a, VkFence *f) {
+ (void)d;(void)fi;(void)a;*f=(VkFence)(uintptr_t)0x77;return VK_SUCCESS;
+}
+VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t t) {
+ (void)d;(void)all;(void)t;CHECK(n==1 && *f);return VK_SUCCESS;
+}
+void VKAPI_CALL vkDestroyFence(VkDevice d, VkFence f, const VkAllocationCallbacks *a) {(void)d;(void)a;CHECK(f);}
+static int queue_locked;
+void vk_queue_lock(void) {CHECK(!queue_locked);queue_locked=1;}
+void vk_queue_unlock(void) {CHECK(queue_locked);queue_locked=0;}
+void vk_device_fault_report(VkResult r) {(void)r;CHECK(0);}
 void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *p2) {
  (void)p;VkPhysicalDeviceMaintenance3Properties *m3=p2->pNext;
  CHECK(m3 && m3->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);m3->maxMemoryAllocationSize=1ull<<32;
@@ -187,6 +236,38 @@ int main(void) {
  CHECK(vk_pool_init(&h)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+1 && vma_frees==vfrees+1);
  CHECK(n_import_failures==fails+1 && s_live_n==2);
  refuse=0;short_map=UINT64_MAX;
+ // a shadow one allocation cannot hold (GitHub #93, an Arc B580; NVIDIA's 32-bit mappings): chunks of shadow_chunk
+ // bound side by side to a sparse buffer, each mapped on its own; the binds go to the queue once and are waited for
+ shadow_chunk=0x40000;sparse_ok=1;refuse=VK_ERROR_OUT_OF_DEVICE_MEMORY;shadow_room=0;
+ const uint64_t CN = MB + 0x123;   // 1 MiB + 4 KiB of buffer: 4 chunks of 256 KiB and one of 64 KiB
+ pool_t ch = pool(CN, 0x99);
+ for (uint64_t i = 0; i < CN; i++) ch.mem[i] = (uint8_t)(i * 7 + (i >> 12));
+ fails=n_import_failures;
+ CHECK(vk_pool_init(&ch)==1 && last->buf && (uintptr_t)last->buf>=0x8000 && !last->salloc && last->nschunk==5);
+ CHECK(nchunk_alloc==5 && bind_calls==1 && nbinds==5 && !queue_locked && n_import_failures==fails);
+ for (int k = 0; k < 5; k++) {
+  CHECK(binds[k].resourceOffset==(VkDeviceSize)k*0x40000 && binds[k].memory==(VkDeviceMemory)(uintptr_t)(0x3000+k));
+  CHECK(binds[k].memoryOffset==0x10000 && binds[k].size==(k<4 ? 0x40000 : 0x10000) && chunk_len[k]==binds[k].size);
+ }
+ for (uint64_t i = 0; i < CN; i++) CHECK(chunk_map[i / 0x40000][i % 0x40000]==ch.mem[i]);   // the guest bytes, in place
+ CHECK(strstr(last_log,"the import was refused, so it has shadow storage instead (5 chunks)") && shadow_any);
+ // the GPU's bytes back into guest memory across a chunk boundary, the CPU's into the shadow across another
+ memset(chunk_map[0] + 0x3fff0, 0xab, 0x10); memset(chunk_map[1], 0xcd, 0x10);
+ shadow_move(last, (uintptr_t)ch.mem + 0x3fff0, 0x20, 1);
+ for (int i = 0; i < 0x20; i++) CHECK(ch.mem[0x3fff0 + i]==(i < 0x10 ? 0xab : 0xcd));
+ memset(ch.mem + 0x7fff8, 0x5a, 0x10); shadow_move(last, (uintptr_t)ch.mem + 0x7fff8, 0x10, 0);
+ CHECK(chunk_map[1][0x3fff8]==0x5a && chunk_map[2][7]==0x5a && chunk_map[2][8]==(uint8_t)(0x80008 * 7 + (0x80008 >> 12)));
+ // no host-visible type for a sparse buffer, a chunk that cannot be allocated, a chunk mapped short, no sparse binding:
+ // nothing is left allocated and the pool has no GPU buffer, as before
+ int allocated=nchunk_alloc;sparse_types=0x2;
+ pool_t ci = pool(CN, 0x11);CHECK(vk_pool_init(&ci)==1 && !last->buf && nchunk_alloc==allocated);sparse_types=0x6;
+ chunk_fail_at=allocated+2;int freed=chunk_frees;
+ pool_t cj = pool(CN, 0x12);CHECK(vk_pool_init(&cj)==1 && !last->buf && chunk_frees==freed+2 && bind_calls==1);
+ chunk_fail_at=-1;chunk_short=0x1000;allocated=nchunk_alloc;freed=chunk_frees;
+ pool_t ck = pool(CN, 0x13);CHECK(vk_pool_init(&ck)==1 && !last->buf && nchunk_alloc==allocated+1 && chunk_frees==freed+1);
+ chunk_short=UINT64_MAX;sparse_ok=0;
+ pool_t cl = pool(CN, 0x14);CHECK(vk_pool_init(&cl)==1 && !last->buf && strstr(last_log,"has no GPU buffer"));
+ refuse=0;shadow_room=1;shadow_chunk=1ull<<30;
  // shadow mode: every CPU-visible pool gets shadow storage, the driver is never asked
  shadow_on=1;before=allocs;
  pool_t g = pool(MB + 0x123, 0x77);
