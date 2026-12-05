@@ -1,4 +1,4 @@
-56b50640dd2fe80d98d6a04ebc6ed79c4ed52a8a
+fcf171614532fd1ee564ffcf147498d5753c0f82
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-04) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-04). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -40,5 +40,11 @@
 # builds before it exits; .nup first on both Switch consoles (#1000): ours takes only .nup; IDs for each console and
 # n64_id (#1022, #1028): not ours; {documents}, {local}, {config}, {appdata} and {home} are read-only (#1028): we use
 # none. The manifest validates against the schema at 56b5064.
+# Read since 56b5064 (GitHub #95; main on 2026-12-05): nup_build_id is checked only on a folder and a .nup, and a
+# Switch NSP or XCI picked for such an input is checked by ids and dumps instead of being refused (#1088): our nup
+# input takes .nup files only (the setup step reads the package itself), so nothing changes; Android builds' save
+# places (android_saves, android_saves_shared, #1037) and the save door (#1041): no Android build, not ours. The
+# schema at fcf1716 changes only nup_build_id's description. recomplauncher_check at fcf1716 on the current manifest (0.4.1
+# programs): level 3, 0 errors, 1 warning (saves not there yet: an unbuilt folder).
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.
