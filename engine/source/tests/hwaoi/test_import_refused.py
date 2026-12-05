@@ -79,7 +79,7 @@ void plat_mutex_unlock(PlatMutex *m) {(void)m;}
 void plat_mutex_lock_shared(PlatMutex *m) {(void)m;}
 void plat_mutex_unlock_shared(PlatMutex *m) {(void)m;}
 static const char *refuse_mb;
-const char *cfg_get(const char *key) {return strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? NULL : refuse_mb;}
+const char *cfg_get(const char *key) {return strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? NULL : refuse_mb;}   // TOTK_SHADOW_DEVICE unset
 static int guest_ok = 1;
 int mem_prepare_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return guest_ok;}
 void mem_thaw(uint64_t a, uint64_t n) {(void)a;(void)n;}
@@ -229,12 +229,17 @@ int main(void) {
  refuse_mb="2";
  pool_t f = pool(MB, 0x66);
  CHECK(vk_pool_init(&f)==1 && last->mem && !last->smap && allocs==before+1);
+ // a range: 1 MiB up to, not including, 2 MiB is refused; up to 1 MiB is not
+ refuse_mb="1-2";before=allocs;
+ pool_t f2 = pool(MB, 0x67);CHECK(vk_pool_init(&f2)==1 && last->smap && allocs==before);
+ refuse_mb="0-1";
+ pool_t f3 = pool(MB, 0x68);CHECK(vk_pool_init(&f3)==1 && last->mem && !last->smap && allocs==before+1);
  refuse_mb=NULL;
  // a shadow whose mapping is shorter than its buffer is given back before the copy faults: no GPU buffer
  refuse=VK_ERROR_INVALID_EXTERNAL_HANDLE;short_map=MB/2;before=shadows;int vfrees=vma_frees,fails=n_import_failures;
  pool_t h = pool(MB, 0x88);
  CHECK(vk_pool_init(&h)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+1 && vma_frees==vfrees+1);
- CHECK(n_import_failures==fails+1 && s_live_n==2);
+ CHECK(n_import_failures==fails+1 && s_live_n==3);
  refuse=0;short_map=UINT64_MAX;
  // a shadow one allocation cannot hold (GitHub #93, an Arc B580; NVIDIA's 32-bit mappings): chunks of shadow_chunk
  // bound side by side to a sparse buffer, each mapped on its own; the binds go to the queue once and are waited for

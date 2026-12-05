@@ -146,10 +146,14 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                (unsigned long long)n);
         return 0;
     }
-    // TOTK_IMPORT_REFUSE_MB (a test switch): a pool of this many MiB or more is refused as the driver refused the game's
-    // 4.6 GiB pool on an RX 6800 XT with 8 GB of system memory and on an Arc B580 (GitHub #93).
+    // TOTK_IMPORT_REFUSE_MB (a test switch): a pool of this many MiB or more (lo-hi: from lo up to, not including, hi)
+    // is refused as the driver refused the game's 4.6 GiB pool on an RX 6800 XT with 8 GB of system memory and on an Arc
+    // B580 (GitHub #93).
     const char *refuse_mb = cfg_get("TOTK_IMPORT_REFUSE_MB");
-    if (refuse_mb && *refuse_mb && size >= strtoull(refuse_mb, NULL, 10) << 20) {
+    char *dash = NULL;
+    uint64_t refuse_lo = refuse_mb && *refuse_mb ? strtoull(refuse_mb, &dash, 10) << 20 : UINT64_MAX;
+    uint64_t refuse_hi = dash && *dash == '-' ? strtoull(dash + 1, NULL, 10) << 20 : UINT64_MAX;
+    if (size >= refuse_lo && size < refuse_hi) {
         rt_log("vk: pool %#llx+%#llx: host memory import refused (TOTK_IMPORT_REFUSE_MB)", (unsigned long long)addr,
                (unsigned long long)size);
         return -1;
@@ -1148,8 +1152,13 @@ static void shadow_placement(VkCtx *c, uint64_t addr, uint64_t n, uint32_t type,
 static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VmaAllocationCreateInfo ai = shadow_ai;
+    // TOTK_SHADOW_DEVICE=1 (a test switch): video memory the CPU can map is preferred, as on a Radeon with Smart Access
+    // Memory whose system memory has no room for the pool (GitHub #93).
+    const char *dev = cfg_get("TOTK_SHADOW_DEVICE");
+    if (dev && !strcmp(dev, "1")) ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     VmaAllocationInfo info;
-    VkResult res = vmaCreateBuffer(c->vma, &bi, &shadow_ai, &r->buf, &r->salloc, &info);
+    VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->buf, &r->salloc, &info);
     if (res != VK_SUCCESS) {
         rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)", (unsigned long long)addr, (unsigned long long)n,
                (int)res);
