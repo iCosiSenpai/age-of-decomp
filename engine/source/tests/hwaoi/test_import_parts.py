@@ -2,8 +2,8 @@
 
 On a GTX 1070 Ti with driver 580.88 the device was lost at the first copy of the game's 4.6 GiB pool into its mirror,
 and on a GTX 1060 the GPU wrote to an invalid address before its first draw: the pool was one host import larger than
-the device's largest allocation (maxMemoryAllocationSize, 4 GiB less 2 MiB on NVIDIA's Windows driver), which that
-driver has been seen to keep only modulo 4 GiB. Such a pool is now imported in parts of at most that size that overlap
+the device's largest allocation (maxMemoryAllocationSize, 4 GiB less 2 MiB on NVIDIA's drivers up to 590), which those
+drivers have been seen to keep only modulo 4 GiB. Such a pool is now imported in parts of at most that size that overlap
 by half. The production functions import_layout, import_part, import_part_end, import_span, on_mirror and copy_parts
 run here on a stand-in pool record: no GPU or game is needed. Checked: the layout of the game's pools (4655 and 5306 MiB)
 at NVIDIA's limit and at smaller ones (every part within the limit, aligned, the last one ending at the pool's end); an
@@ -84,7 +84,7 @@ static uint32_t layout(PoolRec *r,uint64_t n,uint64_t limit,uint64_t al,VkBuffer
 }
 int main(void) {
     PoolRec r;VkBuffer bufs[256];
-    const uint64_t nv=4292870144ull;   // maxMemoryAllocationSize of NVIDIA's Windows driver
+    const uint64_t nv=4292870144ull;   // maxMemoryAllocationSize of NVIDIA's drivers up to 590
     // the game's pool on the GTX 1070 Ti of GitHub #94 (4655 MiB) and on the RTX 5070 Ti here (5306 MiB): two parts
     CHECK(layout(&r,4655*MB,nv,4096,bufs)==2 && r.xlen==4094*MB && r.xstride==2047*MB);
     CHECK(layout(&r,5306*MB,nv,4096,bufs)==2);

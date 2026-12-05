@@ -166,8 +166,9 @@ static int import_span(const PoolRec *r, const VkMemSpan *sp, uint64_t *off) {
 }
 
 // The largest allocation the device takes (VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize): a pool
-// larger than that is imported in parts (import_pool). TOTK_IMPORT_PART_MB=<n> (a test switch) takes n MiB instead,
-// and 0 imports every pool whole, as up to 0.4.1.
+// larger than that is imported in parts (import_pool) and gets a partial mirror (mirror_create). NVIDIA's drivers up to
+// 590 say 4 GiB less 2 MiB, 595 and newer no limit. TOTK_IMPORT_PART_MB=<n> (a test switch) takes n MiB instead, and 0
+// no limit, as up to 0.4.1.
 static uint64_t import_limit(VkCtx *c) {
     const char *e = cfg_get("TOTK_IMPORT_PART_MB");
     if (e && *e) {
@@ -2388,8 +2389,15 @@ static void mirror_create(PoolRec *r) {
     uint64_t used, budget;
     int exact;
     double commit_available;
+    // A whole mirror larger than the device's largest allocation would be one allocation over the driver's limit, which
+    // Vulkan does not allow (NVIDIA's drivers up to 590 say 4 GiB less 2 MiB, and keep a larger host import's size only
+    // modulo 4 GiB: GitHub #94); a partial mirror's pages are allocations of their own, 64 KiB each.
+    uint64_t limit = import_limit(c);
     if (max_mb && *max_mb && n > strtoull(max_mb, NULL, 10) << 20)
         snprintf(why, sizeof why, "its %.1f MiB mirror is larger than TOTK_MIRROR_MAX_MB", n / 1048576.0);
+    else if (n > limit)
+        snprintf(why, sizeof why, "its %.1f MiB mirror would be one allocation larger than the device's largest "
+                 "(%.0f MiB)", n / 1048576.0, limit / 1048576.0);
     else if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget)
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
@@ -2420,12 +2428,6 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why);
     }
-    // One allocation larger than the device's largest works on the cards tried here (an RTX 5070 Ti: 5306 MiB); said
-    // in the log, for a lost device that follows (GitHub #94).
-    uint64_t limit = import_limit(c);
-    if (n > limit)
-        rt_log("mem: pool %#llx+%#llx: its %.1f MiB mirror is one allocation, larger than the device's largest (%.0f MiB)",
-               (unsigned long long)r->lo, (unsigned long long)r->size, n / 1048576.0, limit / 1048576.0);
     mlist_add(r);
     r->acc_sub = msub;
     r->mstate = MS_ON;
