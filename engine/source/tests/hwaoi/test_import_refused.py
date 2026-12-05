@@ -79,7 +79,10 @@ void plat_mutex_unlock(PlatMutex *m) {(void)m;}
 void plat_mutex_lock_shared(PlatMutex *m) {(void)m;}
 void plat_mutex_unlock_shared(PlatMutex *m) {(void)m;}
 static const char *refuse_mb;
-const char *cfg_get(const char *key) {return strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? NULL : refuse_mb;}   // TOTK_SHADOW_DEVICE unset
+static const char *shadow_type;
+const char *cfg_get(const char *key) {   // TOTK_SHADOW_DEVICE unset
+ return !strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? refuse_mb : !strcmp(key, "TOTK_SHADOW_TYPE") ? shadow_type : NULL;
+}
 static int guest_ok = 1;
 int mem_prepare_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return guest_ok;}
 void mem_thaw(uint64_t a, uint64_t n) {(void)a;(void)n;}
@@ -253,6 +256,15 @@ int main(void) {
  pool_t h2 = pool(MB, 0x89);
  CHECK(vk_pool_init(&h2)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+2 && vma_frees==vfrees+2);
  CHECK(n_import_failures==fails+1 && s_live_n==4);
+ // TOTK_SHADOW_TYPE: that type alone, so a short mapping there leaves no other to try
+ shadow_type="3";short_types_stub=0x8;before=shadows;vfrees=vma_frees;
+ pool_t h3 = pool(MB, 0x8a);
+ CHECK(vk_pool_init(&h3)==1 && !last->buf && shadows==before+1 && vma_frees==vfrees+1 && n_import_failures==fails+2);
+ CHECK(strstr(last_log, "has no GPU buffer"));
+ shadow_type="2";before=shadows;
+ pool_t h4 = pool(MB, 0x8b);
+ CHECK(vk_pool_init(&h4)==1 && last->buf && last_shadow_type==2 && shadows==before+1 && s_live_n==5);
+ shadow_type=NULL;
  refuse=0;short_map=UINT64_MAX;short_types_stub=0;
  // a shadow one allocation cannot hold (GitHub #93, an Arc B580; NVIDIA's 32-bit mappings): chunks of shadow_chunk
  // bound side by side to a sparse buffer, each mapped on its own; the binds go to the queue once and are waited for

@@ -1160,14 +1160,18 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     // Memory whose system memory has no room for the pool (GitHub #93).
     const char *dev = cfg_get("TOTK_SHADOW_DEVICE");
     if (dev && !strcmp(dev, "1")) ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    // TOTK_SHADOW_TYPE=<n> (a test switch): memory type n alone, to see what the driver answers for it.
+    const char *only = cfg_get("TOTK_SHADOW_TYPE");
+    uint32_t types = only && *only ? 1u << (strtoul(only, NULL, 10) & 31) : ~0u;
     uint32_t short_types = 0;   // types whose mapping came up short
     for (int tries = 0; tries < 32; tries++) {
-        ai.memoryTypeBits = ~short_types;
+        ai.memoryTypeBits = types & ~short_types;
+        if (!ai.memoryTypeBits) break;   // 0 would mean any type to VMA
         VmaAllocationInfo info;
         VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->buf, &r->salloc, &info);
         if (res != VK_SUCCESS) {
-            rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)%s", (unsigned long long)addr,
-                   (unsigned long long)n, (int)res, short_types ? " in the memory types left" : "");
+            rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d) in memory types %#x", (unsigned long long)addr,
+                   (unsigned long long)n, (int)res, ai.memoryTypeBits);
             r->buf = VK_NULL_HANDLE, r->salloc = NULL;
             return 0;
         }
@@ -1181,6 +1185,8 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
         r->buf = VK_NULL_HANDLE, r->salloc = NULL, r->smap = NULL;
         short_types |= 1u << info.memoryType;
     }
+    rt_log("vk: pool %#llx+%#llx: no memory type left for the shadow storage", (unsigned long long)addr,
+           (unsigned long long)n);
     return 0;
 }
 
