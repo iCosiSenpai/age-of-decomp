@@ -5,8 +5,8 @@ The game's 4.6 GiB pool could not be imported on an RX 6800 XT with 8 GB of syst
 draw that read it was skipped and the 3D picture stayed black. vk_pool_init, import_pool and shadow_pool are extracted
 from production source and run against inert Vulkan and VMA stubs: no GPU or game is needed. Checked: an import the
 driver takes stays an import; one it refuses gives the pool shadow storage (a host-visible copy of the guest bytes,
-logged with its memory type) and turns the shadow bookkeeping on; a refused import without room for the shadow, or a
-range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
+logged with its memory type) and turns the shadow bookkeeping on; a refused import without room for the shadow, a shadow
+whose mapping is shorter than its buffer, or a range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
 that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
 """
 from pathlib import Path
@@ -122,6 +122,14 @@ VkResult vmaCreateBuffer(VmaAllocator v, const VkBufferCreateInfo *bi, const Vma
  memset(info,0,sizeof *info);info->memoryType=2;info->size=bi->size;info->pMappedData=calloc(1,(size_t)bi->size);
  CHECK(info->pMappedData);return VK_SUCCESS;
 }
+static int vma_frees;
+void vmaDestroyBuffer(VmaAllocator v, VkBuffer b, VmaAllocation a) {(void)v;CHECK(b && a);vma_frees++;}
+static uint64_t short_map = UINT64_MAX;   // plat_mem_writable's answer when below the size asked
+uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {(void)addr;return n < short_map ? n : short_map;}
+void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *p2) {
+ (void)p;VkPhysicalDeviceMaintenance3Properties *m3=p2->pNext;
+ CHECK(m3 && m3->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);m3->maxMemoryAllocationSize=1ull<<32;
+}
 void vmaGetAllocationInfo(VmaAllocator v, VmaAllocation a, VmaAllocationInfo *info) {
  (void)v;CHECK(a);memset(info,0,sizeof *info);info->memoryType=2;
 }
@@ -172,6 +180,12 @@ int main(void) {
  pool_t f = pool(MB, 0x66);
  CHECK(vk_pool_init(&f)==1 && last->mem && !last->smap && allocs==before+1);
  refuse_mb=NULL;
+ // a shadow whose mapping is shorter than its buffer is given back before the copy faults: no GPU buffer
+ refuse=VK_ERROR_INVALID_EXTERNAL_HANDLE;short_map=MB/2;before=shadows;int vfrees=vma_frees,fails=n_import_failures;
+ pool_t h = pool(MB, 0x88);
+ CHECK(vk_pool_init(&h)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+1 && vma_frees==vfrees+1);
+ CHECK(n_import_failures==fails+1 && s_live_n==2);
+ refuse=0;short_map=UINT64_MAX;
  // shadow mode: every CPU-visible pool gets shadow storage, the driver is never asked
  shadow_on=1;before=allocs;
  pool_t g = pool(MB + 0x123, 0x77);

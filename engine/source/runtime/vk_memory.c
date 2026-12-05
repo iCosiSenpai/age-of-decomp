@@ -1108,6 +1108,25 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         return 0;
     }
     r->smap = info.pMappedData;
+    // A mapping shorter than the buffer would fault in the copy below (GitHub #93: a 5306 MiB shadow on an RTX 5070 Ti
+    // faulted in it). A large shadow's placement is logged before the copy, with the device's largest allocation.
+    uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
+    if (n >= (256ull << 20) || writable < n) {
+        VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
+        vkGetPhysicalDeviceProperties2(c->phys, &p2);
+        const VkMemoryType *t = &c->mem_props.memoryTypes[info.memoryType];
+        rt_log("vk: pool %#llx: shadow storage of %.1f MiB in memory type %u (heap %u, flags %#x), mapped at %p, %.1f MiB "
+               "of it writable; the device's largest allocation is %.1f MiB", (unsigned long long)addr, n / 1048576.0,
+               info.memoryType, t->heapIndex, (unsigned)t->propertyFlags, (void *)r->smap, writable / 1048576.0,
+               m3.maxMemoryAllocationSize / 1048576.0);
+    }
+    if (writable < n) {
+        rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used", (unsigned long long)addr);
+        vmaDestroyBuffer(c->vma, r->buf, r->salloc);
+        r->buf = VK_NULL_HANDLE, r->salloc = NULL, r->smap = NULL;
+        return 0;
+    }
     plat_mutex_lock(&gen_lock);
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);

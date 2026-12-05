@@ -554,6 +554,20 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
     return VirtualProtect((void *)(uintptr_t)addr, n, p, &old) != 0;
 }
 
+uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
+    uint64_t at = addr, end = addr + n;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery((void *)(uintptr_t)at, &mbi, sizeof mbi)) break;
+        DWORD p = mbi.Protect & 0xff;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(p == PAGE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY))
+            break;
+        at = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    }
+    return (at < end ? at : end) - addr;
+}
+
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery((void *)(uintptr_t)addr, &mbi, sizeof mbi)) {

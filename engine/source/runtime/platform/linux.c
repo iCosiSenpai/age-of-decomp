@@ -902,6 +902,11 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
     return 1;
 }
 
+uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
+    (void)addr;
+    return n;
+}
+
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     if (!pstate || addr >= PS_LIMIT) {
         *end = limit;
