@@ -35,6 +35,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   5070 Ti, 621.47) in the training field: each mode runs, and Vulkan's validation found no error with noopt and
   reconverge together. Thanks to @LeePoseidon for the runs on both drivers (#64).
 
+- The 3D picture stayed black, with only the menus and the HUD drawn, when the graphics driver refused to share the
+  game's 4.6 GB block of graphics data straight from system memory (seen on an RX 6800 XT with 8 GB of RAM and on an
+  Intel Arc B580). The game now keeps its own copy of that block in memory the graphics card can read, and keeps the
+  two in step. Checked here (RTX 5070 Ti) by making the driver's refusal happen on purpose: the picture is right, but
+  slower than a normal start (43 instead of 60 frames per second in the same scene). Not tried on a Radeon or an Arc.
+  Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
+  built again by this version.
+
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
   before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the

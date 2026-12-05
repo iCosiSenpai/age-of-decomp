@@ -124,22 +124,28 @@ VkResult VKAPI_CALL vkBindBufferMemory(VkDevice d, VkBuffer b, VkDeviceMemory m,
 void VKAPI_CALL vkFreeMemory(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a) {(void)d;(void)a;CHECK(m);mem_frees++;}
 // VMA: host-visible memory of type 2 (device-local too, as Resizable BAR) unless shadow_room is 0.
 static int shadow_room = 1, shadows;
+static uint32_t last_shadow_type, short_types_stub;   // the types whose mapping is short_map long
 VkResult vmaCreateBuffer(VmaAllocator v, const VkBufferCreateInfo *bi, const VmaAllocationCreateInfo *ai, VkBuffer *b,
                          VmaAllocation *out, VmaAllocationInfo *info) {
  (void)v;
  CHECK((ai->requiredFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
        (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && (ai->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT));
  if(!shadow_room)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ // two host-visible types, as on an RTX 5070 Ti: 3 cached (preferred), 2 uncached; memoryTypeBits 0 = any
+ uint32_t allowed = (ai->memoryTypeBits ? ai->memoryTypeBits : ~0u) & 0xc;
+ if(!allowed)return VK_ERROR_FEATURE_NOT_PRESENT;
+ uint32_t type = (allowed & 0x8) && (ai->preferredFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 3 : (allowed & 0x4) ? 2 : 3;
  shadows++;*b=(VkBuffer)(uintptr_t)(0x500+shadows);*out=(VmaAllocation)(uintptr_t)(0x700+shadows);
- memset(info,0,sizeof *info);info->memoryType=2;info->size=bi->size;info->pMappedData=calloc(1,(size_t)bi->size);
- CHECK(info->pMappedData);return VK_SUCCESS;
+ memset(info,0,sizeof *info);info->memoryType=type;info->size=bi->size;info->pMappedData=calloc(1,(size_t)bi->size);
+ CHECK(info->pMappedData);last_shadow_type=type;return VK_SUCCESS;
 }
 static int vma_frees;
 void vmaDestroyBuffer(VmaAllocator v, VkBuffer b, VmaAllocation a) {(void)v;CHECK(b && a);vma_frees++;}
 static uint64_t short_map = UINT64_MAX;   // plat_mem_writable's answer when below the size asked
 static int is_chunk(uint64_t addr) {for(int k=0;k<nchunk_alloc;k++)if(chunk_map[k]==(uint8_t *)(uintptr_t)addr)return 1;return 0;}
 uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
- uint64_t lim = is_chunk(addr) ? chunk_short : short_map; return n < lim ? n : lim;
+ uint64_t lim = is_chunk(addr) ? chunk_short : (short_types_stub >> last_shadow_type & 1) ? short_map : UINT64_MAX;
+ return n < lim ? n : lim;
 }
 static uint64_t shadow_chunk = 1ull << 30;
 void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice p, VkPhysicalDeviceFeatures *f) {
@@ -235,12 +241,19 @@ int main(void) {
  refuse_mb="0-1";
  pool_t f3 = pool(MB, 0x68);CHECK(vk_pool_init(&f3)==1 && last->mem && !last->smap && allocs==before+1);
  refuse_mb=NULL;
- // a shadow whose mapping is shorter than its buffer is given back before the copy faults: no GPU buffer
- refuse=VK_ERROR_INVALID_EXTERNAL_HANDLE;short_map=MB/2;before=shadows;int vfrees=vma_frees,fails=n_import_failures;
+ // a shadow whose mapping is shorter than its buffer is given back before the copy faults, and made again in the
+ // other host-visible type (GitHub #93: cached system memory mapped short on an RTX 5070 Ti, uncached all of it)
+ refuse=VK_ERROR_INVALID_EXTERNAL_HANDLE;short_map=MB/2;short_types_stub=0x8;before=shadows;
+ int vfrees=vma_frees,fails=n_import_failures;
  pool_t h = pool(MB, 0x88);
- CHECK(vk_pool_init(&h)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+1 && vma_frees==vfrees+1);
- CHECK(n_import_failures==fails+1 && s_live_n==3);
- refuse=0;short_map=UINT64_MAX;
+ CHECK(vk_pool_init(&h)==1 && last->buf && last->smap && last_shadow_type==2 && shadows==before+2 && vma_frees==vfrees+1);
+ CHECK(!memcmp(last->smap, h.mem, (size_t)MB) && n_import_failures==fails && s_live_n==4);
+ // short in every type: no GPU buffer
+ short_types_stub=0xc;before=shadows;vfrees=vma_frees;
+ pool_t h2 = pool(MB, 0x89);
+ CHECK(vk_pool_init(&h2)==1 && !last->buf && !last->smap && !last->salloc && shadows==before+2 && vma_frees==vfrees+2);
+ CHECK(n_import_failures==fails+1 && s_live_n==4);
+ refuse=0;short_map=UINT64_MAX;short_types_stub=0;
  // a shadow one allocation cannot hold (GitHub #93, an Arc B580; NVIDIA's 32-bit mappings): chunks of shadow_chunk
  // bound side by side to a sparse buffer, each mapped on its own; the binds go to the queue once and are waited for
  shadow_chunk=0x40000;sparse_ok=1;refuse=VK_ERROR_OUT_OF_DEVICE_MEMORY;shadow_room=0;

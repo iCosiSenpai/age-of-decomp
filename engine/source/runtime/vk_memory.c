@@ -1148,7 +1148,10 @@ static void shadow_placement(VkCtx *c, uint64_t addr, uint64_t n, uint32_t type,
            m3.maxMemoryAllocationSize / 1048576.0);
 }
 
-// One buffer, one allocation, one mapping.
+// One buffer, one allocation, one mapping. A mapping shorter than the buffer would fault in the first copy (GitHub #93:
+// on an RTX 5070 Ti with driver 621.47 a 5306 MiB shadow in cached system memory, type 3, was mapped with only its first
+// 4314 to 4794 MiB writable, varying run to run, and faulted; in uncached system memory, type 2, all of it was
+// writable): the shadow is then made again in each other host-visible type in turn.
 static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
@@ -1157,26 +1160,28 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     // Memory whose system memory has no room for the pool (GitHub #93).
     const char *dev = cfg_get("TOTK_SHADOW_DEVICE");
     if (dev && !strcmp(dev, "1")) ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    VmaAllocationInfo info;
-    VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->buf, &r->salloc, &info);
-    if (res != VK_SUCCESS) {
-        rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)", (unsigned long long)addr, (unsigned long long)n,
-               (int)res);
-        r->buf = VK_NULL_HANDLE, r->salloc = NULL;
-        return 0;
-    }
-    r->smap = info.pMappedData;
-    // A mapping shorter than the buffer would fault in the first copy (GitHub #93: on an RTX 5070 Ti with driver 621.47
-    // a 5306 MiB shadow in cached system memory was mapped with only its first 4794 MiB writable, and faulted).
-    uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
-    if (n >= (256ull << 20) || writable < n) shadow_placement(c, addr, n, info.memoryType, r->smap, writable, "");
-    if (writable < n) {
-        rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used", (unsigned long long)addr);
+    uint32_t short_types = 0;   // types whose mapping came up short
+    for (int tries = 0; tries < 32; tries++) {
+        ai.memoryTypeBits = ~short_types;
+        VmaAllocationInfo info;
+        VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->buf, &r->salloc, &info);
+        if (res != VK_SUCCESS) {
+            rt_log("vk: pool %#llx+%#llx: shadow allocation failed (%d)%s", (unsigned long long)addr,
+                   (unsigned long long)n, (int)res, short_types ? " in the memory types left" : "");
+            r->buf = VK_NULL_HANDLE, r->salloc = NULL;
+            return 0;
+        }
+        r->smap = info.pMappedData;
+        uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
+        if (n >= (256ull << 20) || writable < n) shadow_placement(c, addr, n, info.memoryType, r->smap, writable, "");
+        if (writable == n) return 1;
+        rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used",
+               (unsigned long long)addr);
         vmaDestroyBuffer(c->vma, r->buf, r->salloc);
         r->buf = VK_NULL_HANDLE, r->salloc = NULL, r->smap = NULL;
-        return 0;
+        short_types |= 1u << info.memoryType;
     }
-    return 1;
+    return 0;
 }
 
 // A sparse buffer bound to allocations of shadow_chunk bytes side by side, each mapped on its own: for a shadow that
