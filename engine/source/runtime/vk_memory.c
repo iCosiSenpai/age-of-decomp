@@ -83,6 +83,7 @@ typedef struct PoolRec {
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
+static volatile int32_t shadow_any;      // some pool has shadow storage: shadow_on, or a pool whose import failed
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
@@ -125,6 +126,8 @@ static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want
 }
 
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
+// 1 imported, 0 when the range is not valid guest memory, -1 when the driver refused it (vk_pool_init then gives the
+// pool shadow storage).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     if (shadow_on) return shadow_pool(c, r, addr, size);
     if (!p_host_props)
@@ -138,13 +141,21 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                (unsigned long long)n);
         return 0;
     }
+    // TOTK_IMPORT_REFUSE_MB (a test switch): a pool of this many MiB or more is refused as the driver refused the game's
+    // 4.6 GiB pool on an RX 6800 XT with 8 GB of system memory and on an Arc B580 (GitHub #93).
+    const char *refuse_mb = cfg_get("TOTK_IMPORT_REFUSE_MB");
+    if (refuse_mb && *refuse_mb && size >= strtoull(refuse_mb, NULL, 10) << 20) {
+        rt_log("vk: pool %#llx+%#llx: host memory import refused (TOTK_IMPORT_REFUSE_MB)", (unsigned long long)addr,
+               (unsigned long long)size);
+        return -1;
+    }
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
                                                (void *)(uintptr_t)r->import_lo, &hp)
                                 : VK_ERROR_EXTENSION_NOT_PRESENT;
     if (res != VK_SUCCESS || !hp.memoryTypeBits) {
         rt_log("vk: pool %#llx+%#llx: host pointer not importable (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
-        return 0;
+        return -1;
     }
     VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
@@ -152,7 +163,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                              .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if ((res = vkCreateBuffer(c->device, &bi, NULL, &r->buf)) != VK_SUCCESS) {
         rt_log("vk: pool %#llx: vkCreateBuffer for the import failed (%d)", (unsigned long long)addr, (int)res);
-        return 0;
+        return -1;
     }
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(c->device, r->buf, &req);
@@ -164,7 +175,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                (unsigned long long)n);
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
-        return 0;
+        return -1;
     }
     VkImportMemoryHostPointerInfoEXT im = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
@@ -178,7 +189,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
         r->mem = VK_NULL_HANDLE;
-        return 0;
+        return -1;
     }
     plat_inc32(&n_imports);
     return 1;
@@ -296,7 +307,23 @@ int vk_pool_init(pool_t *p) {
         r->kind = POOL_IMPORT;
         mem_thaw((uintptr_t)p->mem, p->size);   // the import may need write access to the pages
         ok = import_pool(c, r, (uintptr_t)p->mem, p->size);
-        if (!ok) {
+        // The driver refused the import (GitHub #93: the game's 4.6 GiB pool on an RX 6800 XT with 8 GB of system memory,
+        // VK_ERROR_INVALID_EXTERNAL_HANDLE): the pool gets shadow storage of its own, a host-visible copy kept in step as
+        // in shadow mode, which VMA places wherever a host-visible type has the room (system memory or, with Resizable
+        // BAR, video memory). Without it every draw that reads the pool was skipped and the 3D picture stayed black.
+        if (ok < 0 && !shadow_on) {
+            __atomic_store_n(&shadow_any, 1, __ATOMIC_RELEASE);
+            ok = shadow_pool(c, r, (uintptr_t)p->mem, p->size);
+            if (ok) {
+                VmaAllocationInfo si;
+                vmaGetAllocationInfo(c->vma, r->salloc, &si);
+                const VkMemoryType *t = &c->mem_props.memoryTypes[si.memoryType];
+                rt_log("vk: pool %p (flags %#x, %#llx bytes): the import was refused, so it has shadow storage instead "
+                       "(memory type %u, heap %u, flags %#x)", (void *)p->mem, p->flags, (unsigned long long)p->size,
+                       si.memoryType, t->heapIndex, (unsigned)t->propertyFlags);
+            }
+        }
+        if (ok <= 0) {
             // Not fatal for the game: the pool works for the CPU, and vk_mem_resolve reports its addresses as unbacked.
             long n = plat_inc32(&n_import_failures);
             if (n <= 8) rt_log("vk: pool %p (flags %#x, %#llx bytes) has no GPU buffer (%ld so far)", (void *)p->mem,
@@ -527,7 +554,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->cls = h->cls;
         out->pool = h->pool;
         if (h->alloc) out->alloc_offset = out->offset;
-        if (shadow_on && h->pool && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
+        if (shadow_any && h->pool && ((PoolRec *)h->pool)->smap && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
         if (resolve_check_on()) {
             VkMemSpan s;
             if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
@@ -1051,7 +1078,8 @@ static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
 // - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending) and
 //   reports it at the fence (vk_gpu_written), which copies those bytes back into guest memory. Until then the CPU
 //   copies skip them: a page the CPU and the GPU both write keeps the GPU's bytes.
-// TOTK_SHADOW=1/0 forces the mode on or off; the default is on for Linux.
+// TOTK_SHADOW=1/0 forces the mode on or off; the default is on for Linux. Without the mode, a pool whose import the
+// driver refuses gets shadow storage alone (vk_pool_init, GitHub #93).
 typedef struct { uint64_t lo, hi; } SRange;
 static PlatMutex shadow_lock = PLAT_MUTEX_INIT;   // after pool_lock; before gen_lock
 static PoolRec **stouch;                          // shadow_lock: pools resolved since the last sync
@@ -1164,7 +1192,7 @@ static void shadow_sync_pool(PoolRec *r) {
 }
 
 void vk_mem_shadow_sync(void) {
-    if (!shadow_on) return;
+    if (!__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE)) return;
     uint64_t t0 = qpc();
     plat_mutex_lock(&shadow_lock);
     if (nstouch) {
@@ -1179,7 +1207,7 @@ void vk_mem_shadow_sync(void) {
 }
 
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
-    if (!shadow_on || !size) return;
+    if (!__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE) || !size) return;
     plat_mutex_lock(&shadow_lock);
     if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
     spend[nspend++] = (SRange){addr, addr + size};
@@ -1187,7 +1215,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    if (shadow_on && size) {
+    if (__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE) && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
@@ -1206,7 +1234,7 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
 }
 
 static void shadow_log(uint64_t frame) {
-    if (!shadow_on) return;
+    if (!__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE)) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
            "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
@@ -1422,6 +1450,7 @@ static void mirror_mode(int discrete) {
 #else
     shadow_on = !sh || !*sh || strcmp(sh, "0");
 #endif
+    shadow_any = shadow_on;
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (TOTK_SHADOW)" : "");
     rt_log("mem: mode %s (%s): %s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
