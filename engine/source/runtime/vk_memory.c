@@ -1166,8 +1166,8 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
         return 0;
     }
     r->smap = info.pMappedData;
-    // A mapping shorter than the buffer would fault in the first copy (GitHub #93: NVIDIA's Windows driver maps host
-    // memory of 4 GiB or more truncated to its low 32 bits, and a 5306 MiB shadow faulted 1210 MiB in).
+    // A mapping shorter than the buffer would fault in the first copy (GitHub #93: on an RTX 5070 Ti with driver 621.47
+    // a 5306 MiB shadow in cached system memory was mapped with only its first 4794 MiB writable, and faulted).
     uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
     if (n >= (256ull << 20) || writable < n) shadow_placement(c, addr, n, info.memoryType, r->smap, writable, "");
     if (writable < n) {
@@ -1180,8 +1180,9 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
 }
 
 // A sparse buffer bound to allocations of shadow_chunk bytes side by side, each mapped on its own: for a shadow that
-// one allocation cannot hold or map (GitHub #93: the 4.6 GiB pool on an Arc B580, whose driver refused it as one block,
-// and NVIDIA's 32-bit truncated mappings). The binds are done once, here, and waited for.
+// one allocation cannot hold or map (GitHub #93: the 4.6 GiB pool on an Arc B580, whose driver refused its import,
+// and NVIDIA's short mapping above; NVIDIA's sparse buffers take only device-local memory, so not there). The binds
+// are done once, here, and waited for.
 static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     VkPhysicalDeviceFeatures f;
     vkGetPhysicalDeviceFeatures(c->phys, &f);   // vk_device.c enables every supported feature
