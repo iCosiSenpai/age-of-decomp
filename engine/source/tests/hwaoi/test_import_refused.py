@@ -9,6 +9,9 @@ logged with its memory type) and turns the shadow bookkeeping on; a shadow one a
 chunks bound side by side to a sparse buffer, each mapped on its own, with the guest bytes in place; a refused import without room for the shadow, a shadow
 whose mapping is shorter than its buffer, or a range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
 that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
+A pool larger than the device's largest allocation is imported in parts that overlap by half (GitHub #94), each part
+its own buffer and memory at most that size, at the right guest address; a part the driver refuses gives back the parts
+made before it and the pool gets shadow storage; TOTK_IMPORT_PART_MB=0 imports it whole.
 """
 from pathlib import Path
 import platform
@@ -34,7 +37,8 @@ def between(text, start, end):
 def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "} PoolRec;")
-    names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static int import_pool(",
+    names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static uint64_t import_limit(",
+             "static uint32_t import_layout(", "static int import_range(", "static int import_pool(",
              "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
              "static int type_uncached(", "static void shadow_placement(",
              "static int shadow_single(", "static int shadow_chunked(",
@@ -85,8 +89,10 @@ void plat_mutex_lock_shared(PlatMutex *m) {(void)m;}
 void plat_mutex_unlock_shared(PlatMutex *m) {(void)m;}
 static const char *refuse_mb;
 static const char *shadow_type;
+static const char *part_mb;
 const char *cfg_get(const char *key) {   // TOTK_SHADOW_DEVICE unset
- return !strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? refuse_mb : !strcmp(key, "TOTK_SHADOW_TYPE") ? shadow_type : NULL;
+ return !strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? refuse_mb : !strcmp(key, "TOTK_SHADOW_TYPE") ? shadow_type :
+        !strcmp(key, "TOTK_IMPORT_PART_MB") ? part_mb : NULL;
 }
 static int guest_ok = 1;
 int mem_prepare_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return guest_ok;}
@@ -99,6 +105,8 @@ static void index_put(PoolRec *r) {last = r;}
 static int alloc_physical(VkCtx *c, PoolRec *r) {(void)c;(void)r;CHECK(0);return 0;}
 // The driver: host pointers importable into type 0; vkAllocateMemory answers refuse (0: success).
 static VkResult refuse; static int allocs, mem_frees, buffers, buffer_frees;
+static int refuse_from = -1;   // the allocations from this count on are refused (a part of an import)
+static uint64_t import_at[16], import_n[16];   // each import's host pointer and size
 static VkResult VKAPI_CALL host_props(VkDevice d, VkExternalMemoryHandleTypeFlagBits t, const void *p,
                                        VkMemoryHostPointerPropertiesEXT *out) {
  (void)d;(void)t;(void)p;out->memoryTypeBits=1;return VK_SUCCESS;
@@ -122,9 +130,12 @@ void VKAPI_CALL vkGetBufferMemoryRequirements(VkDevice d, VkBuffer b, VkMemoryRe
 }
 VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a,
                                      VkDeviceMemory *m) {
- (void)d;(void)a;CHECK(ai->pNext);allocs++;
+ (void)d;(void)a;CHECK(ai->pNext);
+ const VkImportMemoryHostPointerInfoEXT *im=ai->pNext;
+ import_at[allocs%16]=(uint64_t)(uintptr_t)im->pHostPointer;import_n[allocs%16]=ai->allocationSize;allocs++;
  if(refuse)return refuse;
- *m=(VkDeviceMemory)(uintptr_t)0x900;return VK_SUCCESS;
+ if(refuse_from>=0 && allocs>refuse_from)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ *m=(VkDeviceMemory)(uintptr_t)(0x900+allocs);return VK_SUCCESS;
 }
 VkResult VKAPI_CALL vkBindBufferMemory(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize o) {
  (void)d;(void)b;(void)m;(void)o;return VK_SUCCESS;
@@ -321,6 +332,35 @@ int main(void) {
  pool_t g = pool(MB + 0x123, 0x77);
  CHECK(vk_pool_init(&g)==1 && last->smap && allocs==before && last->import_hi==(uintptr_t)g.mem+MB+0x1000);
  CHECK(!memcmp(last->smap, g.mem, (size_t)(MB + 0x123)));
+ shadow_on=0;
+ // larger than the device's largest allocation (1 MiB here): 2.5 MiB in 4 parts of 1 MiB, one every 512 KiB, each
+ // imported from its own guest address; the last one ends at the pool's end (GitHub #94)
+ part_mb="1";before=allocs;int bufs=buffers;
+ const uint64_t PN = 2*MB + MB/2;
+ pool_t x = pool(PN, 0x31);
+ CHECK(vk_pool_init(&x)==1 && last->kind==POOL_IMPORT && last->nx==4 && last->xlen==MB && last->xstride==MB/2);
+ CHECK(allocs==before+4 && buffers==bufs+4 && last->buf==last->xbuf[0] && last->mem==last->xmem[0] && !last->smap);
+ for (int k = 0; k < 4; k++) {
+  CHECK(import_at[(before+k)%16]==(uintptr_t)x.mem+(uint64_t)k*(MB/2) && import_n[(before+k)%16]==MB);
+  for (int j = 0; j < k; j++) CHECK(last->xbuf[j]!=last->xbuf[k] && last->xmem[j]!=last->xmem[k]);
+ }
+ CHECK(strstr(last_log,"imported in 4 parts of up to 1 MiB, one every 0 MiB") || strstr(last_log,"imported in 4 parts of up to 1 MiB, one every 1 MiB"));
+ // a last part shorter than the others: 2.25 MiB in 4 parts, the last one 768 KiB
+ before=allocs;
+ pool_t x2 = pool(2*MB + MB/4, 0x32);
+ CHECK(vk_pool_init(&x2)==1 && last->nx==4 && import_n[(before+3)%16]==MB*3/4 && import_n[(before+2)%16]==MB);
+ // the driver refuses the third part: the two made are given back, and the pool gets shadow storage
+ before=allocs;frees=buffer_frees;int mfrees=mem_frees;refuse_from=allocs+2;
+ pool_t x3 = pool(PN, 0x33);
+ CHECK(vk_pool_init(&x3)==1 && !last->nx && last->smap && last->salloc && allocs==before+3);
+ CHECK(mem_frees==mfrees+2 && buffer_frees==frees+3 && !memcmp(last->smap, x3.mem, (size_t)PN));
+ refuse_from=-1;
+ // within the limit, or TOTK_IMPORT_PART_MB=0: one import, as before
+ part_mb="3";before=allocs;
+ pool_t x4 = pool(PN, 0x34);CHECK(vk_pool_init(&x4)==1 && !last->nx && last->mem && allocs==before+1 && import_n[before%16]==PN);
+ part_mb="0";before=allocs;
+ pool_t x5 = pool(PN, 0x35);CHECK(vk_pool_init(&x5)==1 && !last->nx && allocs==before+1);
+ part_mb=NULL;
  puts("import refusal checks passed");return 0;
 }
 '''

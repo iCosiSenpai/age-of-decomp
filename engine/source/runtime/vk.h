@@ -87,9 +87,12 @@ void vk_device_fault_report(VkResult r);
 // codes bracket the work that hung. Without the extension every call returns at once.
 // VK_CRUMB_QUADS / _QUADS_END bracket a batch of GPU QUADS conversions (vk_quad.c, with draw crumbs only); their
 // number is the draw or dispatch recorded before the batch. VK_CRUMB_DISPATCH marks the game's compute dispatches with
-// draw crumbs on: they are numbered with the draws, in one sequence.
+// draw crumbs on: they are numbered with the draws, in one sequence. VK_CRUMB_MIRROR / _MIRROR_END bracket the copies of
+// guest memory into the pools' mirrors that go to the queue right before a part of a submission (vk_sync.c prologue),
+// numbered with the submission's value (GitHub #94: a lost device after an upload batch and before the next part).
 enum { VK_CRUMB_SUBMIT = 1, VK_CRUMB_SUBMIT_END, VK_CRUMB_UPLOAD, VK_CRUMB_UPLOAD_END, VK_CRUMB_ASTC, VK_CRUMB_PRESENT,
-       VK_CRUMB_PRESENT_END, VK_CRUMB_DRAW, VK_CRUMB_QUADS, VK_CRUMB_QUADS_END, VK_CRUMB_DISPATCH };
+       VK_CRUMB_PRESENT_END, VK_CRUMB_DRAW, VK_CRUMB_QUADS, VK_CRUMB_QUADS_END, VK_CRUMB_DISPATCH, VK_CRUMB_MIRROR,
+       VK_CRUMB_MIRROR_END };
 void vk_crumbs_init(VkCtx *c);       // after the allocator exists
 void vk_crumbs_release(void);
 // Records crumb kind with number n (a timeline value, a batch number; the low 28 bits are kept) into cb. Only the

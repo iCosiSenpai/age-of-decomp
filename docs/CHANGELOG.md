@@ -34,27 +34,38 @@ logs to find and fix problems: please report what you see, with the newest `game
   or `skip` (its work left out, a test only), alone or joined with +. Without them nothing changes. Checked here (RTX
   5070 Ti, 621.47) in the training field: each mode runs, and Vulkan's validation found no error with noopt and
   reconverge together. Thanks to @LeePoseidon for the runs on both drivers (#64).
-
 - The 3D picture stayed black, with only the menus and subtitles drawn, when the graphics driver refused to share the
   game's largest block of graphics data (about 5 GB) straight from system memory (seen on an RX 6800 XT with 8 GB of RAM
   and on an Intel Arc B580). The game now keeps its own copy of that block in memory the graphics card can read, and
   keeps the two in step. Checked here (RTX 5070 Ti) by making the driver's refusal happen on purpose: the picture is
   right, and the game runs at 60 frames per second there, as it does in a normal start. Not tried on a Radeon or an Arc.
   Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
-  built again by this version.  ### Game - When a file of the game's data fails its check (SHA-256) the first time it is
-  opened, the game now reads it again before stopping. A right second read was one bad read, and the game plays on.
-  Otherwise the message says where the file came from and what to do: copy the .nup again from your dump, build the game
-  again, or check the drive when every read gives other bytes. Until now it stopped with only the file's name. Thanks to
-  a player on RecompLauncher (2026-12-03). - A second cheat, off by default: Infinite health (Game settings, in the
-  launcher and in RecompLauncher; it takes effect when the game starts again). The characters of your team, the one you
-  play and your partner, keep all their hearts in battle: hits still land and enemies fall as before. Checked here in a
-  story battle among enemies that took hearts away with the cheat off: with it on, both characters stayed full for
-  minutes, with either one played, while the enemies were defeated as usual. Thanks to @GiseleLafontaine for the request
-  (#65). It needs the game built again by this version. - A third cheat, off by default: Infinite battery (Game
-  settings, in the launcher and in RecompLauncher; it takes effect when the game starts again). Placing a Zonai device
-  leaves the battery's cells as they are. Checked here in a story battle: with the cheat on, four fire devices placed
-  one after the other left the battery full; with it off, two of them took it from 900 to 542 (three cells are 900).
-  Thanks to @GiseleLafontaine for the request (#65). It needs the game built again by this version.
+  built again by this version.
+- On GeForce GTX 10 cards the game stopped with code 70 a few seconds after the logo: the graphics card was lost. The
+  game shared its largest block of graphics data (about 5 GB) with the graphics driver in one piece, larger than the
+  largest piece the driver says it takes (4 GB on Windows). Developers on NVIDIA's forum report that its Windows driver
+  then keeps only the part of such a piece past 4 GB, which fits the logs: the card wrote to an address with nothing
+  there (#26), or was lost right before a part of its work where that block is copied into video memory (#94). The block is now shared in parts within the driver's limit.
+  Checked here (RTX 5070 Ti) that the game plays with the block in parts, also with much smaller parts on purpose; not
+  tried on a GTX 10 card. Thanks to @Water952 (#94) and @RTFerraz (#26). It needs the game built again by this version.
+
+### Game
+- When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
+  before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the
+  file came from and what to do: copy the .nup again from your dump, build the game again, or check the drive when every
+  read gives other bytes. Until now it stopped with only the file's name. Thanks to a player on RecompLauncher
+  (2026-12-03).
+- A second cheat, off by default: Infinite health (Game settings, in the launcher and in RecompLauncher; it takes effect
+  when the game starts again). The characters of your team, the one you play and your partner, keep all their hearts in
+  battle: hits still land and enemies fall as before. Checked here in a story battle among enemies that took hearts
+  away with the cheat off: with it on, both characters stayed full for minutes, with either one played, while the
+  enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65). It needs the game built again by
+  this version.
+- A third cheat, off by default: Infinite battery (Game settings, in the launcher and in RecompLauncher; it takes effect
+  when the game starts again). Placing a Zonai device leaves the battery's cells as they are. Checked here in a story
+  battle: with the cheat on, four fire devices placed one after the other left the battery full; with it off, two of
+  them took it from 900 to 542 (three cells are 900). Thanks to @GiseleLafontaine for the request (#65). It needs the
+  game built again by this version.
 
 ### Controllers
 - The tutorials' pictures show the ZL and ZR of the controller you use, or your keys, in place of the Switch's: the
@@ -63,6 +74,10 @@ logs to find and fix problems: please report what you see, with the newest `game
   drawing them with the game's own code on the pictures for an Xbox and a PlayStation pad and the keyboard; not seen
   in the game yet. Thanks to a player on RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
   It needs the game built again by this version.
+
+### Launcher
+- Choosing on the Controls page the device another player already has now gives that player Automatic, as the "Use as
+  player" buttons do. The game gives a device both players name to player 1 alone, so player 2 was left without one.
 
 ## 0.4.1 (2026-12-04)
 
