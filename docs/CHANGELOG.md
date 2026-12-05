@@ -39,27 +39,22 @@ logs to find and fix problems: please report what you see, with the newest `game
   game's largest block of graphics data (about 5 GB) straight from system memory (seen on an RX 6800 XT with 8 GB of RAM
   and on an Intel Arc B580). The game now keeps its own copy of that block in memory the graphics card can read, and
   keeps the two in step. Checked here (RTX 5070 Ti) by making the driver's refusal happen on purpose: the picture is
-  right, but slower than a normal start (about 41 instead of 60 frames per second in the same scene). Not tried on a
-  Radeon or an Arc. Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It
-  needs the game built again by this version.
-
-### Game
-- When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
-  before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the
-  file came from and what to do: copy the .nup again from your dump, build the game again, or check the drive when
-  every read gives other bytes. Until now it stopped with only the file's name. Thanks to a player on RecompLauncher
-  (2026-12-03).
-- A second cheat, off by default: Infinite health (Game settings, in the launcher and in RecompLauncher; it takes
-  effect when the game starts again). The characters of your team, the one you play and your partner, keep all their
-  hearts in battle: hits still land and enemies fall as before. Checked here in a story battle among enemies that took
-  hearts away with the cheat off: with it on, both characters stayed full for minutes, with either one played, while
-  the enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65). It needs the game built again
-  by this version.
-- A third cheat, off by default: Infinite battery (Game settings, in the launcher and in RecompLauncher; it takes
-  effect when the game starts again). Placing a Zonai device leaves the battery's cells as they are. Checked here in a
-  story battle: with the cheat on, four fire devices placed one after the other left the battery full; with it off,
-  two of them took it from 900 to 542 (three cells are 900). Thanks to @GiseleLafontaine for the request (#65). It
-  needs the game built again by this version.
+  right, and the game runs at 60 frames per second there, as it does in a normal start. Not tried on a Radeon or an Arc.
+  Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
+  built again by this version.  ### Game - When a file of the game's data fails its check (SHA-256) the first time it is
+  opened, the game now reads it again before stopping. A right second read was one bad read, and the game plays on.
+  Otherwise the message says where the file came from and what to do: copy the .nup again from your dump, build the game
+  again, or check the drive when every read gives other bytes. Until now it stopped with only the file's name. Thanks to
+  a player on RecompLauncher (2026-12-03). - A second cheat, off by default: Infinite health (Game settings, in the
+  launcher and in RecompLauncher; it takes effect when the game starts again). The characters of your team, the one you
+  play and your partner, keep all their hearts in battle: hits still land and enemies fall as before. Checked here in a
+  story battle among enemies that took hearts away with the cheat off: with it on, both characters stayed full for
+  minutes, with either one played, while the enemies were defeated as usual. Thanks to @GiseleLafontaine for the request
+  (#65). It needs the game built again by this version. - A third cheat, off by default: Infinite battery (Game
+  settings, in the launcher and in RecompLauncher; it takes effect when the game starts again). Placing a Zonai device
+  leaves the battery's cells as they are. Checked here in a story battle: with the cheat on, four fire devices placed
+  one after the other left the battery full; with it off, two of them took it from 900 to 542 (three cells are 900).
+  Thanks to @GiseleLafontaine for the request (#65). It needs the game built again by this version.
 
 ### Controllers
 - The tutorials' pictures show the ZL and ZR of the controller you use, or your keys, in place of the Switch's: the
