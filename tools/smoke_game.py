@@ -99,34 +99,56 @@ log_path = out / "logs" / f"game-smoke-{a.name}.log"
 log = open(log_path, "wb")
 p = subprocess.Popen([str(binary / "hwaoi.exe"), "--play-experimental"], cwd=binary, env=env, stdin=subprocess.DEVNULL,
                      stdout=log, stderr=subprocess.STDOUT, creationflags=0x08000000 | 0x00000200)
-start = time.time()
-seq = 1   # the baseline written above
-frames = 0
-while time.time() - start < a.timeout and p.poll() is None:
-    time.sleep(1)
-    while presses and time.time() - start >= presses[0][0]:
-        seq += 1
-        _, mask, axes, ms = presses.pop(0)
-        tmp = feed.with_name(f"feed.{os.getpid()}.tmp")
-        tmp.write_text(f"{seq} {mask:x} {axes[0]} {axes[1]} {axes[2]} {axes[3]} {ms} 0 0 0\n", encoding="ascii")
-        os.replace(tmp, feed)
-    text = log_path.read_bytes().decode("utf-8", "replace")
-    found = re.findall(r"present=(\d+)", text)
-    frames = int(found[-1]) if found else 0
-    if frames >= a.frames and not presses:
-        break
-elapsed = time.time() - start
-closed = "it ended by itself"
-if p.poll() is None:
+def put_feed(line: str) -> None:
+    # The game opens the feed to read it every frame, and Windows refuses to replace a file another process has open
+    # (WinError 5): try again for up to two seconds, as the game closes it right after its read.
+    tmp = feed.with_name(f"feed.{os.getpid()}.tmp")
+    tmp.write_text(line, encoding="ascii")
+    for attempt in range(100):
+        try:
+            os.replace(tmp, feed)
+            return
+        except PermissionError:
+            if attempt == 99:
+                raise
+            time.sleep(0.02)
+
+
+def close_game() -> str:
+    if p.poll() is not None:
+        return "it ended by itself"
     # Close by the window, as a player does; the game then writes its exit lines.
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     f"$p = Get-Process -Id {p.pid} -ErrorAction SilentlyContinue; if ($p) {{ [void]$p.CloseMainWindow() }}"],
                    capture_output=True)
     try:
         p.wait(60)
-        closed = "closed by its window"
+        return "closed by its window"
     except subprocess.TimeoutExpired:
-        closed = "STILL RUNNING after the close request"
+        return "STILL RUNNING after the close request"
+
+
+start = time.time()
+seq = 1   # the baseline written above
+frames = 0
+try:
+    while time.time() - start < a.timeout and p.poll() is None:
+        time.sleep(1)
+        while presses and time.time() - start >= presses[0][0]:
+            seq += 1
+            _, mask, axes, ms = presses.pop(0)
+            put_feed(f"{seq} {mask:x} {axes[0]} {axes[1]} {axes[2]} {axes[3]} {ms} 0 0 0\n")
+        text = log_path.read_bytes().decode("utf-8", "replace")
+        found = re.findall(r"present=(\d+)", text)
+        frames = int(found[-1]) if found else 0
+        if frames >= a.frames and not presses:
+            break
+except BaseException:
+    # An error of this script (or Ctrl+C) never leaves the game running behind the others' windows.
+    print(f"{a.name}: stopped by an error, the game {close_game()}", file=sys.stderr)
+    raise
+elapsed = time.time() - start
+closed = close_game()
 log.close()
 text = log_path.read_bytes().decode("utf-8", "replace")
 print(f"{a.name}: {frames} frames in {elapsed:.0f} s, {closed}, exit code {p.returncode}, log {log_path}")
