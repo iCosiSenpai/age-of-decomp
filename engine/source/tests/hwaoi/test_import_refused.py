@@ -66,8 +66,8 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void grow(void **arr, int *cap, size_t elem) {
  *cap = *cap ? *cap * 2 : 16; *arr = realloc(*arr, (size_t)*cap * elem); CHECK(*arr);
 }
-static char last_log[512]; static int logs;
-void rt_log(const char *fmt, ...) {va_list a;va_start(a,fmt);vsnprintf(last_log,sizeof last_log,fmt,a);va_end(a);logs++;}
+static char last_log[512];
+void rt_log(const char *fmt, ...) {va_list a;va_start(a,fmt);vsnprintf(last_log,sizeof last_log,fmt,a);va_end(a);}
 void rt_fatal(const char *fmt, ...) {va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);exit(2);}
 void plat_mutex_lock(PlatMutex *m) {(void)m;}
 void plat_mutex_unlock(PlatMutex *m) {(void)m;}
@@ -127,7 +127,8 @@ void vmaGetAllocationInfo(VmaAllocator v, VmaAllocation a, VmaAllocationInfo *in
 }
 ''' + code + r'''
 static pool_t pool(uint64_t size, unsigned char fill) {
- uint8_t *m = aligned_alloc(0x1000, (size_t)size); CHECK(m); memset(m, fill, (size_t)size);
+ uint8_t *base = malloc((size_t)size + 0x1000); CHECK(base);   // never freed; page aligned below
+ uint8_t *m = (uint8_t *)(((uintptr_t)base + 0xfff) & ~(uintptr_t)0xfff); memset(m, fill, (size_t)size);
  m[size - 1] = (uint8_t)(fill + 1);
  pool_t p; memset(&p, 0, sizeof p); p.flags = 0xa2; p.mem = m; p.size = size; return p;
 }
