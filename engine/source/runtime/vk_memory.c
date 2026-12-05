@@ -1120,6 +1120,19 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                "of it writable; the device's largest allocation is %.1f MiB", (unsigned long long)addr, n / 1048576.0,
                info.memoryType, t->heapIndex, (unsigned)t->propertyFlags, (void *)r->smap, writable / 1048576.0,
                m3.maxMemoryAllocationSize / 1048576.0);
+        // Which memory types a sparse buffer of this size could be bound to (smaller allocations bound side by side).
+        VkPhysicalDeviceFeatures f;
+        vkGetPhysicalDeviceFeatures(c->phys, &f);
+        VkBufferCreateInfo sbi = bi;
+        sbi.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
+        VkBuffer sb;
+        if (f.sparseBinding && vkCreateBuffer(c->device, &sbi, NULL, &sb) == VK_SUCCESS) {
+            VkMemoryRequirements sreq;
+            vkGetBufferMemoryRequirements(c->device, sb, &sreq);
+            vkDestroyBuffer(c->device, sb, NULL);
+            rt_log("vk: pool %#llx: a sparse buffer of that size takes memory types %#x in pages of %llu KiB",
+                   (unsigned long long)addr, sreq.memoryTypeBits, (unsigned long long)(sreq.alignment >> 10));
+        }
     }
     if (writable < n) {
         rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used", (unsigned long long)addr);

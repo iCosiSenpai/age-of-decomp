@@ -126,6 +126,7 @@ static int vma_frees;
 void vmaDestroyBuffer(VmaAllocator v, VkBuffer b, VmaAllocation a) {(void)v;CHECK(b && a);vma_frees++;}
 static uint64_t short_map = UINT64_MAX;   // plat_mem_writable's answer when below the size asked
 uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {(void)addr;return n < short_map ? n : short_map;}
+void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice p, VkPhysicalDeviceFeatures *f) {(void)p;memset(f,0,sizeof *f);}
 void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *p2) {
  (void)p;VkPhysicalDeviceMaintenance3Properties *m3=p2->pNext;
  CHECK(m3 && m3->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);m3->maxMemoryAllocationSize=1ull<<32;
