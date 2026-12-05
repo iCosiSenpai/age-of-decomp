@@ -12,12 +12,12 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Graphics
 - DLSS, DLAA, FSR 3 and 4 and NVIDIA frame generation work again. In 0.4.0 and 0.4.1 they never ran: the log said they
   were ready, but the game's own upscale of the smaller picture was shown, blurry with grainy, jagged edges, and frame
-  generation added no frames. The game found the end of its 3D scene by a fingerprint of a translated shader, and 0.4.0's shader
-  translator changed that fingerprint; it now finds it by the game's own name of that shader, which no translator
-  change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation 2x ran
-  again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs the game
-  built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine (#82), and to
-  @jmancometh777, whose log showed that FSR did not run either (#83).
+  generation added no frames. The game found the end of its 3D scene by a fingerprint of a translated shader, and
+  0.4.0's shader translator changed that fingerprint; it now finds it by the game's own name of that shader, which no
+  translator change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation
+  2x ran again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs
+  the game built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine
+  (#82), and to @jmancometh777, whose log showed that FSR did not run either (#83).
 - Fewer long freezes the first time a move or an effect is used after an update or a new graphics driver. The game
   prepares its compute shaders when it loads them, minutes before a battle uses them, but it guessed only one of the
   two ways some of them are used: 11 of the 30 largest, which take the graphics driver up to 8 seconds each, were then
@@ -42,12 +42,15 @@ logs to find and fix problems: please report what you see, with the newest `game
   Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
   built again by this version.
 - On GeForce GTX 10 cards the game stopped with code 70 a few seconds after the logo: the graphics card was lost. The
-  game shared its largest block of graphics data (about 5 GB) with the graphics driver in one piece, larger than the
-  largest piece the driver says it takes (4 GB on Windows). Developers on NVIDIA's forum report that its Windows driver
-  then keeps only the part of such a piece past 4 GB, which fits the logs: the card wrote to an address with nothing
-  there (#26), or was lost right before a part of its work where that block is copied into video memory (#94). The block is now shared in parts within the driver's limit.
-  Checked here (RTX 5070 Ti) that the game plays with the block in parts, also with much smaller parts on purpose; not
-  tried on a GTX 10 card. Thanks to @Water952 (#94) and @RTFerraz (#26). It needs the game built again by this version.
+  game shared its largest block of graphics data (about 5 GB) with the graphics driver in one piece, and kept its copy
+  of that block in video memory in one piece too, both larger than the largest piece the driver says it takes: 4 GB on
+  NVIDIA's drivers up to 590, as the 580 drivers of GTX 10 cards. Developers report that such a driver then keeps only
+  the part of a shared piece past 4 GB, which fits the logs: the card wrote to an address with nothing there (#26), or
+  was lost right before a part of its work where that block is copied into video memory (#94). The block is now shared
+  in parts within the driver's limit, and its copy in video memory is made of small pages. Checked here (RTX 5070 Ti,
+  whose driver gives no limit, so nothing changes there) with the limit set to 4 GB on purpose, and to much smaller
+  parts: the picture is right, at the same frame rate. Not tried on a GTX 10 card. Thanks to @Water952 (#94) and
+  @RTFerraz (#26). It needs the game built again by this version.
 
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
