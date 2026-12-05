@@ -11,6 +11,7 @@ whose mapping is shorter than its buffer, or a range that is not guest memory, l
 that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
 """
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,8 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "} PoolRec;")
     names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static int import_pool(",
-             "static uint8_t *shadow_at(", "static void shadow_move(", "static void shadow_placement(",
+             "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
+             "static int type_uncached(", "static void shadow_placement(",
              "static int shadow_single(", "static int shadow_chunked(",
              "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(",
              "void vk_mem_gpu_pending(")
@@ -46,6 +48,9 @@ def source():
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#endif
 #include "vk.h"
 #include "host.h"
 #include "nvn_api.h"
@@ -190,7 +195,7 @@ void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDev
  CHECK(m3 && m3->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);m3->maxMemoryAllocationSize=1ull<<32;
 }
 void vmaGetAllocationInfo(VmaAllocator v, VmaAllocation a, VmaAllocationInfo *info) {
- (void)v;CHECK(a);memset(info,0,sizeof *info);info->memoryType=2;
+ (void)v;CHECK(a);memset(info,0,sizeof *info);info->memoryType=last_shadow_type;
 }
 ''' + code + r'''
 static pool_t pool(uint64_t size, unsigned char fill) {
@@ -201,11 +206,13 @@ static pool_t pool(uint64_t size, unsigned char fill) {
 }
 int main(void) {
  ctx.device=(VkDevice)(uintptr_t)0x10;ctx.vma=(VmaAllocator)(uintptr_t)0x20;ctx.min_imported_host_alignment=0x1000;
- ctx.mem_props.memoryTypeCount=3;ctx.mem_props.memoryHeapCount=2;
+ ctx.mem_props.memoryTypeCount=4;ctx.mem_props.memoryHeapCount=2;
  ctx.mem_props.memoryTypes[0]=(VkMemoryType){VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0};
  ctx.mem_props.memoryTypes[1]=(VkMemoryType){VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,1};
  ctx.mem_props.memoryTypes[2]=(VkMemoryType){VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|
                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,1};
+ ctx.mem_props.memoryTypes[3]=(VkMemoryType){VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|
+                                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT,0};
  const uint64_t MB = 1ull << 20;
  // an import the driver takes: no shadow, no shadow bookkeeping
  pool_t a = pool(MB, 0x11);
@@ -220,7 +227,8 @@ int main(void) {
  CHECK(buffer_frees==frees+1 && mem_frees==0 && shadows==1 && n_imports==2 && n_import_failures==0);
  CHECK(last->import_lo==(uintptr_t)b.mem && last->import_hi==(uintptr_t)b.mem+MB && last->sgen==gen_now);
  CHECK(!memcmp(last->smap, b.mem, (size_t)MB) && s_live_n==1 && s_live_bytes==(int64_t)MB);
- CHECK(shadow_any==1 && strstr(last_log,"the import was refused, so it has shadow storage instead (memory type 2, heap 1, flags 0x7)"));
+ CHECK(shadow_any==1 && !last->swc &&
+       strstr(last_log,"the import was refused, so it has shadow storage instead (memory type 3, heap 0, flags 0xe)"));
  vk_mem_gpu_pending((uintptr_t)b.mem, 64);CHECK(nspend==1 && spend[0].lo==(uintptr_t)b.mem && spend[0].hi==(uintptr_t)b.mem+64);
  // an Arc B580's answer, with no room for the shadow either: no GPU buffer, as before the fix
  refuse=VK_ERROR_OUT_OF_DEVICE_MEMORY;shadow_room=0;
@@ -251,6 +259,16 @@ int main(void) {
  pool_t h = pool(MB, 0x88);
  CHECK(vk_pool_init(&h)==1 && last->buf && last->smap && last_shadow_type==2 && shadows==before+2 && vma_frees==vfrees+1);
  CHECK(!memcmp(last->smap, h.mem, (size_t)MB) && n_import_failures==fails && s_live_n==4);
+ // uncached memory is read back with streaming loads where the compiler has SSE4.1: the same bytes, any alignment
+ CHECK(last->swc && strstr(last_log,"(memory type 2, heap 1, flags 0x7)"));
+ for (int i = 0; i < 8192; i++) last->smap[i] = (uint8_t)(i * 13 + 5);
+ static const uint64_t at[][2] = {{0, 8192}, {3, 5000}, {0x11, 127}, {0x40, 128}, {0x7f1, 0x7f1}, {4095, 1}};
+ for (int t = 0; t < 6; t++) {
+  memset(h.mem, 0xee, 8192);
+  shadow_move(last, (uintptr_t)h.mem + at[t][0], at[t][1], 1);
+  for (uint64_t i = 0; i < 8192; i++)
+   CHECK(h.mem[i]==(i >= at[t][0] && i < at[t][0] + at[t][1] ? (uint8_t)(i * 13 + 5) : 0xee));
+ }
  // short in every type: no GPU buffer
  short_types_stub=0xc;before=shadows;vfrees=vma_frees;
  pool_t h2 = pool(MB, 0x89);
@@ -314,10 +332,13 @@ class ImportRefusedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hwaoi-import-refused-") as folder:
             path = Path(folder) / "fixture.c"
             path.write_text(source(), encoding="utf-8")
-            for opt in ("-O0", "-O2"):
-                with self.subTest(opt=opt):
-                    executable = Path(folder) / f"fixture{opt}.exe"
-                    compiled = subprocess.run([str(CC), opt, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+            opts = [["-O0"], ["-O2"]]
+            if platform.machine().lower() in ("x86_64", "amd64"):
+                opts.append(["-O2", "-msse4.1"])   # copy_from_wc's streaming loads
+            for opt in opts:
+                with self.subTest(opt=" ".join(opt)):
+                    executable = Path(folder) / f"fixture{''.join(opt)}.exe"
+                    compiled = subprocess.run([str(CC), *opt, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                                                "-Wno-unused-variable", "-I", str(ROOT / "runtime"), "-I", str(DEPS),
                                                "-I", str(DEPS / "vma"), str(path), "-o", str(executable)],
                                               capture_output=True, text=True)

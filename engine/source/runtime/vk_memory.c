@@ -14,6 +14,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#endif
 
 #include "cfg.h"
 #include "gfx.h"
@@ -82,6 +85,7 @@ typedef struct PoolRec {
     VmaAllocation *schunk;
     uint8_t **schunk_map;
     uint32_t nschunk;
+    uint8_t swc;                       // some of it is uncached (write-combined) memory: read with streaming loads
     uint32_t sgen;                     // gen_lock: every page write stamped up to this generation is in the shadow
     volatile uint8_t stouched;         // on the touched list: the GPU may use it in the submission being recorded
 } PoolRec;
@@ -1116,16 +1120,51 @@ static uint8_t *shadow_at(const PoolRec *r, uint64_t off, uint64_t *run) {
     return r->schunk_map[k] + in;
 }
 
+// A copy out of uncached, write-combined memory. Plain loads read it a few bytes at a time across the bus: GitHub #93,
+// a shadow in uncached system memory (type 2 on an RTX 5070 Ti, whose cached type maps it short) under a device-local
+// mirror, whose 3.9 MiB of GPU writes a frame came back through it at about 350 MB/s, 12 ms of CPU time a frame (41
+// fps instead of 60). SSE4.1's streaming loads (MOVNTDQA) read whole 64-byte lines from such memory, the technique of
+// Mesa's util_streaming_load_memcpy (src/util/streaming-load-memcpy.c, Intel, MIT): a fence first, so that no line
+// left in the streaming load buffers from an earlier read is used, then four loads and four stores a line, the
+// unaligned head and the tail with memcpy. The runtime is built for x86-64-v3, which has SSE4.1.
+static void copy_from_wc(void *dst, const void *src, uint64_t n) {
+#if defined(__SSE4_1__)
+    uint8_t *d = dst;
+    const uint8_t *s = src;
+    if (n >= 128 && ((uintptr_t)d & 15) == ((uintptr_t)s & 15)) {
+        uint64_t head = (16 - ((uintptr_t)d & 15)) & 15;
+        memcpy(d, s, head);
+        d += head, s += head, n -= head;
+        _mm_mfence();
+        for (; n >= 64; d += 64, s += 64, n -= 64) {
+            __m128i *v = (__m128i *)(uintptr_t)s;
+            __m128i x0 = _mm_stream_load_si128(v), x1 = _mm_stream_load_si128(v + 1);
+            __m128i x2 = _mm_stream_load_si128(v + 2), x3 = _mm_stream_load_si128(v + 3);
+            __m128i *w = (__m128i *)(uintptr_t)d;
+            _mm_store_si128(w, x0), _mm_store_si128(w + 1, x1), _mm_store_si128(w + 2, x2), _mm_store_si128(w + 3, x3);
+        }
+    }
+    memcpy(d, s, n);
+#else
+    memcpy(dst, src, n);
+#endif
+}
+
 // Guest [a, a+n) into the shadow, or the shadow into the guest.
 static void shadow_move(const PoolRec *r, uint64_t a, uint64_t n, int to_guest) {
     while (n) {
         uint64_t run;
         uint8_t *p = shadow_at(r, a - r->import_lo, &run);
         if (run > n) run = n;
-        if (to_guest) memcpy((void *)(uintptr_t)a, p, run);
+        if (to_guest && r->swc) copy_from_wc((void *)(uintptr_t)a, p, run);
+        else if (to_guest) memcpy((void *)(uintptr_t)a, p, run);
         else memcpy(p, (const void *)(uintptr_t)a, run);
         a += run, n -= run;
     }
+}
+
+static int type_uncached(const VkCtx *c, uint32_t type) {
+    return !(c->mem_props.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 }
 
 // The memory types of a pool's shadow: host-visible and coherent, cached where the device has it (the fence copies
@@ -1178,7 +1217,10 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
         r->smap = info.pMappedData;
         uint64_t writable = r->smap ? plat_mem_writable((uintptr_t)r->smap, n) : 0;
         if (n >= (256ull << 20) || writable < n) shadow_placement(c, addr, n, info.memoryType, r->smap, writable, "");
-        if (writable == n) return 1;
+        if (writable == n) {
+            r->swc = (uint8_t)type_uncached(c, info.memoryType);
+            return 1;
+        }
         rt_log("vk: pool %#llx: the shadow storage's mapping is shorter than the buffer: not used",
                (unsigned long long)addr);
         vmaDestroyBuffer(c->vma, r->buf, r->salloc);
@@ -1235,6 +1277,7 @@ static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     VkSparseMemoryBind *bind = calloc(nk, sizeof *bind);
     if (!al || !map || !bind) rt_fatal("vk: out of memory for a chunked shadow");
     uint32_t k = 0;
+    int swc = 0;
     for (; k < nk; k++) {
         uint64_t off = (uint64_t)k * shadow_chunk, len = req.size - off < shadow_chunk ? req.size - off : shadow_chunk;
         VkMemoryRequirements cr = {.size = len, .alignment = req.alignment, .memoryTypeBits = host};
@@ -1257,6 +1300,7 @@ static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
         }
         bind[k] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = info.deviceMemory,
                                        .memoryOffset = info.offset};
+        swc |= type_uncached(c, info.memoryType);
     }
     if (k == nk) {
         VkSparseBufferMemoryBindInfo bb = {.buffer = b, .bindCount = nk, .pBinds = bind};
@@ -1283,7 +1327,7 @@ static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
         free(al), free(map);
         return 0;
     }
-    r->buf = b, r->schunk = al, r->schunk_map = map, r->nschunk = nk, r->smap = map[0];
+    r->buf = b, r->schunk = al, r->schunk_map = map, r->nschunk = nk, r->smap = map[0], r->swc = (uint8_t)swc;
     rt_log("vk: pool %#llx: shadow storage of %.1f MiB in %u chunks of %.0f MiB bound to one sparse buffer",
            (unsigned long long)addr, n / 1048576.0, nk, shadow_chunk / 1048576.0);
     return 1;
