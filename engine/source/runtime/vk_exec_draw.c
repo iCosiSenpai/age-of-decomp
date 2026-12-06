@@ -61,7 +61,7 @@ static void c0_lay_set(VkExec *ex, const GfxShader *cs) {
     c0_push = ex->push[1];
 }
 
-enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_FAULT_SKIP, W_FAULT_SKIP2, W_RESET, W_GEOMETRY, W_COUNT };
+enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_FAULT_SKIP, W_FAULT_SKIP2, W_RESET, W_GEOMETRY, W_CS_TEST_SKIP, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -974,7 +974,12 @@ static int program_stage_lookup(const prog_t *p, unsigned stage, NVNshaderData *
 // 15000 of them, a minute and a half of translation that kept the compute ones waiting. The answers are guessed: a
 // buffer texture in every slot (what this game's shaders read) and the program's local size. A dispatch takes the
 // result when it agrees on everything the translation read (gfx_shader.c alt_get); a wrong guess costs only that
-// background work. Called on a guest thread.
+// background work. A second guess follows when the first translation read a slot where they differ: in the answers
+// recorded in play on the developer's PC, 26 of 142 compute programs are also dispatched with integer buffers at slots
+// 0 and 1 (1 on some), a 3D texture at 2 (on some) and a signed integer buffer at 29, and 11 of the 30 largest compute
+// shaders (170,000 to 420,000 SPIR-V words, seconds of driver work each) only so; with both guesses all 30 are ready
+// before their first dispatch, which otherwise built them on the drawing thread at a battle's first frame (GitHub #83,
+// #85). Called on a guest thread.
 void vk_exec_program_registered(const prog_t *p) {
     static int on = -1;
     static volatile int64_t queued;
@@ -1003,7 +1008,10 @@ void vk_exec_program_registered(const prog_t *p) {
             a.local[k] = (uint16_t)(l ? l : 1);
         }
         memset(a.tex_type, GFX_TEX_BUFFER, sizeof a.tex_type);
-        if (gfx_shader_prefetch(GFX_STAGE_CS, ctl, code, len, &a) && plat_inc64(&queued) % 16 == 1)
+        GfxShaderAnswers typed = a;
+        typed.tex_type[0] = typed.tex_type[1] = GFX_TEX_BUFFER_UINT;
+        typed.tex_type[2] = GFX_TEX_3D, typed.tex_type[29] = GFX_TEX_BUFFER_SINT;
+        if (gfx_shader_prefetch(GFX_STAGE_CS, ctl, code, len, &a, &typed) && plat_inc64(&queued) % 16 == 1)
             rt_log("vk_exec: %lld compute shaders queued for translation at program registration", (long long)queued);
     }
 }
@@ -1688,6 +1696,14 @@ static int upd_read(const VkExec *ex, uint64_t a, void *out, size_t n) {
         return 1;
     }
     return 0;
+}
+
+uint64_t vk_exec_fragment_origin(const VkExec *ex) {
+    const uint8_t *ctl, *code;
+    uint32_t len;
+    if (!ex || !ex->prog || !bound_stage(ex, NVN_STAGE_FS, &ctl, &code, &len)) return 0;
+    uint64_t origin = nvn2_origin(code);   // a lowered stage; one still in NVN 2 form is named as vk_dump.c names it
+    return origin ? origin : gfx_shader_is_nvn2(ctl) ? gfx_shader_nvn2_hash(ctl, code) : 0;
 }
 
 int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n) {
@@ -3845,10 +3861,54 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
 // The dispatch's shader and pipeline, both synchronous: this game's compute passes carry state from frame to frame, so
 // a skipped dispatch changes results (a skipped first exposure pass left the picture black). vk_pipeline_compute keeps
 // the wait short: pipelines are built ahead in the background, and a dispatch never compiles one twice.
+// GitHub #64's test switches, for a player's run: CS_TEST = the NVN 2 names of compute stages as the GPU breadcrumbs
+// print them (16 hex digits each, separated by commas or spaces), CS_TEST_MODE = noopt, reconverge and/or skip
+// (separated by + or commas): noopt and reconverge build those stages' pipelines again without the driver's optimiser
+// or with maximal reconvergence (vk_pipeline_compute_test), skip leaves their dispatches out. Read once.
+static struct { int on; unsigned mode; int n; uint64_t name[8]; } CT = {-1};
+
+static unsigned cs_test(VkExec *ex) {
+    if (CT.on < 0) {
+        const char *s = cfg_get("TOTK_CS_TEST"), *m = cfg_get("TOTK_CS_TEST_MODE");
+        CT.on = 0;
+        for (const char *q = s; q && *q && CT.n < 8;) {
+            while (*q == ',' || *q == ' ') q++;
+            char *end;
+            unsigned long long v = strtoull(q, &end, 16);
+            if (end == q) break;
+            CT.name[CT.n++] = (uint64_t)v, q = end;
+        }
+        if (m) CT.mode = (strstr(m, "noopt") ? VK_CS_TEST_NOOPT : 0) | (strstr(m, "reconverge") ? VK_CS_TEST_RECONVERGE : 0) |
+                         (strstr(m, "skip") ? VK_CS_TEST_SKIP : 0);
+        CT.on = CT.n && CT.mode;
+        if (s && *s)
+            rt_log("vk: CS_TEST: %d compute stage name(s), mode%s%s%s%s", CT.n, CT.mode & VK_CS_TEST_NOOPT ? " noopt" : "",
+                   CT.mode & VK_CS_TEST_RECONVERGE ? " reconverge" : "", CT.mode & VK_CS_TEST_SKIP ? " skip" : "",
+                   CT.on ? "" : " (none: nothing changes; CS_TEST_MODE = noopt, reconverge and/or skip)");
+    }
+    if (!CT.on) return 0;
+    const uint8_t *ctl, *code;
+    uint32_t len;
+    if (!bound_stage(ex, NVN_STAGE_CS, &ctl, &code, &len)) return 0;
+    uint64_t name = nvn2_origin(code);
+    for (int i = 0; i < CT.n; i++)
+        if (CT.name[i] == name) return CT.mode;
+    return 0;
+}
+
 static VkPipeline compute_ready(VkExec *ex, const GfxShader **cs, const VkPipeInfo **info) {
     int present;
     *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);
     if (!*cs) return VK_NULL_HANDLE;
+    unsigned test = cs_test(ex);
+    if (test & VK_CS_TEST_SKIP) {
+        warn_once(W_CS_TEST_SKIP, "CS_TEST: dispatches of the chosen compute stages are left out (CS_TEST_MODE=skip)");
+        return VK_NULL_HANDLE;
+    }
+    if (test) {
+        VkPipeline t = vk_pipeline_compute_test(*cs, test, info);
+        if (t && *info) return t;
+    }
     VkPipeline p = vk_pipeline_compute(*cs, info);
     if (!p || !*info) {
         warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");

@@ -7,6 +7,81 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.2 (2026-12-06)
+
+### Graphics
+- DLSS, DLAA, FSR 3 and 4 and NVIDIA frame generation work again. In 0.4.0 and 0.4.1 they never ran: the log said they
+  were ready, but the game's own upscale of the smaller picture was shown, blurry with grainy, jagged edges, and frame
+  generation added no frames. The game found the end of its 3D scene by a fingerprint of a translated shader, and
+  0.4.0's shader translator changed that fingerprint; it now finds it by the game's own name of that shader, which no
+  translator change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation
+  2x ran again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs
+  the game built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine
+  (#82), and to @jmancometh777, whose log showed that FSR did not run either (#83).
+- Fewer long freezes the first time a move or an effect is used after an update or a new graphics driver. The game
+  prepares its compute shaders when it loads them, minutes before a battle uses them, but it guessed only one of the
+  two ways some of them are used: 11 of the 30 largest, which take the graphics driver up to 8 seconds each, were then
+  made at the battle's first frame, one after the other (22 seconds in a test here with the driver's cache left out).
+  Both ways are prepared now: of the shaders recorded in play on this PC, all 30 are prepared ahead, 19 before. Checked
+  here (RTX 5070 Ti) in a story battle with the driver's cache left out: no compute shader was made at its first use
+  any more, and the longest frame went from 22 seconds to a third of a second. Not tried on a Radeon. Thanks to
+  @The-Gaymer (#85) and @jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
+  the game built again by this version.
+- For the first battle that stops on NVIDIA's 591 drivers in one compute shader, while 621 plays it (#64): switches
+  for a test run, to learn what the old driver does with that shader. In hwaoi.ini, `cs_test = e697777647454fab` (the
+  name the log's GPU breadcrumbs give it) with `cs_test_mode = noopt` (that shader built without the driver's
+  optimiser), `reconverge` (built asking the driver to keep its threads together, VK_KHR_shader_maximal_reconvergence)
+  or `skip` (its work left out, a test only), alone or joined with +. Without them nothing changes. Checked here (RTX
+  5070 Ti, 621.47) in the training field: each mode runs, and Vulkan's validation found no error with noopt and
+  reconverge together. Thanks to @LeePoseidon for the runs on both drivers (#64).
+- The 3D picture stayed black, with only the menus and subtitles drawn, when the graphics driver refused to share the
+  game's largest block of graphics data (about 5 GB) straight from system memory (seen on an RX 6800 XT with 8 GB of RAM
+  and on an Intel Arc B580). The game now keeps its own copy of that block in memory the graphics card can read, and
+  keeps the two in step. Checked here (RTX 5070 Ti) by making the driver's refusal happen on purpose: the picture is
+  right, and the game runs at 60 frames per second there, as it does in a normal start. Not tried on a Radeon or an Arc.
+  Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
+  built again by this version.
+- On GeForce GTX 10 cards the game stopped with code 70 a few seconds after the logo: the graphics card was lost. The
+  game shared its largest block of graphics data (about 5 GB) with the graphics driver in one piece, and kept its copy
+  of that block in video memory in one piece too, both larger than the largest piece the driver says it takes: 4 GB on
+  NVIDIA's drivers up to 590, as the 580 drivers of GTX 10 cards. Developers report that such a driver then keeps only
+  the part of a shared piece past 4 GB, which fits the logs: the card wrote to an address with nothing there (#26), or
+  was lost right before a part of its work where that block is copied into video memory (#94). The block is now shared
+  in parts within the driver's limit, and its copy in video memory is made of small pages. Checked here (RTX 5070 Ti,
+  whose driver gives no limit, so nothing changes there) with the limit set to 4 GB on purpose, and to much smaller
+  parts: the picture is right, at the same frame rate. Not tried on a GTX 10 card. Thanks to @Water952 (#94) and
+  @RTFerraz (#26). It needs the game built again by this version.
+
+### Game
+- When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
+  before stopping. A right second read was one bad read, and the game plays on. Otherwise the message says where the
+  file came from and what to do: copy the .nup again from your dump, build the game again, or check the drive when every
+  read gives other bytes. Until now it stopped with only the file's name. Thanks to a player on RecompLauncher
+  (2026-12-03).
+- A second cheat, off by default: Infinite health (Game settings, in the launcher and in RecompLauncher; it takes effect
+  when the game starts again). The characters of your team, the one you play and your partner, keep all their hearts in
+  battle: hits still land and enemies fall as before. Checked here in a story battle among enemies that took hearts
+  away with the cheat off: with it on, both characters stayed full for minutes, with either one played, while the
+  enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65). It needs the game built again by
+  this version.
+- A third cheat, off by default: Infinite battery (Game settings, in the launcher and in RecompLauncher; it takes effect
+  when the game starts again). Placing a Zonai device leaves the battery's cells as they are. Checked here in a story
+  battle: with the cheat on, four fire devices placed one after the other left the battery full; with it off, two of
+  them took it from 900 to 542 (three cells are 900). Thanks to @GiseleLafontaine for the request (#65). It needs the
+  game built again by this version.
+
+### Controllers
+- The tutorials' pictures show the ZL and ZR of the controller you use, or your keys, in place of the Switch's: the
+  dark ZL and ZR badges on the item bar and beside the skill list, 50 of them in 25 pictures of every language. Still
+  Switch buttons there: L and R in their boxes, and the skill wheel when all four of its letters are faint. Checked by
+  drawing them with the game's own code on the pictures for an Xbox and a PlayStation pad and the keyboard; not seen
+  in the game yet. Thanks to a player on RecompLauncher, who asked for PlayStation buttons on 2026-11-21.
+  It needs the game built again by this version.
+
+### Launcher
+- Choosing on the Controls page the device another player already has now gives that player Automatic, as the "Use as
+  player" buttons do. The game gives a device both players name to player 1 alone, so player 2 was left without one.
+
 ## 0.4.1 (2026-12-04)
 
 ### Graphics

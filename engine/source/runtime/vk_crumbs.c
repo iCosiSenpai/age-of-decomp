@@ -3,7 +3,7 @@
 // command before it has finished. Each crumb writes both, into two words of one host-coherent buffer, so after a
 // device loss word 0 names the newest point the GPU reached and word 1 the newest point it had finished: the hang lies
 // between them. A code is the crumb kind in the top 4 bits and its number in the low 28. The markers cost two small
-// writes per crumb, and crumbs mark submissions, upload batches, ASTC chunks and presents.
+// writes per crumb, and crumbs mark submissions, upload batches, ASTC chunks, presents and the copies into mirrors.
 //
 // TOTK_DRAW_CRUMBS=1 marks every draw too (vk_exec_draw.c prepare_draw), and every compute dispatch of the game
 // (op_dispatch, op_dispatch_ind): they are numbered from 1 in one sequence (the number wraps at 28 bits), and a note of
@@ -115,7 +115,9 @@ static void describe(uint32_t code, char *o, size_t size) {
                                         "ASTC decode chunk", "the start of present",
                                         "the end of present", "draw",
                                         "the start of a QUADS conversion after draw",
-                                        "the end of a QUADS conversion after draw", "dispatch"};
+                                        "the end of a QUADS conversion after draw", "dispatch",
+                                        "the start of the mirror copies before a part of submission",
+                                        "the end of the mirror copies before a part of submission"};
     unsigned k = code >> 28;
     const VkDrawNote *before = k == VK_CRUMB_QUADS || k == VK_CRUMB_QUADS_END ? note_of(code & DRAW_MAX) : NULL;
     if (!code) snprintf(o, size, "nothing yet");

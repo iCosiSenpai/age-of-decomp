@@ -8,13 +8,14 @@
 //   scene's). After it, a pass with exactly one R11G11B10F target of that size and that depth is the lighting target
 //   (scene colour: opaque, sky and every transparent go into it, linear HDR, before the tonemap): it arms the frame.
 // - Camera: the lighting draw's fragment shader (SPIR-V hash ad60a723207be8b6, or 1f117d51945d8d8e on frames with fewer
-//   lights) has c3 with vec4 [11] = camera position and [12..15] = the view-projection (row vectors: clip = (x, y, z,
-//   1) * M); the draw is recognised by that content (camera * M = (0, 0, near, 0)), not by the hash. The block moves every frame, so its bytes
-//   are copied when the draw is recorded; last frame's copy is kept here.
-// - Scene end: the bloom chain's first draw (fragment shader hash ea72..., one R11G11B10F target half the scene's width,
-//   no depth). FSR runs right before it, in place on the lighting target, so bloom, grade, tonemap and UI see the
-//   anti-aliased picture. Two earlier half-width passes (a copy after the lighting, a DoF-like effect) also read the
-//   scene colour, so the width alone does not end the scene.
+//   lights, up to 0.3.9's translator) has c3 with vec4 [11] = camera position and [12..15] = the view-projection (row
+//   vectors: clip = (x, y, z, 1) * M); the draw is recognised by that content (camera * M = (0, 0, near, 0)), not by
+//   a hash. The block moves every frame, so its bytes are copied when the draw is recorded; last frame's copy is kept.
+// - Scene end: the bloom chain's first draw (fragment stage HWAOI_BLOOM_FS_ORIGIN, the game's own name of it, one
+//   R11G11B10F target half the scene's width, no depth: hwaoi_temporal_scene.h). FSR runs right before it, in place on
+//   the lighting target, so bloom, grade, tonemap and UI see the anti-aliased picture. Two earlier half-width passes (a
+//   copy after the lighting, a DoF-like effect) also read the scene colour, so the width alone does not end the scene.
+//   A shader of the game is never named here by the hash of our SPIR-V: the translator changes it (GitHub #82).
 // - Jitter: a Halton(2,3) sub-pixel offset on the viewport of the draws that render with the scene depth (prepass,
 //   G-buffer, forward effects, transparents) until the scene ends. Full-screen draws (6 vertices or fewer: lighting, sky,
 //   velocity, shadow mask, composites) are not moved: they shade by window position and would sample the G-buffer off
@@ -32,6 +33,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "hwaoi_temporal_scene.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
@@ -40,7 +42,6 @@
 #include "vk_dlss.h"
 #include "vk_ffx.h"
 
-#define BLOOM_FS_PREFIX 0xea72u          // the first bloom pass (top 16 bits of its SPIR-V hash, as passes.txt shows)
 #define CAM_OFF (11 * 16)                // vec4 [11] camera position, [12..15] view-projection
 #define CAM_BYTES (5 * 16)
 #define CAM_BLOCK_MIN 0x200u             // the least size of a lighting fragment c3 (0x500 and 0x600 seen)
@@ -103,6 +104,7 @@ static struct {
     // counters
     uint64_t runs, frames, missed, nocam, holds;
     uint32_t nocam_run;               // scenes without a camera in a row
+    uint32_t unended;                 // lit scenes in a row whose end (the bloom's first draw) was not met
     int presents;                     // presents since the last frame_begin
 } T;
 
@@ -215,6 +217,21 @@ static void next_jitter(uint32_t w, uint32_t ow) {
 static void frame_begin(void) {
     T.frames++;
     __atomic_store_n(&T.presents, 0, __ATOMIC_RELAXED);
+    // A lit scene whose end was not met shows the game's own picture: said once a stretch lasts 600 scenes (GitHub #82:
+    // a translator change hid the bloom from its old test, and nothing said so).
+    if (T.armed && !T.done) {
+        if (++T.unended == 600) {
+            char bloom[96];
+            snprintf(bloom, sizeof bloom, "the bloom's first draw (fragment stage %016llx)",
+                     (unsigned long long)HWAOI_BLOOM_FS_ORIGIN);
+            rt_log("temporal: %s has not run in 600 lit scenes in a row: %s was not met, so the game's own picture is "
+                   "shown (scene %llu)", backend_name(), T.ended ? "the game's upscale (its EASU dispatch)" : bloom,
+                   (unsigned long long)T.frames);
+        }
+    } else if (T.done) {
+        if (T.unended >= 600) rt_log("temporal: %s runs again after %u lit scenes", backend_name(), T.unended);
+        T.unended = 0;
+    }
     if (!T.done) {
         T.missed++;
         // a jittered frame that FSR did not resolve shakes on screen: no jitter for a second
@@ -734,16 +751,19 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
                 for (int i = 0; i < 4 && told[i] != fh; i++)
                     if (!told[i]) {
                         told[i] = fh;
-                        rt_log("temporal: camera from the lighting draw of fragment shader %016llx (c3 %#llx bytes)",
+                        rt_log("temporal: camera from the lighting draw of fragment stage %016llx (SPIR-V %016llx, c3 "
+                               "%#llx bytes)", (unsigned long long)vk_exec_fragment_origin(ex),
                                (unsigned long long)fh, (unsigned long long)ex->ubo[1][0].size);
                         break;
                     }
             }
         }
     }
-    if (T.armed && fh >> 48 == BLOOM_FS_PREFIX && !ex->depth.image && ex->pass_ncolor == 1 &&
-        ex->color[0].format == FMT_LIGHT && ex->color[0].width * 2 + 2 >= T.color.width &&
-        ex->color[0].width * 2 <= T.color.width + 2) {
+    // The shape first (a few draws a frame have it), then the game's name of the fragment stage (hwaoi_temporal_scene.h).
+    if (T.armed && !ex->depth.image && ex->pass_ncolor == 1 && ex->color[0].format == FMT_LIGHT &&
+        ex->color[0].width * 2 + 2 >= T.color.width && ex->color[0].width * 2 <= T.color.width + 2 &&
+        hwaoi_temporal_scene_end(vk_exec_fragment_origin(ex), ex->depth.image != VK_NULL_HANDLE, ex->pass_ncolor,
+                                 ex->color[0].format == FMT_LIGHT, ex->color[0].width, T.color.width)) {
         if (T.ended) return 0;
         unsigned o[2], s[2];
         res_sizes(o, s);

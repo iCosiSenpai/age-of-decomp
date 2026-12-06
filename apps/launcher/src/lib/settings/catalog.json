@@ -315,6 +315,16 @@
       "help": "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is."
     },
     {
+      "key": "cheat_health", "section": "cheats", "group": "game", "kind": "toggle", "restart": true,
+      "label": "Infinite health", "default": "0",
+      "help": "A cheat: the characters of your team never lose health in battle. Enemies and every other unit are as they were. Off is the game as it is."
+    },
+    {
+      "key": "cheat_battery", "section": "cheats", "group": "game", "kind": "toggle", "restart": true,
+      "label": "Infinite battery", "default": "0",
+      "help": "A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is."
+    },
+    {
       "key": "volume", "section": "audio", "group": "audio", "kind": "slider",
       "label": "Master volume", "default": "100", "min": 0, "max": 300, "step": 5, "format": "%.0f", "unit": "%",
       "help": "Above 100 % boosts quiet speakers."

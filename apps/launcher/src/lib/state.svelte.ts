@@ -234,6 +234,11 @@ class AppState {
       const saved = await write;
       if (sent === this.settingsSent) this.settings = saved;
       if (key === 'rumble_strength' || key === 'rumble_curve') this.rumblePreview();
+      // One device, one player: the game gives a device both players name to player 1 alone (runtime/input.c), so the
+      // other player goes back to Automatic when it had the device this one now takes, from the rows as from the
+      // Controls page's "Use as player" buttons.
+      const other = key === 'player1_device' ? 'player2_device' : key === 'player2_device' ? 'player1_device' : '';
+      if (other && value !== 'auto' && value !== 'none' && this.settings[other] === value) return this.set(other, 'auto');
       return true;
     } catch (err) {
       // What the file holds is what the game reads: show that again, not the value that was not saved.

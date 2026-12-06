@@ -32,7 +32,8 @@ def source():
     names = ("static void grow(void **arr, int *cap, size_t elem) {", "static void range_add(", "static uint64_t partial_room(", "static void pb_put(",
              "static int page_bind(", "static void page_unbind(", "static int sub_done(", "static int pcand_cmp(",
              "static int partial_evict(", "static int partial_fallback(", "static int partial_touch(",
-             "static void partial_filter(", "uint64_t vk_mem_sparse_flush(", "void vk_mem_use_unsized(")
+             "static void partial_filter(", "uint64_t vk_mem_sparse_flush(", "static int import_span(",
+             "static void on_mirror(", "void vk_mem_use_unsized(")
     code = "\n".join(function(m, n) for n in names)
     return r'''
 #include <stdint.h>
@@ -46,6 +47,7 @@ def source():
 typedef struct PoolRec {
  uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
  VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;
+ uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 enum {MS_NONE,MS_ON};

@@ -58,11 +58,15 @@ int nvn2_lower(const uint8_t *control,const uint8_t *code,const uint8_t **out_co
     for(unsigned k=0;k<3;k++) { uint32_t local=k+3; memcpy(lowered_control+0x748+4*k,&local,4); }
     *out_control=lowered_control; *out_code=code; return 1;
 }
-int gfx_shader_prefetch(int stage,const uint8_t *control,const uint8_t *code,uint64_t bytes,const GfxShaderAnswers *answers) {
+int gfx_shader_prefetch(int stage,const uint8_t *control,const uint8_t *code,uint64_t bytes,const GfxShaderAnswers *answers,
+                        const GfxShaderAnswers *also) {
     CHECK(stage==GFX_STAGE_CS && control==lowered_control && bytes==expected_bytes);
     CHECK(!memcmp(code,expected_code,(size_t)bytes));
     for(unsigned k=0;k<3;k++) CHECK(answers->local[k]==k+3);
     for(unsigned k=0;k<sizeof answers->tex_type;k++) CHECK(answers->tex_type[k]==GFX_TEX_BUFFER);
+    CHECK(also && !memcmp(also->local,answers->local,sizeof also->local));
+    for(unsigned k=0;k<sizeof also->tex_type;k++)
+        CHECK(also->tex_type[k]==(k<2?GFX_TEX_BUFFER_UINT:k==2?GFX_TEX_3D:k==29?GFX_TEX_BUFFER_SINT:GFX_TEX_BUFFER));
     prefetches++; return 1;
 }
 void rt_log(const char *format,...) { (void)format; }

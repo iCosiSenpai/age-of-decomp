@@ -22,3 +22,6 @@ void vk_temporal_present(void);   // vk_exec_frame_log: a frame ended
 // vk_exec_draw.c: bytes [off, off + n) of the uniform block bound at slot (c3 = 0) of stage as the replay sees it now;
 // 0 when unbound or too short
 int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n);
+// vk_exec_draw.c: the NVN 2 name (nvn2_origin) of the fragment stage bound for this draw, 0 when none or not NVN 2. It
+// names the game's own code, so it stays the same when the shader translator changes; the SPIR-V does not (GitHub #82).
+uint64_t vk_exec_fragment_origin(const VkExec *ex);

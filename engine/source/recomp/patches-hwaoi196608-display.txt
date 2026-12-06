@@ -320,3 +320,29 @@ site aod_cheat_rupees main 01471ed4 b9000909 d503201f
 site aod_cheat_rupees main 014726d4 b9000909 d503201f
 site aod_cheat_rupees main 0147bcf8 b9000909 d503201f
 site aod_cheat_rupees main 014fdbcc b9000909 d503201f
+# Infinite health (set aod_cheat_health, CHEAT_HEALTH): a battle unit's health is a f32 at +0x4c of its 0x74-byte entry
+# in a table of 200 (its maximum at +0x54); every change goes through main+11c59a0 (x0 = the entry, s0 = the new
+# health), which clamps it to [0, maximum] and stores it with `str s0, [x0, #0x4c]` at one of two exits. The first,
+# main+11c5b48, is taken only for a unit a player controls (found at place 0 or 1 of the battle's list of controlled
+# units; there a hit that would end a unit with 400 health or more leaves it 1). The second, main+11c5b50, takes every
+# other unit; w10 is then the unit's kind from the battle's list of the player's team (seen: 0 the character played,
+# 1 the partner; the setter treats every kind up to 3 alike) or 4 for a unit outside that list (enemies, soldiers).
+# The set stores the maximum at the first, and at the second when w10 is 3 or less, so the characters of the player's
+# team never lose health and every other unit is as it was. The second choice is made without flags (the generator
+# takes one flag-using word per site): a mask from clz(w10 >> 2) >> 5, then the bits of the maximum or of s0. Found 2026-12-04 in the story battle "Una minaccia nel
+# sottosuolo": the hearts follow the f32 (4000 = 10 hearts; a value written there reaches the HUD), main+126e484 copies
+# it to the HUD's party record (+0x1c), and a hardware watch on the f32 showed the hits' path main+115b468 ->
+# main+11c5ce0 -> main+11c59a0.
+set aod_cheat_health TOTK_CHEAT_HEALTH 0
+site aod_cheat_health main 011c5b48 bd004c00 bd405400 bd004c00
+site aod_cheat_health main 011c5b50 bd004c00 53027d4b 5ac0116b 53057d6b 4b0b03eb 1e26000c b940540d 0a0b01ad 0a2b018c 2a0d018c 1e270180 bd004c00
+# Infinite battery (set aod_cheat_battery, CHEAT_BATTERY): the Zonai devices' battery is a f32 per player (300 per cell,
+# 900 for three cells) at +0xfc + 4 x player of a battle object; a device's cost is taken by main+11c9c90 (w0 = the
+# player, s0 = the cost), which reads the battery into s1 at its start and stores max(battery - cost, 0), capped at the
+# maximum (+0x104 and a bonus), with `str s2, [x9, #0xfc]` at main+11c9e94. The set stores max(that, s1) there: a cost
+# leaves the battery as it was, anything that adds to it still adds. Found 2026-12-04 in "Una minaccia nel sottosuolo":
+# holding a device (R + A) only previews its cost; placing it (Y) spent about 157 of the battery per device, a value
+# written there showed in the HUD's cells at once (800 = two cells and two thirds), and a hardware watch on it during
+# a placement showed main+11c9c90 writing it (called from main+edd9a0 and main+ec1500).
+set aod_cheat_battery TOTK_CHEAT_BATTERY 0
+site aod_cheat_battery main 011c9e94 bd00fd22 1e216842 bd00fd22

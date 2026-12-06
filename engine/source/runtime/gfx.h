@@ -62,9 +62,10 @@ const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t
 const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                       const GfxShaderAnswers *a, int *pending);
 // Queues a translation on the background workers ahead of its first use, with answers the caller guessed; nothing is
-// recorded as met in play. 1 when a translation is queued or running.
+// recorded as met in play. also (or NULL): a second guess, translated after the first when that translation read a
+// slot where the two differ. 1 when a translation is queued or running.
 int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
-                        const GfxShaderAnswers *a);
+                        const GfxShaderAnswers *a, const GfxShaderAnswers *also);
 // As gfx_shader_get_async, but a shader still queued for translation is translated by the calling thread (on a spare
 // translator), one a worker is translating is waited for. NULL when the translation failed.
 const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,

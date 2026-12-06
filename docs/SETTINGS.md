@@ -52,6 +52,8 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `assume_focus` | Keep running in the background — Off pauses the game when you switch to another window. | `0` off, `1` on | `1` |  |
 | `linked_saves` | Bonuses for other games' saves — Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items. | `0` off, `1` on | `1` |  |
 | `cheat_rupees` | Infinite rupees — A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is. | `0` off, `1` on | `0` | yes |
+| `cheat_health` | Infinite health — A cheat: the characters of your team never lose health in battle. Enemies and every other unit are as they were. Off is the game as it is. | `0` off, `1` on | `0` | yes |
+| `cheat_battery` | Infinite battery — A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is. | `0` off, `1` on | `0` | yes |
 
 ## Audio
 

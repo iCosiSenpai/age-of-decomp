@@ -62,7 +62,7 @@ def letters_of(wheels):
 
 
 # The tutorials' pictures: the Switch buttons a disc may show (input_map.h: A, B, X, Y, plus, up) and the fixture's grey.
-SHOT_BUTTONS = {0: "A", 1: "B", 2: "X", 3: "Y", 10: "PLUS", 13: "UP"}
+SHOT_BUTTONS = {0: "A", 1: "B", 2: "X", 3: "Y", 8: "ZL", 9: "ZR", 10: "PLUS", 13: "UP"}   # ZL, ZR: the dark badges
 SHOT_GREY = (132, 130, 132)   # RGB 5:6:5 0x8410
 
 
@@ -404,6 +404,7 @@ class HudPrompts(unittest.TestCase):
     def test_a_pad_draws_the_tutorial_discs_in_their_own_colours(self):
         shots = self.shots()
         picked = [0, len(shots) // 2, len(shots) - 1] + [k for k, m in shots.items() if any(b[3] == 10 for b in m)][:1]
+        picked += [k for k, m in shots.items() if any(b[3] in (8, 9) for b in m)][:2]   # the ZL / ZR badges
         for shot in picked:
             marks = shots[shot]
             for family in ("xbox", "playstation"):
@@ -428,6 +429,22 @@ class HudPrompts(unittest.TestCase):
                     touched = [(int(x / 16 - r / 16 - 3) & ~3, int(y / 16 - r / 16 - 3) & ~3,
                                 int(x / 16 + r / 16 + 7) & ~3, int(y / 16 + r / 16 + 7) & ~3) for x, y, r, *_ in marks]
                     self.assertEqual(changed_outside(rgb, touched), 0)
+
+    def test_the_tutorials_zl_and_zr_badges_are_known(self):
+        """The item bar's and the skill list's dark ZL / ZR badges (TUTORIAL-SHOTS-REST): in a picture of each
+        language, each drawn again for a pad, a box with the pad's name in it."""
+        shots = self.shots()
+        badges = {k: [b for b in m if b[3] in (8, 9)] for k, m in shots.items()}
+        badges = {k: v for k, v in badges.items() if v}
+        self.assertGreaterEqual(len(badges), 20)
+        self.assertGreaterEqual(sum(len(v) for v in badges.values()), 40)
+        for k, v in list(badges.items())[:3]:
+            for x, y, r, button, disc, ink, back, flat in v:
+                with self.subTest(shot=k, x=x / 16, y=y / 16):
+                    self.assertEqual(flat, 0)
+                    self.assertTrue(6 * 16 <= r <= 10 * 16)   # half a badge's width
+            drawn, rgb = self.draw_shot(k, "auto", "family=xbox", "layout=nintendo", "labels")
+            self.assertEqual(drawn, len(shots[k]))
 
     def test_the_games_own_buttons_leave_the_tutorials_as_they_are(self):
         shots = self.shots()

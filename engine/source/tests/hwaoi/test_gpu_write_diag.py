@@ -23,6 +23,7 @@ def source():
     memory = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     helpers = "\n".join((function(draw, "static void gpu_write_binding_diag("),
                           function(memory, "static void mirror_write_diag("),
+                          function(memory, "static int import_span("),
                           function(memory, "void vk_mem_gpu_wrote(")))
     return r'''
 #include <stdint.h>
@@ -39,6 +40,7 @@ enum {MS_ON=1};
 typedef struct PoolRec {
  uint64_t storage_serial,lo,size,import_lo,import_hi;
  unsigned mstate;VkBuffer mbuf,buf;unsigned char partial;
+ uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 static unsigned stale_calls;   // a partial mirror's write through the imported buffer (none in these cases)

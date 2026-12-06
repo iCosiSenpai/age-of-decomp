@@ -35,7 +35,8 @@ typedef struct VkCtx {
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
-        has_demote;                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
+        has_demote,                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
+        has_maximal_reconvergence;          // VK_KHR_shader_maximal_reconvergence, on only for CS_TEST_MODE=reconverge
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
         has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
@@ -86,9 +87,12 @@ void vk_device_fault_report(VkResult r);
 // codes bracket the work that hung. Without the extension every call returns at once.
 // VK_CRUMB_QUADS / _QUADS_END bracket a batch of GPU QUADS conversions (vk_quad.c, with draw crumbs only); their
 // number is the draw or dispatch recorded before the batch. VK_CRUMB_DISPATCH marks the game's compute dispatches with
-// draw crumbs on: they are numbered with the draws, in one sequence.
+// draw crumbs on: they are numbered with the draws, in one sequence. VK_CRUMB_MIRROR / _MIRROR_END bracket the copies of
+// guest memory into the pools' mirrors that go to the queue right before a part of a submission (vk_sync.c prologue),
+// numbered with the submission's value (GitHub #94: a lost device after an upload batch and before the next part).
 enum { VK_CRUMB_SUBMIT = 1, VK_CRUMB_SUBMIT_END, VK_CRUMB_UPLOAD, VK_CRUMB_UPLOAD_END, VK_CRUMB_ASTC, VK_CRUMB_PRESENT,
-       VK_CRUMB_PRESENT_END, VK_CRUMB_DRAW, VK_CRUMB_QUADS, VK_CRUMB_QUADS_END, VK_CRUMB_DISPATCH };
+       VK_CRUMB_PRESENT_END, VK_CRUMB_DRAW, VK_CRUMB_QUADS, VK_CRUMB_QUADS_END, VK_CRUMB_DISPATCH, VK_CRUMB_MIRROR,
+       VK_CRUMB_MIRROR_END };
 void vk_crumbs_init(VkCtx *c);       // after the allocator exists
 void vk_crumbs_release(void);
 // Records crumb kind with number n (a timeline value, a batch number; the low 28 bits are kept) into cb. Only the
@@ -617,6 +621,9 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 // No-op without vk_pipeline_async_enable, with TOTK_PIPE_PREBUILD=0 or with TOTK_GPU=null.
 void vk_pipeline_prewarm(void);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
+// GitHub #64's test switches (vk_pipeline.c, chosen in vk_exec_draw.c compute_ready from CS_TEST / CS_TEST_MODE).
+enum { VK_CS_TEST_NOOPT = 1, VK_CS_TEST_RECONVERGE = 2, VK_CS_TEST_SKIP = 4 };
+VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay

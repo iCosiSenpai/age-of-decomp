@@ -17,7 +17,7 @@ from nvn2_compute_c0_test import function
 def source(mutation=False):
     text=(ROOT/"runtime/vk_memory.c").read_text()
     functions="\n".join(function(text,s) for s in ("static void range_add(","static int range_cmp(",
-        "static void mirror_flush_add(","static void mirror_flush_drain(","static int copy_ranges("))
+        "static void mirror_flush_add(","static void mirror_flush_drain(","static int copy_parts(","static int copy_ranges("))
     if mutation:
         functions=functions.replace("r->flush[first] = (MirrorFlush){lo, hi};",r'''
         r->flush[first] = (MirrorFlush){lo, hi};
@@ -31,7 +31,9 @@ def source(mutation=False):
 #include <vulkan/vulkan.h>
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 typedef struct {uint64_t lo,hi;} MirrorFlush;
-typedef struct {uint64_t import_lo,import_hi;MirrorFlush *flush;int nflush,cflush;VkBuffer buf,mbuf;} PoolRec;
+typedef struct {uint64_t import_lo,import_hi;MirrorFlush *flush;int nflush,cflush;VkBuffer buf,mbuf;
+               uint32_t nx;uint64_t xstride,xlen;VkBuffer *xbuf;} PoolRec;   // nx 0: imported whole
+static VkBufferCopy *xregions;static int cxregions;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 static MRange *pend;static int npend,cpend;
 static VkBufferCopy *mregions;static int cregions;

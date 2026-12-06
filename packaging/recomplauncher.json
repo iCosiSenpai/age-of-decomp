@@ -1148,6 +1148,52 @@
       }
     },
     {
+      "id": "cheat_health",
+      "label": "Infinite health",
+      "help": "A cheat: the characters of your team never lose health in battle. Enemies and every other unit are as they were. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_health": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_health": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_health": "0"
+      }
+    },
+    {
+      "id": "cheat_battery",
+      "label": "Infinite battery",
+      "help": "A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_battery": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cheat_battery": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_battery": "0"
+      }
+    },
+    {
       "id": "volume",
       "label": "Master volume",
       "help": "Above 100 % boosts quiet speakers.",
