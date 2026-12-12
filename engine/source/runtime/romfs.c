@@ -298,6 +298,18 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
            entry_name(e), e.size / 1048576.0, from, first, expected, direct ? " from the disk, past the file cache" : "",
            again);
     if (!strcmp(again, expected)) {
+        // Right on the disk: the game's own reads go through the file cache, so that path has to give the right bytes
+        // too before the game plays on with them (and the entry is recorded as verified). Pages left damaged in the
+        // cache would otherwise reach the game at every read of this file (the ninth audit's review of 0.4.3).
+        char cached[65];
+        if (direct) sha_range(image, e.offset, e.size, cached, 0);
+        if (direct && strcmp(cached, expected)) {
+            rt_log("RomFS: %s: the disk holds the right bytes (SHA-256 %s), a read through the file cache gives %s",
+                   entry_name(e), again, cached);
+            rt_fatal("RomFS entry %s failed SHA-256: the .nup on the drive is right, but the copy of it the system keeps "
+                     "in memory (its file cache) is damaged: restart the PC and play again; if it comes back, test the "
+                     "PC's memory", entry_name(e));
+        }
         rt_log("RomFS: %s was read right the second time%s: one read of %s returned wrong bytes (the drive, its cable "
                "or the memory); playing on", entry_name(e), direct ? ", from the disk" : "", from);
         return;
