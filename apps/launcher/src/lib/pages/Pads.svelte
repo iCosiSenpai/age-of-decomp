@@ -96,7 +96,7 @@
   async function assign(n: 1 | 2) {
     const value = pad ? padValue(app.pads, pad) : 'keyboard';
     // app.set gives the other player Automatic when it had this device; the reason for a failure is in its toast.
-    if (!(await app.set(`player${n}_device`, value))) return;
+    if (!(await app.set(`player${n}_device`, value, { takeFromOther: true }))) return;
     app.toast(tr('{name} is now player {n}', { name: pad ? padTitle(app.pads, pad) : tr('Keyboard and mouse'), n }), 'ok');
   }
 

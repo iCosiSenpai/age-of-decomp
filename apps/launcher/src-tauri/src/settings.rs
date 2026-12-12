@@ -68,7 +68,9 @@ pub fn validate(key: &str, value: &str) -> Result<&'static Setting, String> {
         "dynamic" => match s.source.as_deref() {
             Some("gpus") => value.is_empty() || value.bytes().all(|b| b.is_ascii_digit()),
             Some("pads") => {
-                matches!(value, "auto" | "keyboard" | "none")
+                // none leaves player 2 out; player 1 with none would get no input at all (runtime/input.c assign)
+                matches!(value, "auto" | "keyboard")
+                    || (value == "none" && s.key != "player1_device")
                     || value.strip_prefix("pad:").and_then(|r| r.split_once(':')).is_some_and(|(guid, index)| {
                         (1..=64).contains(&guid.len()) && guid.bytes().all(|b| b.is_ascii_hexdigit())
                             && (1..=3).contains(&index.len()) && index.bytes().all(|b| b.is_ascii_digit())

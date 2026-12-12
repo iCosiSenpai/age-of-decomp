@@ -223,8 +223,9 @@ class AppState {
   private settingsQueue: Promise<unknown> = Promise.resolve();
   private settingsSent = 0;
 
-  /** Saves one setting; false (and the reason in a toast) when the file could not take it. */
-  async set(key: string, value: string): Promise<boolean> {
+  /** Saves one setting; false (and the reason in a toast) when the file could not take it. takeFromOther: a player
+   *  device given on purpose (the Controls page's "Use as player" buttons) is taken from the other player. */
+  async set(key: string, value: string, opts: { takeFromOther?: boolean } = {}): Promise<boolean> {
     const before = this.settings;
     this.settings = { ...this.settings, [key]: value };
     const sent = ++this.settingsSent;
@@ -234,11 +235,13 @@ class AppState {
       const saved = await write;
       if (sent === this.settingsSent) this.settings = saved;
       if (key === 'rumble_strength' || key === 'rumble_curve') this.rumblePreview();
-      // One device, one player: the game gives a device both players name to player 1 alone (runtime/input.c), so the
-      // other player goes back to Automatic when it had the device this one now takes, from the rows as from the
-      // Controls page's "Use as player" buttons.
+      // One device, one player: the game gives a device both players name to player 1 alone (runtime/input.c), so a
+      // device given on purpose ("Use as player") sends the other player back to Automatic when it had it. Not from the
+      // rows: they save every step, and stepping player 2 past Keyboard took the keyboard from player 1 for good (the
+      // ninth audit, 2026-12-12); the rows' help says who gets a device both name.
       const other = key === 'player1_device' ? 'player2_device' : key === 'player2_device' ? 'player1_device' : '';
-      if (other && value !== 'auto' && value !== 'none' && this.settings[other] === value) return this.set(other, 'auto');
+      if (opts.takeFromOther && other && value !== 'auto' && value !== 'none' && this.settings[other] === value)
+        return this.set(other, 'auto');
       return true;
     } catch (err) {
       // What the file holds is what the game reads: show that again, not the value that was not saved.

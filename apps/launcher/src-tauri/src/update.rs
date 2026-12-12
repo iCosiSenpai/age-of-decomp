@@ -18,7 +18,7 @@ const OWNED: &[&str] = &["AgeOfDecomp.exe", "aod-cli.exe", "engine", "licenses",
 struct Asset { name: String, url: String, size: u64, digest: Option<String> }
 
 #[derive(Deserialize)]
-struct Release { tag_name: String, draft: bool, assets: Vec<Asset> }
+struct Release { tag_name: String, draft: bool, #[serde(default)] prerelease: bool, assets: Vec<Asset> }
 
 #[derive(Serialize)]
 pub struct UpdateInfo {
@@ -48,7 +48,9 @@ fn client() -> Result<Client, String> {
 }
 
 fn release_response(client: &Client) -> Result<reqwest::blocking::Response, String> {
-    client.get(format!("{API}/releases?per_page=100")).timeout(Duration::from_secs(20))
+    // The newest 20 (GitHub lists the newest first): a hundred releases of about 21 KB each would pass the 2 MiB
+    // parse_releases reads, and the list would stop parsing.
+    client.get(format!("{API}/releases?per_page=20")).timeout(Duration::from_secs(20))
         .send().map_err(|_| "Could not reach GitHub. Check your connection and try again.".into())
 }
 
@@ -70,8 +72,8 @@ fn release_feed() -> Result<(Client, Vec<Release>), String> {
 }
 
 fn newest(releases: &[Release]) -> Option<(&Release, Version)> {
-    // Preview releases participate: the project currently distributes previews. Drafts never do.
-    releases.iter().filter(|r| !r.draft && r.assets.iter().any(|a| a.name == asset_name(&r.tag_name)))
+    // Published full releases only: every release since 0.2.0 is one, and a pre-release (a test) is not offered.
+    releases.iter().filter(|r| !r.draft && !r.prerelease && r.assets.iter().any(|a| a.name == asset_name(&r.tag_name)))
         .filter_map(|r| Version::parse(r.tag_name.trim_start_matches('v')).ok().map(|v| (r, v)))
         .max_by(|a, b| a.1.cmp(&b.1))
 }
@@ -324,7 +326,8 @@ mod tests {
             {"tag_name":"v0.9.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.9.0-Windows-x64.zip","url":"","size":0}]},
             {"tag_name":"v0.10.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.10.0-Windows-x64.zip","url":"","size":0}]},
             {"tag_name":"v2.0.0","draft":true,"assets":[]},
-            {"tag_name":"v3.0.0","draft":false,"assets":[]}]"#).unwrap();
+            {"tag_name":"v3.0.0","draft":false,"assets":[]},
+            {"tag_name":"v4.0.0","draft":false,"prerelease":true,"assets":[{"name":"AgeOfDecomp-v4.0.0-Windows-x64.zip","url":"","size":0}]}]"#).unwrap();
         assert_eq!(newest(&releases).unwrap().0.tag_name, "v0.10.0");
     }
 

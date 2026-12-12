@@ -68,7 +68,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | Key | Setting | Values | Default | Restart |
 |---|---|---|---|---|
 | `player1_device` | Player 1 plays with — Automatic takes the first controller connected, with the keyboard and mouse beside it. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
-| `player2_device` | Player 2 plays with — The second player in co-op. Automatic takes the second controller; None leaves player 2 out. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
+| `player2_device` | Player 2 plays with — The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device player 1 has too stays player 1's. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
 | `player1_type` | Player 1 appears to the game as — The Switch controller the game is told this player holds, whatever the real one is. Change it only if the game asks for the other kind. | `pro` Pro Controller, `dual` Joy-Con pair | `pro` |  |
 | `player2_type` | Player 2 appears to the game as — The Switch controller the game is told player 2 holds. | `pro` Pro Controller, `dual` Joy-Con pair | `pro` |  |
 | `button_prompts` | Buttons shown in the game — The buttons the game shows in its HUD and hints. Automatic: those of the controller you are using, with your own bindings, and the keys when you use the keyboard and mouse. Pick a maker when your controller is shown as another one, or Game's own to keep the buttons as the game draws them. | `auto` Automatic, `xbox` Xbox, `playstation` PlayStation, `nintendo` Switch, `game` Game's own | `auto` |  |

@@ -464,7 +464,8 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         save(output / STATE, state)
         freed = cache.tidy(output, game)
         if freed >= 1 << 20:
-            print(f"  Removed {freed / 1073741824:.2f} GiB that earlier setups left behind.", flush=True)
+            amount = f"{freed / 1073741824:.1f} GiB" if freed >= 1 << 30 else f"{freed / 1048576:.0f} MiB"
+            print(f"  Removed {amount} that earlier setups left behind.", flush=True)
         print("BUILD COMPLETE.\n"
               "Keep the NUP at its original location: the game reads resources from it.\n"
               "This local output contains game-derived files and is not for redistribution.", flush=True)

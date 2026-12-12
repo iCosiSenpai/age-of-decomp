@@ -352,7 +352,7 @@
     {
       "key": "player2_device", "section": "input", "group": "controls", "kind": "dynamic", "source": "pads",
       "label": "Player 2 plays with", "default": "auto",
-      "help": "The second player in co-op. Automatic takes the second controller; None leaves player 2 out."
+      "help": "The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device player 1 has too stays player 1's."
     },
     {
       "key": "player1_type", "section": "input", "group": "controls", "kind": "choice", "advanced": true,

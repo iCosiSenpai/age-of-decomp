@@ -43,13 +43,29 @@ impl Config {
 
     pub fn load(paths: &Paths) -> Config {
         let file = paths.config_file();
-        let error = match std::fs::read_to_string(&file) {
+        // A file another program holds for a moment (an antivirus scan, a backup) is read again, and one that cannot be
+        // read is never set aside as bad: only one whose contents are not a configuration is (the ninth audit).
+        let mut read = std::fs::read_to_string(&file);
+        for _ in 0..4 {
+            match &read {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    read = std::fs::read_to_string(&file);
+                }
+                _ => break,
+            }
+        }
+        let error = match read {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(config) => return config,
                 Err(e) => e.to_string(),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
-            Err(e) => e.to_string(),
+            Err(e) => {
+                eprintln!("{} could not be read ({e}); the launcher starts with its defaults and leaves the file as it is",
+                          file.display());
+                return Config::default();
+            }
         };
         let mut bad = file.with_file_name(format!("launcher.json.bad-{}", paths::stamp()));
         let mut n = 0;
