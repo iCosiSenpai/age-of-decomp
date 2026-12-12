@@ -47,9 +47,12 @@ extern "C" {
 #include "sysinfo.h"
 #include "ui/menu.h"
 #include "ui_text.h"
+#include "vk_card.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_device_fault_report(VkResult r);   // vk.h
+int vk_card_name(int i, char *out, size_t size, int *usable);
+int vk_card_used(void);
 int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);
@@ -661,24 +664,6 @@ static void test_apply_sets(uint64_t frame) {
 }
 
 // ---- the lists the Screen and Game tabs build
-enum { MAX_GPUS = 8 };
-static char g_gpu_names[MAX_GPUS][VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-static int g_gpu_n = -1;   // -1: not listed yet
-
-// The Vulkan devices in vkEnumeratePhysicalDevices order, which TOTK_GPU_INDEX counts in (vk_device.c pick_device).
-static void list_gpus(VkInstance inst) {
-    if (g_gpu_n >= 0) return;
-    VkPhysicalDevice pd[MAX_GPUS];
-    uint32_t n = MAX_GPUS;
-    if (vkEnumeratePhysicalDevices(inst, &n, pd) < 0) n = 0;   // VK_INCOMPLETE keeps the first MAX_GPUS
-    for (uint32_t i = 0; i < n; i++) {
-        VkPhysicalDeviceProperties p;
-        vkGetPhysicalDeviceProperties(pd[i], &p);
-        snprintf(g_gpu_names[i], sizeof g_gpu_names[i], "%s", p.deviceName);
-    }
-    g_gpu_n = (int)n;
-}
-
 // Window sizes: the common 16:9 sizes that fit the monitor, the 1920x1080 default and the current size; on a monitor
 // wider than 16:9 also the 21:9 sizes that fit it (kWide), for a 21:9 game resolution in a window.
 static const int kSizes[][2] = {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3200, 1800},
@@ -794,17 +779,33 @@ static void row_render_scale(void) {
     opt_choice_list("TOTK_RENDER_SCALE", UI_MENU_RENDER_SCALE, vals, names, N, UI_MENU_RENDER_SCALE_DESC);
 }
 
+// The graphics cards that can run the game (vk_device.c pick_device), by name. A saved card that is none of them (gone,
+// or one that cannot run it) shows its saved name and the card in use instead, and so does any while a developer's
+// HWAOI_GPU_INDEX chooses the card.
 static void row_gpu(void) {
+    enum { MAX_GPUS = 8 };
+    static char card[MAX_GPUS][CARD_LABEL_MAX];
     const char *vals[MAX_GPUS + 1], *names[MAX_GPUS + 1];
-    char idx[MAX_GPUS][4];
+    const char *now = cfg_value("TOTK_GPU_NAME");
+    int n = 1, cur = *now ? -1 : 0, usable = 0;
     vals[0] = "";
     names[0] = menu_text(UI_MENU_GPU_AUTO);
-    for (int i = 0; i < g_gpu_n; i++) {
-        snprintf(idx[i], sizeof idx[i], "%d", i);
-        vals[i + 1] = idx[i];
-        names[i + 1] = g_gpu_names[i];
+    for (int i = 0; n <= MAX_GPUS && vk_card_name(i, card[n - 1], sizeof card[0], &usable); i++) {
+        if (!usable) continue;
+        if (!strcasecmp(card[n - 1], now)) cur = n;
+        vals[n] = names[n] = card[n - 1];
+        n++;
     }
-    opt_choice_list("TOTK_GPU_INDEX", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC);
+    static char used[CARD_LABEL_MAX], in_use[CARD_LABEL_MAX + 64];
+    const char *note = nullptr;
+    if ((cur < 0 || cfg_from_env("TOTK_GPU_INDEX")) && vk_card_name(vk_card_used(), used, sizeof used, &usable)) {
+        snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE), used);
+        note = in_use;
+    }
+    if (opt_choice_list("TOTK_GPU_NAME", UI_MENU_GPU, vals, names, n, UI_MENU_GPU_DESC, cur, note)) {
+        static const char *const number[] = {"GPU_INDEX"};   // a number an older version saved goes with the choice
+        cfg_reset(number, 1);
+    }
 }
 
 // The game language: one entry per language TotK ships (a Switch code that names it), each under its own name. The
@@ -1285,10 +1286,11 @@ static bool validation_layer_present(void) {
 
 // Every setting the menu shows back to its default (the environment's keys stay), written to totk.ini.
 static void reset_all(void) {
-    const char *keys[128];
+    const char *keys[160];
     int n = 0;
     opt_restart_needed();   // the values at start are taken before the reset changes any
-    for (const CfgMeta *m; n < 128 && (m = cfg_meta_at(n)); n++) keys[n] = m->key;
+    for (const CfgMeta *m; n < 159 && (m = cfg_meta_at(n)); n++) keys[n] = m->key;
+    keys[n++] = "GPU_INDEX";   // the graphics card's number an older version saved (GPU_NAME is the row's key)
     int done = cfg_reset(keys, n);
     opt_save_soon();
     rt_log("menu: reset %d settings to their defaults", done);
@@ -2106,7 +2108,6 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         ImGui::GetStyle().ScaleAllSizes(scale);
         g_style_scale = scale;
     }
-    list_gpus(t->instance);
     ImGuiIO &io = ImGui::GetIO();
     int reset = g_reset.exchange(0);
     if (reset) {

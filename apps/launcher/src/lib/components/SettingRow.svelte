@@ -3,6 +3,7 @@
   import { tr, trc } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import { padOfValue, padTitle, padValue } from '../controls';
+  import { gpuByName, gpuChosen } from '../gpus';
   import type { CatalogSetting } from '../types';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
@@ -16,16 +17,28 @@
   // the help's first sentence (Latin or CJK full stop), for brief rows
   const firstSentence = (text: string) => text.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/)?.[0] ?? text;
 
-  let value = $derived(app.value(s));
+  let value = $derived(s.source === 'gpus' ? gpuChosen(app.system?.gpus ?? [], app.settings) : app.value(s));
   let off = $derived(app.inactive(s));
-  let changed = $derived(app.settings[s.key] !== undefined && app.settings[s.key] !== s.default);
+  let changed = $derived(value !== s.default);
 
   let dynamicOptions = $derived.by(() => {
     if (s.source === 'gpus') {
-      return [
+      // The cards that can run the game. A saved one that cannot, or that is not there now, is shown with the reason:
+      // the game goes on with the best of the others (runtime/vk_device.c pick_device).
+      const gpus = app.system?.gpus ?? [];
+      const opts = [
         { value: '', label: tr('Automatic') },
-        ...(app.system?.gpus ?? []).map((g) => ({ value: String(g.index), label: g.name })),
+        ...gpus.filter((g) => !g.missing).map((g) => ({ value: g.label, label: g.label })),
       ];
+      if (!opts.some((o) => o.value === value)) {
+        const known = gpuByName(gpus, value);
+        const label = !app.system ? value
+          : !known ? tr('{card} (not found)', { card: value })
+          : known.missing ? tr('{card} (cannot run the game)', { card: known.label })
+          : known.label;
+        opts.push({ value, label });
+      }
+      return opts;
     }
     if (s.source === 'pads') {
       const opts = [

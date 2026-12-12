@@ -43,6 +43,15 @@ void rt_log(const char *fmt, ...) {
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
 void vk_device_fault_report(VkResult) {}
+// A laptop's two graphics cards, the second without a feature the game needs (RecompLauncher report 183797).
+int vk_card_name(int i, char *out, size_t size, int *usable) {
+    static const char *const names[] = {"NVIDIA GeForce RTX 5070 Ti", "Intel(R) UHD Graphics"};
+    if (i < 0 || i > 1) return 0;
+    snprintf(out, size, "%s", names[i]);
+    *usable = i == 0;
+    return 1;
+}
+int vk_card_used(void) { return 0; }
 void res_sizes(unsigned out[2], unsigned scene[2]) {
     out[0] = scene[0] = 1920;
     out[1] = scene[1] = 1080;

@@ -25,7 +25,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `aspect` | Picture shape — When the game resolution and the screen have different shapes (a 16:9 picture on a 21:9 screen), keep the picture's shape with black bars or stretch it over the whole window. When they have the same shape the two look the same. | `fit` Black bars, `stretch` Stretch | `fit` |  |
 | `fov` | Field of view — How much of the world the camera shows, in percent of the game's own. | 70 – 140 (step 5) | `100` |  |
 | `perf_overlay` | Performance overlay — Frame rate and timings in a corner of the game. F10 cycles it while you play. Recommended: FPS while you choose the other settings. With Frame generation it shows the frames on the screen and, in brackets, the ones drawn. | `off` Off, `fps` FPS, `full` Full | `off` |  |
-| `gpu_index` | Graphics card — Which graphics card runs the game. Automatic takes a dedicated card before an integrated one. | empty = automatic, or the Vulkan device index | `(empty)` | yes |
+| `gpu_name` | Graphics card — Which graphics card runs the game. Automatic takes a dedicated card before an integrated one. A card that cannot run the game is not listed. | empty = automatic, or the card's name as the launcher and the log show it (a second card of the same name: `name (2)`) | `(empty)` | yes |
 | `device_profile` | Device profile — Steam Deck starts with lighter settings for handheld PCs. Automatic chooses it on a Steam Deck. | `auto` Automatic, `desktop` Desktop, `deck` Steam Deck | `auto` | yes |
 
 ## Picture
