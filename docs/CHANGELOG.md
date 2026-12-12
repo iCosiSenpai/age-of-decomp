@@ -19,11 +19,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   of graphics data. On such a card that block gets a copy in video memory made of small pages; an effect that reached
   more of it than the room for them bound pages until the memory ran out, then dropped the pages it had just bound and
   tried again, at every draw: 3 to 4 s with the game going on behind a still picture. That effect now reads the block
-  where it is at once. Thanks to @bluedart, whose log showed it (#102). Not tried on a 4 GB card here: it was checked
-  with the same small room set on purpose.
+  where it is at once. Thanks to @bluedart, whose log showed it (#102). Not tried on a 4 GB card here: a test goes
+  through that case, and a battle with the room set that small on purpose played normally.
 - Radeon graphics cards copy the game's large block of graphics data to video memory whole again, as up to 0.4.1. AMD's
   drivers say they take at most 2 GB at once, so 0.4.2 split the block into parts and gave it a copy of small pages,
-  and an RX 6750 XT had twice as many frames of 50 ms or more. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon.
+  and an RX 6750 XT had about twice as many frames of 50 ms or more, that copy the likely reason. Thanks to
+  @ApArtGirlBrock (#71). Not tried on a Radeon.
 - A Radeon with 8 GB of RAM no longer stops right after a movie (staging buffer failed). When the driver refuses to
   share the large block with the card, the game keeps its own copy of it, and that copy had filled the 4 GB of system
   memory the driver gives the card; it now leaves room there and goes on in video memory the processor can reach (Smart
