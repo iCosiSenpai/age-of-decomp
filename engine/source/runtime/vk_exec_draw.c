@@ -3657,7 +3657,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
     // The count is the GPU's, but the indices end with the game's index buffer at the latest. Up to 0.4.3 the count was
-    // guessed from the arguments' guest copy alone, and on a 4 GB card the guess was 3.7 GB (GitHub #102).
+    // guessed from the arguments' guest copy alone: 3.7 GB on a 4 GB card (GitHub #102), and on an RX 6750 XT 1.3 to 2
+    // GB of useless pages in one go, two frames of a second each early in the first fight (GitHub #71).
     uint64_t reach = nvn_buffer_reach(d->ibuf);
     if (reach && reach <= ib.avail) VK_MEM_USE(ib, reach);
     else VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
