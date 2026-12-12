@@ -69,7 +69,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
-    {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"HUD_POSITION", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
+    {"GPU_NAME", "display"}, {"OUTPUT_RES", "display"}, {"HUD_POSITION", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
     {"TEMPORAL", "display"}, {"FSR_QUALITY", "display"}, {"FSR_VERSION", "display"}, {"SCENE_SHARPNESS", "display"},
     {"DLSS_QUALITY", "display"}, {"FRAME_GEN", "display"},
     {"SHARPNESS", "display"}, {"ASPECT", "display"}, {"FOV", "display"}, {"COLOR_PRESET", "display"},
@@ -121,7 +121,9 @@ static const struct { const char *key, *section; } sections[] = {
 static const CfgMeta metas[] = {
     // Screen
     {"FULLSCREEN", "0", "0|1", LIVE}, {"WINDOW_SIZE", "1280x720", NULL, LIVE},
-    {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
+    {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE},
+    // the card by its name (vk_card.h); GPU_INDEX, its number up to 0.4.3, is read once more and becomes the name
+    {"GPU_NAME", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
 #if RT_TARGET_HWAOI
     // auto: the screen's own size as far as the graphics card's memory allows (resolution.c auto_output)

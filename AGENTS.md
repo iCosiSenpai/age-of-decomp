@@ -296,6 +296,12 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   `runtime/input_map.c` (the button layout, default keys and buttons, bind_ lines) and
   `runtime/hud_prompts.c` (`gamePictures`: whose buttons the game's own pictures show for a `button_prompts` value):
   change both sides together. Pad values count pads of one GUID from 0.
+- The graphics card is saved by its name (`gpu_name`; "name (2)" for a second equal card), never by its number: Vulkan's
+  list has another order in another program (Windows' loader sorts it as DXGI does for the program that asks). The
+  choice is `runtime/vk_card.h`, and what a card must have `vk_device.c card_lacks`; the launcher mirrors them in
+  `src/lib/gpus.ts` and `system.rs` (`missing`, `labels`; a test compares the two lists of requirements): change both
+  sides together. A card without one of them is never chosen: the game goes on with the best one that has them all and
+  says so in the log (`tests/hwaoi/test_gpu_choice.py`). `gpu_index` (up to 0.4.3) is read once and becomes the name.
 
 ## RecompLauncher contract
 

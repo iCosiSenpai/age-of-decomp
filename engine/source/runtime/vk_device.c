@@ -11,6 +11,7 @@
 #include "host.h"
 #include "memx.h"
 #include "vk.h"
+#include "vk_card.h"
 #include "vk_dlss.h"
 #include "vk_ffx.h"
 #include "platform/platform.h"
@@ -169,124 +170,207 @@ static const char *missing_required(VkPhysicalDevice pd) {
     return miss;
 }
 
-// Graphics+compute family that can present to the window.
-static uint32_t find_gfx_family(VkPhysicalDevice pd, const VkQueueFamilyProperties *qp, uint32_t nq) {
+// Name of the first feature the game needs that the driver does not report, or NULL. create_device's chain enables what
+// the driver has, so a card is asked for them here, before the choice.
+static const char *missing_feature(const VkPhysicalDeviceFeatures *h, const VkPhysicalDeviceVulkan12Features *f12,
+                                   const VkPhysicalDeviceVulkan13Features *f13,
+                                   const VkPhysicalDeviceDepthClipControlFeaturesEXT *clip) {
+    if (!f12->timelineSemaphore) return "timelineSemaphore";
+    if (!f13->dynamicRendering) return "dynamicRendering";
+    if (!f13->synchronization2) return "synchronization2";
+    // HWAoI's formatted surface loads use Unknown-format OpImageRead. Their
+    // declared SPIR-V capability needs the matching enabled Vulkan feature.
+    if (!h->shaderStorageImageReadWithoutFormat) return "shaderStorageImageReadWithoutFormat";
+    if (!h->shaderStorageImageWriteWithoutFormat) return "shaderStorageImageWriteWithoutFormat";
+    if (!clip->depthClipControl) return "depthClipControl";
+    if (!h->shaderInt64) return "shaderInt64";
+    if (!h->samplerAnisotropy) return "samplerAnisotropy";
+    if (!h->independentBlend) return "independentBlend";
+    if (!h->geometryShader) return "geometryShader";
+    if (!h->textureCompressionBC) return "textureCompressionBC";
+    // Indirect arguments are GPU-authored and may carry a nonzero firstInstance.
+    // The supported core feature chain is passed through to vkCreateDevice.
+    if (!h->drawIndirectFirstInstance) return "drawIndirectFirstInstance";
+    return NULL;
+}
+
+// Graphics+compute family that can present to the window (window 0: any, for an instance without the window's extension).
+static uint32_t find_gfx_family(VkInstance inst, VkPhysicalDevice pd, const VkQueueFamilyProperties *qp, uint32_t nq,
+                                int window) {
     for (uint32_t i = 0; i < nq; i++)
         if ((qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
-            gfx_window_vk_presentable(g_vk.instance, pd, i))
+            (!window || gfx_window_vk_presentable(inst, pd, i)))
             return i;
     return UINT32_MAX;
 }
 
-static int name_has(const char *s, const char *sub) {
-    for (size_t n = strlen(sub); *s; s++)
-        if (!strncasecmp(s, sub, n)) return 1;
-    return 0;
+// ---- the graphics cards and the one that runs the game (vk_card.h: the choice itself)
+#define MAX_CARDS 16
+typedef struct {
+    int n, used;                         // used: the card in use, -1 none
+    VkPhysicalDevice pd[MAX_CARDS];
+    VkPhysicalDeviceProperties props[MAX_CARDS];
+    char missing[MAX_CARDS][96];
+    VkCard card[MAX_CARDS];              // name and missing point into the two above
+} CardList;
+static CardList g_cards = {.used = -1};  // as pick_device listed them: the in-game menu shows them (vk_card_name)
+
+// What the game needs and the card lacks, in words for the log; 0 when it can run the game.
+static int card_lacks(VkInstance inst, VkPhysicalDevice pd, const VkPhysicalDeviceProperties *p, int window, char *out,
+                      size_t size) {
+    if (p->apiVersion < VK_API_VERSION_1_3) {
+        snprintf(out, size, "Vulkan 1.3");
+        return 1;
+    }
+    const char *miss = missing_required(pd);
+    if (miss) {
+        snprintf(out, size, "the extension %s", miss);
+        return 1;
+    }
+    VkPhysicalDeviceDepthClipControlFeaturesEXT clip = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &clip};
+    VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+    vkGetPhysicalDeviceFeatures2(pd, &f2);
+    miss = missing_feature(&f2.features, &f12, &f13, &clip);
+    if (miss) {
+        snprintf(out, size, "the feature %s", miss);
+        return 1;
+    }
+    uint32_t nq = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, NULL);
+    VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
+    vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq, qp);
+    uint32_t fam = find_gfx_family(inst, pd, qp, nq, window);
+    free(qp);
+    if (fam != UINT32_MAX) return 0;
+    snprintf(out, size, "a queue for graphics, compute and the window");
+    return 1;
+}
+
+static void list_cards(VkInstance inst, int window, CardList *l) {
+    uint32_t n = MAX_CARDS;
+    VkResult r = vkEnumeratePhysicalDevices(inst, &n, l->pd);
+    l->n = r == VK_SUCCESS || r == VK_INCOMPLETE ? (int)n : 0;   // VK_INCOMPLETE: the first MAX_CARDS
+    l->used = -1;
+    for (int i = 0; i < l->n; i++) {
+        VkPhysicalDeviceProperties *p = &l->props[i];
+        vkGetPhysicalDeviceProperties(l->pd[i], p);
+        int lacks = card_lacks(inst, l->pd[i], p, window, l->missing[i], sizeof l->missing[i]);
+        l->card[i] = (VkCard){.name = p->deviceName, .missing = lacks ? l->missing[i] : NULL,
+                              .rank = p->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
+                                    : p->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1};
+    }
+}
+
+// The card the settings ask for (vk_card.h card_wanted), by its name or by the number versions up to 0.4.3 saved. A
+// number the environment gives (a developer's test) wins over a name from the settings file. CARD_UNSURE: the number is
+// the settings file's and stands for another card in the launcher's list (AOD_GPU_NUMBER_NAME, set by its game.rs): either
+// may have saved it, so it says nothing, and Automatic decides.
+enum { CARD_UNSURE = -3 };
+static int cards_wanted(const CardList *l, const char **name, const char **number) {
+    *name = cfg_get("TOTK_GPU_NAME"), *number = cfg_get("TOTK_GPU_INDEX");
+    int env = cfg_from_env("TOTK_GPU_INDEX");
+    if (env && !cfg_from_env("TOTK_GPU_NAME")) *name = NULL;
+    int wanted = card_wanted(l->card, l->n, *name, *number);
+    if (wanted >= 0 && !env && !(*name && **name)) {
+        const char *launcher = getenv("AOD_GPU_NUMBER_NAME");
+        char label[CARD_LABEL_MAX];
+        card_label(l->card, wanted, label, sizeof label);
+        if (launcher && *launcher && strcasecmp(launcher, label)) return CARD_UNSURE;
+    }
+    return wanted;
 }
 
 // The device-local memory of the card the game uses, for the automatic game resolution (resolution.c). Once the device
 // exists it is that card's, read from what pick_device queried. Before it (the start), the card the runtime would take,
-// by pick_device's preference (TOTK_GPU_INDEX, TOTK_GPU_NAME, a discrete card first), through a short-lived instance
-// without extensions. Never that instance beside the game's device: the in-game menu asks while the game runs (its
-// Display page names what Automatic picks), and a second instance made and destroyed on the present thread then ended
-// the game inside AMD's driver, amdvlk64.dll on 'vk present' right after "menu: open" (GitHub #71), after a 1.4 s
-// stall. 0 when Vulkan lists no usable device.
+// by pick_device's own choice, through a short-lived instance without extensions (so whether a card can show its
+// picture in the window is not asked). Never that instance beside the game's device: the in-game menu asks while the
+// game runs (its Display page names what Automatic picks), and a second instance made and destroyed on the present
+// thread then ended the game inside AMD's driver, amdvlk64.dll on 'vk present' right after "menu: open" (GitHub #71),
+// after a 1.4 s stall. 0 when no card can run the game.
 int vk_probe_memory(uint64_t *mib, int *discrete) {
-    if (g_vk.phys && g_vk.mem_props.memoryHeapCount) {
-        uint64_t local = 0;
-        for (uint32_t h = 0; h < g_vk.mem_props.memoryHeapCount; h++)
-            if ((g_vk.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
-                g_vk.mem_props.memoryHeaps[h].size > local)
-                local = g_vk.mem_props.memoryHeaps[h].size;
-        *mib = local >> 20;
-        *discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-        return 1;
+    VkPhysicalDeviceMemoryProperties m = g_vk.mem_props;
+    if (g_vk.phys && m.memoryHeapCount) *discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    else {
+        VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = RT_GAME_TITLE,
+                                 .apiVersion = VK_API_VERSION_1_3};
+        VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+        VkInstance inst;
+        if (vkCreateInstance(&ci, NULL, &inst) != VK_SUCCESS) return 0;
+        CardList *l = calloc(1, sizeof *l);
+        list_cards(inst, 0, l);
+        const char *name, *number;
+        int pick = card_pick(l->card, l->n, cards_wanted(l, &name, &number));
+        if (pick >= 0) {
+            vkGetPhysicalDeviceMemoryProperties(l->pd[pick], &m);
+            *discrete = l->card[pick].rank == 3;
+        }
+        free(l);
+        vkDestroyInstance(inst, NULL);
+        if (pick < 0) return 0;
     }
-    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = RT_GAME_TITLE,
-                             .apiVersion = VK_API_VERSION_1_3};
-    VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
-    VkInstance inst;
-    if (vkCreateInstance(&ci, NULL, &inst) != VK_SUCCESS) return 0;
-    VkPhysicalDevice pd[16];
-    uint32_t n = 16;
-    VkResult r = vkEnumeratePhysicalDevices(inst, &n, pd);
-    if (r != VK_SUCCESS && r != VK_INCOMPLETE) n = 0;
-    const char *e = cfg_get("TOTK_GPU_INDEX"), *name = cfg_get("TOTK_GPU_NAME");
-    int want = e && *e ? atoi(e) : -1, best = -1, best_score = -1;
-    for (uint32_t i = 0; i < n; i++) {
-        VkPhysicalDeviceProperties p;
-        vkGetPhysicalDeviceProperties(pd[i], &p);
-        if ((want >= 0 && (int)i != want) || (name && *name && !name_has(p.deviceName, name)) ||
-            p.apiVersion < VK_API_VERSION_1_3)
-            continue;
-        int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
-                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
-        if (score > best_score) best_score = score, best = (int)i;
-    }
-    if (best >= 0) {
-        VkPhysicalDeviceMemoryProperties m;
-        vkGetPhysicalDeviceMemoryProperties(pd[best], &m);
-        uint64_t local = 0;
-        for (uint32_t h = 0; h < m.memoryHeapCount; h++)
-            if ((m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && m.memoryHeaps[h].size > local)
-                local = m.memoryHeaps[h].size;
-        *mib = local >> 20;
-        *discrete = best_score == 3;
-    }
-    vkDestroyInstance(inst, NULL);
-    return best >= 0;
+    uint64_t local = 0;
+    for (uint32_t h = 0; h < m.memoryHeapCount; h++)
+        if ((m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && m.memoryHeaps[h].size > local)
+            local = m.memoryHeaps[h].size;
+    *mib = local >> 20;
+    return 1;
 }
 
-// First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
-// TOTK_GPU_NAME (case-insensitive part of the name) overrides.
+// A number in the settings file becomes the name of the card it stands for here: the launcher and the next start then
+// speak of the same card, whatever order theirs is (vk_card.h). A number that stands for a card that cannot run the
+// game was never a choice the player played with, and one that is not sure says nothing: it goes, which is Automatic.
+static void card_number_to_name(int wanted) {
+    static const char *const number[] = {"GPU_INDEX"};
+    char label[CARD_LABEL_MAX] = "";
+    if (wanted >= 0 && !g_cards.card[wanted].missing) {
+        card_label(g_cards.card, wanted, label, sizeof label);
+        cfg_set("TOTK_GPU_NAME", label);
+    }
+    cfg_reset(number, 1);
+    rt_log("vk: the settings gave the graphics card by its number, which is no longer used: now %s%s%s",
+           *label ? "gpu_name = " : "automatic", label, cfg_save() ? "" : " (the settings file could not be written)");
+}
+
+// The card that runs the game: the chosen one (GPU_NAME; GPU_INDEX from an older version) when it has Vulkan 1.3, the
+// required extensions and features and a graphics+present queue, else the best one that has them, a dedicated card
+// before an integrated one. Until 0.4.3 the features were asked for after the choice, and a card without one of them,
+// or a choice that fitted no card, ended the start.
 static int pick_device(void) {
-    uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, NULL);
-    if (!n) { rt_log("vk: no Vulkan device"); return 0; }
-    VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, pd);
-    const char *e = cfg_get("TOTK_GPU_INDEX");   // no fixed default: the best device when unset
-    int want = e && *e ? atoi(e) : -1;
-    const char *name = cfg_get("TOTK_GPU_NAME");
-    int best = -1, best_score = -1;
-    for (uint32_t i = 0; i < n; i++) {
-        VkPhysicalDeviceProperties p;
-        vkGetPhysicalDeviceProperties(pd[i], &p);
-        rt_log("vk: gpu %u: %s (type %d, api %u.%u.%u)", i, p.deviceName, (int)p.deviceType, VK_API_VERSION_MAJOR(p.apiVersion),
-               VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion));
-        if (want >= 0 && (int)i != want) continue;
-        if (name && *name && !name_has(p.deviceName, name)) continue;
-        if (p.apiVersion < VK_API_VERSION_1_3) { rt_log("vk: gpu %u skipped: Vulkan below 1.3", i); continue; }
-        const char *miss = missing_required(pd[i]);
-        if (miss) { rt_log("vk: gpu %u skipped: missing extension %s", i, miss); continue; }
-        uint32_t nq = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(pd[i], &nq, NULL);
-        VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
-        vkGetPhysicalDeviceQueueFamilyProperties(pd[i], &nq, qp);
-        uint32_t fam = find_gfx_family(pd[i], qp, nq);
-        free(qp);
-        if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
-        int score = (int)i == want ? 100 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
-                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
-        if (score > best_score) { best_score = score; best = (int)i; }
+    list_cards(g_vk.instance, 1, &g_cards);
+    if (!g_cards.n) { rt_log("vk: no Vulkan device"); return 0; }
+    for (int i = 0; i < g_cards.n; i++) {
+        const VkPhysicalDeviceProperties *p = &g_cards.props[i];
+        rt_log("vk: gpu %d: %s (type %d, api %u.%u.%u)", i, p->deviceName, (int)p->deviceType,
+               VK_API_VERSION_MAJOR(p->apiVersion), VK_API_VERSION_MINOR(p->apiVersion), VK_API_VERSION_PATCH(p->apiVersion));
+        if (g_cards.card[i].missing) rt_log("vk: gpu %d cannot run the game: it lacks %s", i, g_cards.card[i].missing);
     }
-    if (best < 0) {
-        if (want >= 0) rt_log("vk: TOTK_GPU_INDEX=%d is not usable (see above)", want);
-        else if (name && *name) rt_log("vk: no usable gpu matches TOTK_GPU_NAME=%s (see above)", name);
-        else rt_log("vk: no device with Vulkan 1.3 and the required extensions (see above)");
-        free(pd);
-        return 0;
-    }
-    g_vk.phys = pd[best];
-    g_vk.device_index = best;
-    free(pd);
-    vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    const char *name, *number;
+    int wanted = cards_wanted(&g_cards, &name, &number), pick = card_pick(g_cards.card, g_cards.n, wanted);
+    if (pick < 0) { rt_log("vk: no graphics card here can run the game (see above)"); return 0; }
+    int by_name = name && *name;
+    char asked[CARD_LABEL_MAX + 16];
+    snprintf(asked, sizeof asked, "%s = %s", by_name ? "gpu_name" : "gpu_index", by_name ? name : number ? number : "");
+    if (wanted == CARD_GONE)
+        rt_log("vk: the chosen graphics card (%s) is not among these: going on with the best of them", asked);
+    else if (wanted >= 0 && pick != wanted)
+        rt_log("vk: the chosen graphics card, %s (%s), cannot run the game: going on with the best one that can",
+               g_cards.card[wanted].name, asked);
+    else if (wanted == CARD_UNSURE)
+        rt_log("vk: the chosen graphics card (%s) is another one in the launcher's list, %s: going on with the best of these",
+               asked, getenv("AOD_GPU_NUMBER_NAME"));
+    g_cards.used = pick;
+    g_vk.phys = g_cards.pd[pick];
+    g_vk.device_index = pick;
+    g_vk.props = g_cards.props[pick];
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.mem_props);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, qp);
-    g_vk.gfx_family = find_gfx_family(g_vk.phys, qp, nq);
+    g_vk.gfx_family = find_gfx_family(g_vk.instance, g_vk.phys, qp, nq, 1);
     g_vk.xfer_family = g_vk.gfx_family;
     for (uint32_t i = 0; i < nq; i++)   // a family that does transfer only (async DMA engine)
         if ((qp[i].queueFlags & VK_QUEUE_TRANSFER_BIT) && !(qp[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
@@ -294,10 +378,20 @@ static int pick_device(void) {
             break;
         }
     free(qp);
-    rt_log("vk: using gpu %d: %s", best, g_vk.props.deviceName);
+    rt_log("vk: using gpu %d: %s (%s)", pick, g_vk.props.deviceName, pick == wanted ? asked : "automatic");
+    if ((wanted >= 0 || wanted == CARD_UNSURE) && !by_name && !cfg_from_env("TOTK_GPU_INDEX")) card_number_to_name(wanted);
     vk_mem_class_log(&g_vk.props, &g_vk.mem_props);
     return 1;
 }
+
+// The cards of the start, for the in-game menu's row.
+int vk_card_name(int i, char *out, size_t size, int *usable) {
+    if (i < 0 || i >= g_cards.n) return 0;
+    card_label(g_cards.card, i, out, size);
+    *usable = !g_cards.card[i].missing;
+    return 1;
+}
+int vk_card_used(void) { return g_cards.used; }
 
 typedef struct {
     VkPhysicalDeviceFeatures2 f2;
@@ -481,23 +575,7 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
-    const char *miss = NULL;
-    if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
-    else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
-    else if (!c->f13.synchronization2) miss = "synchronization2";
-    // HWAoI's formatted surface loads use Unknown-format OpImageRead. Their
-    // declared SPIR-V capability needs the matching enabled Vulkan feature.
-    else if (!h->shaderStorageImageReadWithoutFormat) miss = "shaderStorageImageReadWithoutFormat";
-    else if (!h->shaderStorageImageWriteWithoutFormat) miss = "shaderStorageImageWriteWithoutFormat";
-    else if (!c->clip.depthClipControl) miss = "depthClipControl";
-    else if (!h->shaderInt64) miss = "shaderInt64";
-    else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";
-    else if (!h->independentBlend) miss = "independentBlend";
-    else if (!h->geometryShader) miss = "geometryShader";
-    else if (!h->textureCompressionBC) miss = "textureCompressionBC";
-    // Indirect arguments are GPU-authored and may carry a nonzero firstInstance.
-    // The supported core feature chain is passed through to vkCreateDevice.
-    else if (!h->drawIndirectFirstInstance) miss = "drawIndirectFirstInstance";
+    const char *miss = missing_feature(h, &c->f12, &c->f13, &c->clip);   // pick_device asked: none of them, as the driver said then
     if (miss) { rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss); free(c); return 0; }
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;

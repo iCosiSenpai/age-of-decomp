@@ -35,12 +35,14 @@ export interface NupReport {
 }
 
 export interface GpuInfo {
-  index: number;
+  index: number; // its place in the launcher's own Vulkan list: only for a gpu_index an older version saved
   name: string;
+  label: string; // the name the settings keep (gpu_name): the second card of the same name is "name (2)"
   vendor: string;
   vram_gb: number;
   discrete: boolean;
-  vulkan13: boolean; // the card's own Vulkan version is 1.3 or later
+  rank: number; // 3 a dedicated card, 2 an integrated one, 1 anything else
+  missing: string | null; // what the game needs and the card's driver lacks; null when it can run the game
 }
 
 export interface SystemInfo {

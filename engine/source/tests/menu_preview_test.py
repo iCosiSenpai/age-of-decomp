@@ -419,10 +419,29 @@ key DownArrow tap
 key DownArrow tap
 key DownArrow tap
 key RightArrow tap
-expect GPU_INDEX=0
+expect GPU_NAME=NVIDIA GeForce RTX 5070 Ti
 expect-status 2
 shot state-restart
 """, 1920, 1080, 96, "en", None, False)
+    # The saved card cannot run the game: the row shows it, with the card in use, and offers only those that can.
+    yield ("state-gpu-unusable", """
+set GPU_NAME=Intel(R) UHD Graphics
+set GPU_INDEX=1
+open
+key DownArrow tap
+key DownArrow tap
+key DownArrow tap
+shot state-gpu-unusable
+key RightArrow tap
+expect GPU_NAME=
+expect-status 2
+key RightArrow tap
+expect GPU_NAME=NVIDIA GeForce RTX 5070 Ti
+key RightArrow tap
+expect GPU_NAME=NVIDIA GeForce RTX 5070 Ti
+sleep 500
+expect-ini GPU_NAME=NVIDIA GeForce RTX 5070 Ti
+""", 1920, 1080, 96, "it", None, False)
     yield ("state-restart-dpi144", advanced + """
 key RightArrow tap
 expect ASYNC_PREEMPT=2
