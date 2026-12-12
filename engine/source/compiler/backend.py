@@ -55,9 +55,18 @@ def bundle_check(bundle, *, defer_materialized=False):
     bundle = Path(bundle).resolve(strict=True)
     manifest = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
     require(manifest.get("format") == "hwaoi-compiler-v1", "Unsupported compiler bundle")
+    missing = [relative for relative in manifest["files"]
+               if not ((bundle / relative).resolve().is_relative_to(bundle) and (bundle / relative).is_file())]
+    if missing:
+        # Windows' own "Extract all" leaves out a file whose whole path is over 260 characters (GitHub #110: the
+        # player's setup stopped here); RecompLauncher recognises "path is too long" and gives its own advice.
+        longest = max(len(str(bundle / relative)) for relative in missing)
+        why = (f" The path is too long for Windows ({longest} characters): extract the ZIP again into a short folder, "
+               "such as C:\\Games\\AgeOfDecomp." if WINDOWS and longest >= 250 else " Extract the ZIP again.")
+        require(False, f"Missing bundle file: {missing[0]}" +
+                (f" and {len(missing) - 1} more" if len(missing) > 1 else "") + "." + why)
     for relative, expected in manifest["files"].items():
         path = (bundle / relative).resolve()
-        require(path.is_relative_to(bundle) and path.is_file(), f"Missing bundle file: {relative}")
         critical_source = relative.startswith(("source/compiler/", "source/tools/hwrecomp/", "source/config/games/")) or relative in (
             "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py", "source/tools/hwaoi_aoc.py")
         deferred = defer_materialized and not critical_source and (relative.startswith(("source/", "llvm/", "deps/", "translator/")) or
@@ -334,7 +343,10 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
         state["setup_timings"] = {"preflight": round(checked - started, 3),
                                   "source_tools": round(time.perf_counter() - syncing, 3)}
         save(marker, state)
-        with (output / "compiler.log").open("a", encoding="utf-8") as log, contextlib.redirect_stdout(Tee(sys.stdout, log)):
+        log_path = output / "compiler.log"   # each setup appends to it: past 8 MiB the newest run starts a new one
+        if log_path.is_file() and log_path.stat().st_size > (8 << 20):
+            log_path.replace(output / "compiler.log.old")
+        with log_path.open("a", encoding="utf-8") as log, contextlib.redirect_stdout(Tee(sys.stdout, log)):
             return build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, started)
 
 
@@ -450,6 +462,9 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         state["timings"]["stages_total"] = round(time.perf_counter() - started, 3)
         state["timings"]["total"] = round(time.perf_counter() - total_started, 3)
         save(output / STATE, state)
+        freed = cache.tidy(output, game)
+        if freed >= 1 << 20:
+            print(f"  Removed {freed / 1073741824:.2f} GiB that earlier setups left behind.", flush=True)
         print("BUILD COMPLETE.\n"
               "Keep the NUP at its original location: the game reads resources from it.\n"
               "This local output contains game-derived files and is not for redistribution.", flush=True)

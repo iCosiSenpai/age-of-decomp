@@ -183,3 +183,61 @@ def quarantine(output, path):
     target = path.with_name(path.name + f"-incomplete-{time.time_ns()}")
     require(target.resolve().is_relative_to(work) and not target.exists(), "Invalid stage backup path")
     path.rename(target)
+
+
+def _size(path):
+    """Bytes of the files under path (links not followed)."""
+    total = 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _remove(output, path):
+    """Deletes a derived folder of this workspace (never a link, never outside work/); its bytes, 0 when it stays."""
+    work = (output / "work").resolve()
+    if not path.is_dir() or path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(work):
+        return 0
+    size = _size(path)
+    shutil.rmtree(path, ignore_errors=True)
+    return 0 if path.exists() else size
+
+
+def tidy(output, game):
+    """After a complete build, what earlier setups set aside or left behind and no build reads again (a player's game
+    folder reached 142 GB, RecompLauncher 2026-12-10): stages `quarantine` set aside (an 8 GB resource cache each time
+    the .nup moved or a cache was cut short), all but the newest backup of the files each setup replaced (the
+    toolchain's too, half a GB when it changes), and the shader translations of earlier translators. Saves, settings,
+    mods, logs, the shader records the game keeps (shader-answers.bin, shader-programs.bin, in/) and the .nup are never
+    touched. Returns the bytes freed."""
+    freed = 0
+    for parent in (output / "work/game", output / "work/generated"):
+        if parent.is_dir():
+            for stage in sorted(parent.glob("*-incomplete-*")):
+                freed += _remove(output, stage)
+    backups = output / "work/backups"
+    for kind in ("compiler-", "delivery-"):
+        found = sorted((p for p in backups.glob(kind + "*") if p.name[len(kind):].isdigit()),
+                       key=lambda p: int(p.name[len(kind):])) if backups.is_dir() else []
+        for old in found[:-1]:
+            freed += _remove(output, old)
+    # A translation's file names hold the translator's identity, so a new translator never reads an earlier one's
+    # files again; those are all older than the translator now installed (`synchronize` stamps a file it replaces with
+    # the time it does, and leaves an unchanged one alone). The inputs (in/) serve every translator and stay.
+    shader, stamp = game / "shader-cache", game / "xlate-managed-irbanks/totk_xlate.id"
+    if shader.is_dir() and stamp.is_file():
+        since = stamp.stat().st_mtime_ns
+        for p in shader.iterdir():
+            if p.is_file() and not p.is_symlink() and (p.suffix in (".spv", ".use", ".code") or p.name.endswith(".res.json")):
+                st = p.stat()
+                if st.st_mtime_ns < since:
+                    try:
+                        p.unlink()
+                        freed += st.st_size
+                    except OSError:
+                        pass
+    return freed

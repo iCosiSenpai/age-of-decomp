@@ -22,6 +22,44 @@ class CompilerCacheTests(unittest.TestCase):
         p.write_bytes(data)
         return cache.digest(p)
 
+    def test_tidy_removes_only_what_no_build_reads_again(self):
+        # A player's game folder reached 142 GB (RecompLauncher, 2026-12-10): set-aside stages, every setup's backups
+        # and earlier translators' shader files were never deleted. Saves, settings, logs, mods and the shader records
+        # stay, and so does whatever is not one of those leftovers.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "output"
+            game = out / "work/build/hwaoi196608"
+            for rel in ("work/game/romfs-incomplete-111/cache.bin", "work/generated/hwaoi196608-full-incomplete-2/a.c",
+                        "work/backups/compiler-100/runtime/a.c", "work/backups/compiler-200/runtime/a.c",
+                        "work/backups/delivery-5/x", "work/backups/delivery-7/x", "work/backups/manual/keep",
+                        "work/game/romfs/cache.bin", "work/saves/hwaoi196608/DATA.BIN", "mods/m/romfs/a.bin",
+                        "logs/game-1.log", "work/build/hwaoi196608/hwaoi.ini",
+                        "work/build/hwaoi196608/shader-answers.bin"):
+                self.put(out, rel)
+            stamp = game / "xlate-managed-irbanks/totk_xlate.id"
+            self.put(out, "work/build/hwaoi196608/xlate-managed-irbanks/totk_xlate.id")
+            installed = stamp.stat().st_mtime_ns
+            shader = game / "shader-cache"
+            for name, age in (("old.spv", -1), ("old.res.json", -1), ("old.use", -1), ("old.code", -1),
+                              ("new.spv", 1), ("new.res.json", 1), ("in/old.in", -1), ("notes.txt", -1)):
+                self.put(shader, name, b"x" * 10)
+                t = installed + age * 10**9
+                os.utime(shader / name, ns=(t, t))
+            freed = cache.tidy(out, game)
+            gone = ("work/game/romfs-incomplete-111", "work/generated/hwaoi196608-full-incomplete-2",
+                    "work/backups/compiler-100", "work/backups/delivery-5")
+            for rel in gone:
+                self.assertFalse((out / rel).exists(), rel)
+            for rel in ("work/backups/compiler-200/runtime/a.c", "work/backups/delivery-7/x", "work/backups/manual/keep",
+                        "work/game/romfs/cache.bin", "work/saves/hwaoi196608/DATA.BIN", "mods/m/romfs/a.bin",
+                        "logs/game-1.log", "work/build/hwaoi196608/hwaoi.ini", "work/build/hwaoi196608/shader-answers.bin"):
+                self.assertTrue((out / rel).is_file(), rel)
+            for name in ("old.spv", "old.res.json", "old.use", "old.code"):
+                self.assertFalse((shader / name).exists(), name)
+            for name in ("new.spv", "new.res.json", "in/old.in", "notes.txt"):
+                self.assertTrue((shader / name).is_file(), name)
+            self.assertEqual(freed, 4 * len(b"owned fixture") + 4 * 10)
+
     def test_backup_through_another_spelling_of_the_output(self):
         # The output may be named through a link (or, on Windows, a short 8.3 name such as RUNNER~1): its backups are
         # still placed by the folder's real path.

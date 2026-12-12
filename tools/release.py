@@ -76,6 +76,11 @@ LINUX_DESKTOP_LIBS = ("libGL.so.*", "libEGL.so.*", "libGLX.so.*", "libGLdispatch
 FORBIDDEN = {".nup", ".nsp", ".nsz", ".xci", ".xcz", ".nca", ".ncz", ".nso", ".nro", ".npdm", ".keys", ".tik", ".bfres",
              ".sarc", ".zs", ".bntx", ".bfsha", ".g1t", ".g1m", ".ktf2", ".ktsl2stbin", ".rdb", ".fdata"}
 FORBIDDEN_NAMES = {"prod.keys", "title.keys", "dev.keys", "hwaoi.exe", "hwaoi"}
+# The longest path the Windows zip may hold, its top folder included. Windows' own "Extract all" leaves out a file
+# whose whole path is over 260 characters, and a Downloads folder with a folder of the zip's name around the zip's own
+# takes about 70 to 110 of them: a player's setup stopped at a translator source 154 characters long in the zip
+# (GitHub #110). 0.4.3's longest is 142, a licence in numpy's dist-info.
+MAX_ZIP_PATH = 145
 
 
 def version() -> str:
@@ -247,6 +252,12 @@ def check(folder: Path) -> list[str]:
     return bad
 
 
+def too_long(folder: Path, top: str) -> list[str]:
+    """The files of the release folder whose path in its zip (top/...) is longer than MAX_ZIP_PATH, longest first."""
+    paths = [f"{top}/{p.relative_to(folder).as_posix()}" for p in folder.rglob("*") if p.is_file()]
+    return sorted((p for p in paths if len(p) > MAX_ZIP_PATH), key=len, reverse=True)
+
+
 def sha256(p: Path) -> str:
     with p.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -360,6 +371,8 @@ def cmd_windows(a) -> None:
         f"Age of Decomp {ver} (Windows x64)\n\n"
         "A native PC build of your own Hyrule Warriors: Age of Imprisonment (Nintendo Switch 2). This package contains\n"
         "no game code or data: the game is built on this PC from your own .nup dump (the game with update 1.0.3).\n\n"
+        "Extract this ZIP into a short folder, such as C:\\Games\\AgeOfDecomp: Windows leaves out files whose path\n"
+        "is too long, and the setup then stops at its first check.\n\n"
         "1. Run AgeOfDecomp.exe and follow Setup: pick your .nup, check it, choose a folder (25 GB free), Build.\n"
         "2. Press Play. Settings: in the launcher, or in game with Esc. F10 performance overlay, F11 fullscreen.\n\n"
         "RecompLauncher: this folder carries recomplauncher.json (one-click setup, settings, Big Picture).\n"
@@ -373,6 +386,10 @@ def cmd_windows(a) -> None:
     bad = check(out)
     if bad:
         sys.exit("release contains forbidden files:\n" + "\n".join(bad))
+    long_paths = too_long(out, name)
+    if long_paths:
+        sys.exit(f"paths longer than {MAX_ZIP_PATH} characters in the zip (Windows' Extract all would leave them out):\n"
+                 + "\n".join(long_paths[:20]))
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"staged {out.relative_to(ROOT)} ({size / 2**20:.0f} MiB)")
     if a.zip:

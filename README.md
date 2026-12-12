@@ -122,7 +122,8 @@ GTK 3 for the launcher's own window, so it opens on a Steam Deck too; RecompLaun
 
 ## Quick start
 
-1. Download `AgeOfDecomp-v<version>-Windows-x64.zip` from [Releases](../../releases) and unpack it anywhere.
+1. Download `AgeOfDecomp-v<version>-Windows-x64.zip` from [Releases](../../releases) and unpack it into a short
+   folder, such as `C:\Games\AgeOfDecomp`: Windows leaves out files whose whole path is too long.
 2. Run **AgeOfDecomp.exe** and follow *Setup*. Keep your `.nup` where it is: the game reads its resources from it.
 3. Press **Play**. In game: **Esc** settings, **F10** performance overlay, **F11** fullscreen.
 
@@ -130,9 +131,9 @@ On Linux: download `AgeOfDecomp-v<version>-Linux-x64.AppImage`, make it executab
 steps follow. A `.tar.xz` of the same folder is there for a PC that does not run AppImages: unpack it and start
 `AppRun`.
 
-With **RecompLauncher**: import the extracted folder through **Settings → Developers → Add a build**.
-Drop in your `.nup`, follow Setup, then press Play. The repository can be added through **Add a recomp**;
-catalog distribution of this prerelease needs the RecompLauncher team to enable its beta.
+With **RecompLauncher**: Age of Decomp is in its catalog ([its page](https://recomplauncher.com/game/age-of-decomp)).
+Install it there, pick your `.nup` in its setup, then press Play; RecompLauncher offers each new release by itself. A
+folder you extracted yourself can be added through **Settings → Developers → Add a build**.
 See [RecompLauncher integration](docs/RECOMPLAUNCHER.md).
 
 ## Mods
