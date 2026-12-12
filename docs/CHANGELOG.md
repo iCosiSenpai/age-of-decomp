@@ -73,8 +73,8 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ### Controls
 - The in-game menu's Controls page has the battle button rows the launcher has: Special move, Dodge, Attack, Strong
-  attack, Special actions, Block, L and ZR in battle, each on its own button while the menus keep theirs. Thanks to
-  @The-Gaymer (#20).
+  attack, Special actions, Block, L and ZR in battle, each on its own button while the menus keep theirs, the same
+  for both players. Thanks to @The-Gaymer (#20).
 
 ### Launcher
 - **System → Folders → Mods** opens the game folder's `mods` folder, where fan translations and other mods go as
@@ -82,7 +82,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   asking (#109).
 - Stepping through the "Player 2 plays with" row no longer takes the keyboard from player 1 when it passes Keyboard:
   only the Controls page's "Use as player" buttons take a device from the other player. Player 1 no longer offers
-  None, which left the game with no input at all.
+  None, which left the game with no input at all; a None saved before becomes Automatic.
 - The update check reads GitHub's newest 20 releases and never offers a pre-release, and launcher.json is read again
   after a passing read error instead of being set aside.
 
