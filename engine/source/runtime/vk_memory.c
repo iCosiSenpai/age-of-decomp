@@ -2406,8 +2406,11 @@ static int mirror_commit_room(uint64_t bytes, double *available_mb) {
     // raised it by 4,104 MiB), so the mirror is weighed against it; but a page file Windows may still enlarge raises the
     // limit when the commit reaches it, and the mirror's charge is a reservation written to it only if the card's
     // memory is evicted. GitHub #15: 16 GB of RAM, 2.4 GB of commit left at the decision, the pool read over PCIe at
-    // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb).
-    double growth = plat_commit_growth_mb();
+    // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb), but not
+    // once the commit is already near its limit: a 4.6 GiB charge then has Windows enlarge the page file while it evicts
+    // memory under the game, and an RTX 4070 Ti SUPER with 73,752 of 74,754 MB of commit used lost the device during the
+    // mirror's first copies after a 10 s frame, while the pool read where it is played (GitHub #94, 2026-12-07).
+    double growth = used_mb >= 0.95 * limit_mb ? 0 : plat_commit_growth_mb();
     *available_mb = (limit_mb > used_mb ? limit_mb - used_mb : 0) + (isfinite(growth) && growth > 0 ? growth : 0);
     return *available_mb >= (double)bytes / 1048576.0 + 3072.0;
 #else
@@ -2453,7 +2456,7 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
     else if (!mirror_commit_room(n, &commit_available))
-        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth included); a %.0f MiB "
+        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth counted below 95 %% of the limit); a %.0f MiB "
                  "mirror needs 3072 MiB headroom", commit_available, (double)n / 1048576.0);
     plat_mutex_lock(&gen_lock);
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
