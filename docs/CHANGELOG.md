@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.3 (unreleased)
+## 0.4.3 (2026-12-12)
 
 ### Game
 - No more pauses of several seconds the first time a movie plays after a build. The game checks every file of its data
