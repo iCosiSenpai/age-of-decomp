@@ -9,18 +9,75 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.3 (unreleased)
 
+### Game
+- No more pauses of several seconds the first time a movie plays after a build. The game checks every file of its data
+  the first time it opens it, and it checked a movie of several hundred MB whole before the movie could start: 5.8 s
+  for one on a Linux player's drive, the picture and the sound stopped meanwhile. Files of 32 MB or more are now
+  checked by a thread of their own while the game already reads them; a file that fails still stops the game with the
+  reason. Thanks to @supermahars, whose logs and analysis showed it (#99), and to @ApArtGirlBrock (#71).
+- The picture no longer stops for seconds on a 4 GB graphics card when a move's effect reaches the game's large block
+  of graphics data. On such a card that block gets a copy in video memory made of small pages; an effect that reached
+  more of it than the room for them bound pages until the memory ran out, then dropped the pages it had just bound and
+  tried again, at every draw: 3 to 4 s with the game going on behind a still picture. That effect now reads the block
+  where it is at once. Thanks to @bluedart, whose log showed it (#102). Not tried on a 4 GB card here: it was checked
+  with the same small room set on purpose.
+- Radeon graphics cards copy the game's large block of graphics data to video memory whole again, as up to 0.4.1. AMD's
+  drivers say they take at most 2 GB at once, so 0.4.2 split the block into parts and gave it a copy of small pages,
+  and an RX 6750 XT had twice as many frames of 50 ms or more. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon.
+- A Radeon with 8 GB of RAM no longer stops right after a movie (staging buffer failed). When the driver refuses to
+  share the large block with the card, the game keeps its own copy of it, and that copy had filled the 4 GB of system
+  memory the driver gives the card; it now leaves room there and goes on in video memory the processor can reach (Smart
+  Access Memory), and the transfer buffers look for room elsewhere before giving up. Thanks to @Maximuslee911 (#93).
+  Not tried on a Radeon.
+- When a file of the game's data fails its check, it is read again from the drive itself, past Windows' file cache: a
+  copy that differs on the drive (copy the .nup again) is now told from bytes that went wrong on the way. Thanks to
+  @flo-57 (#105).
+- Steam Deck and other machines in the Automatic memory mode of an integrated graphics chip: a measurement that only
+  helps development ran at every frame and took 54 to 70 ms of each one on a Steam Deck; it now runs only when asked
+  for (`trace = perf,mem`). Thanks to @6633and6633 (#92). Not tried on a Steam Deck.
+- The infinite health cheat no longer gives a unit past the end of the battle's list its maximum health (found by this
+  version's audit).
+
+### Disk space
+- The flight recorder (Diagnostics) keeps only its newest five recordings, and every start of the game deletes the
+  older ones, whether the recorder is on or not. It saved up to 600 pictures every time a frame took over 100 ms, one
+  recording every 10 seconds in a game that stutters, and never deleted any. Its help now says where they go. Thanks
+  to a player on RecompLauncher whose game folder had reached 142 GB (2026-12-10).
+- After a complete build the setup deletes what earlier setups left behind and no build reads again: stages it had set
+  aside (8 GB each time the resource cache was made again), all but the newest backup of the files it replaced, and
+  the shader translations of earlier shader translators. Saves, settings, mods, logs and your .nup are never touched.
+
+### Setup
+- The setup no longer stops at its first check with "Missing bundle file: source/tools/vendor/ryujinx/…". Windows' own
+  "Extract all" leaves out files whose whole path is longer than 260 characters, and the package held the sources of
+  the shader translator, which only the developer's PC needs, in deep folders. They are left out now (the translator
+  itself and its licence are there), the longest path in the zip went from 159 to 142 characters, and a missing file
+  is named with a hint to extract into a short folder such as `C:\Games\AgeOfDecomp`. Thanks to @iSharKoS (#110), and
+  to @supermahars, who checked the zip for him.
+
 ### Sound
 - On headphones and stereo speakers the game is about three times louder, as it should be. The game plays 5.1 sound,
   and on an output with fewer than six channels SDL mixed it to stereo with the front channels at 29 % (about
   -10.6 dB), so everything was quiet. It is now mixed to stereo by the game's own output as Ryujinx does: the front
   channels at full level, the centre and the rear at -3 dB. If you raised the volume to make up for it, set it back
   near 100 %. Surround speakers still get all six channels; `audio_channels = stereo` or `surround` in `hwaoi.ini`
-  chooses by hand. Thanks to a player on RecompLauncher who needed the volume at 200 % (2026-12-07).
+  chooses by hand. Thanks to a player on RecompLauncher who needed the volume at 200 % (2026-12-07). Not heard here
+  (this PC had no audio device during the test); the mix itself is checked by a test.
+
+### Controls
+- The in-game menu's Controls page has the battle button rows the launcher has: Special move, Dodge, Attack, Strong
+  attack, Special actions, Block, L and ZR in battle, each on its own button while the menus keep theirs. Thanks to
+  @The-Gaymer (#20).
 
 ### Launcher
 - **System → Folders → Mods** opens the game folder's `mods` folder, where fan translations and other mods go as
   `mods/<mod name>/romfs/…` (mods load from there since 0.4.0, and the README now says how). Thanks to @verter13 for
   asking (#109).
+- Stepping through the "Player 2 plays with" row no longer takes the keyboard from player 1 when it passes Keyboard:
+  only the Controls page's "Use as player" buttons take a device from the other player. Player 1 no longer offers
+  None, which left the game with no input at all.
+- The update check reads GitHub's newest 20 releases and never offers a pre-release, and launcher.json is read again
+  after a passing read error instead of being set aside.
 
 ## 0.4.2 (2026-12-06)
 

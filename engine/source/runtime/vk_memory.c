@@ -61,7 +61,7 @@ typedef struct PoolRec {
     VPage *pt;                         // POOL_VIRT: size / 64 KiB entries
     uint64_t npages;
     volatile int32_t used;                // resolved at least once: the GPU may still read it at finalize
-    // TOTK_TRACE=perf dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
+    // TOTK_TRACE=...,mem dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
     uint32_t bound_sub;                // last submit that bound it as a buffer (dirty_sub), 0 never
     uint32_t synced_gen;               // page generation its lazy-mirror count covers; DIRTY_UNSYNCED until scanned
     uint8_t bufbound;                  // ever bound as a vertex, index, uniform, storage or indirect buffer
@@ -819,7 +819,7 @@ static void hot_window(int clear);
 void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
     if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
-    if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
+    if ((rt_trace & RT_TRACE_MEM) && !vk_mirror_on) dirty_frame(frame);
     // Averages since the last line, so every 600 frames with perf as the VRAM lines: every 60 they were a quarter of
     // a player's log (GitHub #43).
     if ((rt_trace & RT_TRACE_PERF) ? frame % 600 == 0 : frame == 600 || frame == 1800)
@@ -1085,7 +1085,7 @@ void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
     *untracked = __atomic_exchange_n(&n_snap_untracked, 0, __ATOMIC_RELAXED);
 }
 
-// ---------------------------------------------------------------- dirty census (TOTK_TRACE=perf)
+// ---------------------------------------------------------------- dirty census (TOTK_TRACE=...,mem)
 // What a device-local mirror of the buffer-bound pools would upload. The replay notes every
 // imported pool it binds as a vertex, index, uniform, storage or indirect buffer (vk_mem_bound_note). At the start of
 // each submit one write-watch query per run of such pools stamps the pages written since with a new generation, in the
@@ -1118,7 +1118,7 @@ static int dc_class(const PoolRec *r) {
     return c == VK_MCLS_HOST_CACHED ? DC_CACHED : c == VK_MCLS_HOST_UNC ? DC_UNC : DC_OTHER;
 }
 
-// ---------------------------------------------------------------- hot set (TOTK_TRACE=perf)
+// ---------------------------------------------------------------- hot set (TOTK_TRACE=...,mem)
 // Which parts of the large imported pools the replay binds (GitHub #74: a 4.6 GB pool whose whole mirror cannot fit
 // a 6 GB card's budget; a mirror of the parts that are bound might). vk_mem_bound_note marks the 64 KiB pages of every
 // bound range of an imported pool of HOT_MIN or more; vk_mem_census logs, with its traffic lines: the pages bound in
@@ -1160,6 +1160,7 @@ static void hot_note(const PoolRec *r, uint64_t offset, uint64_t bytes) {
 // clear: frame 1200, the window starts again (loading is over); otherwise logs and starts a new window. A pool with no note in three
 // windows in a row is dropped (finalized, or no longer bound).
 static void hot_window(int clear) {
+    if (!(rt_trace & RT_TRACE_MEM)) return;   // no notes without it (VK_MEM_BOUND)
     plat_mutex_lock(&hot_lock);
     uint64_t all_size = 0, all_win = 0, all_ever = 0;
     int logged = 0;
@@ -1644,7 +1645,9 @@ static void shadow_log(uint64_t frame) {
 }
 
 void vk_mem_dirty_submit(void) {
-    if (!(rt_trace & RT_TRACE_PERF) || vk_mirror_on) return;   // the mirror's own line replaces the census
+    // TOTK_TRACE=...,mem only (vk.h VK_MEM_BOUND): a write-watch query and a page walk over every buffer-bound pool at
+    // every submit; the mirror's own line replaces the census
+    if (!(rt_trace & RT_TRACE_MEM) || vk_mirror_on) return;
     uint64_t t0 = kern_now_ns();
     uint32_t prev = dirty_sub;   // the submit whose replay noted the bindings
     dirty_sub = prev + 1 ? prev + 1 : 1;
