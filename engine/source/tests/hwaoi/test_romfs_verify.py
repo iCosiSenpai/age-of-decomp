@@ -31,8 +31,9 @@ import romfs_index  # noqa: E402
 PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024}
 
 # romfs.c reads through fixture_pread (compiled with -Dplat_file_pread=fixture_pread): the platform's own read, then,
-# for reads that start at FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte into the first and
-# FIXTURE_FLIP=always a different one into each.
+# for reads that cover FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte at that offset into the
+# first and FIXTURE_FLIP=always a different one into each. Covering, not starting at it: the second read of a failed
+# entry from the .nup goes past the file cache in sector-aligned reads (romfs.c sha_range_direct, GitHub #105).
 READER = r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -42,9 +43,10 @@ int64_t fixture_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     static unsigned flips;
     int64_t got = plat_file_pread(f, buf, n, off);
     const char *flip = getenv("FIXTURE_FLIP"), *at = getenv("FIXTURE_FLIP_AT");
-    if (got > 0 && flip && at && off == strtoull(at, NULL, 0) && (!strcmp(flip, "always") || !flips)) {
+    uint64_t pos = at ? strtoull(at, NULL, 0) : 0;
+    if (got > 0 && flip && at && pos >= off && pos < off + (uint64_t)got && (!strcmp(flip, "always") || !flips)) {
         flips++;
-        ((uint8_t *)buf)[0] ^= (uint8_t)flips;
+        ((uint8_t *)buf)[pos - off] ^= (uint8_t)flips;
     }
     return got;
 }
@@ -166,6 +168,11 @@ class RomfsVerify(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("raw.bin was read right the second time", done.stdout)
         self.assertIn("file raw.bin 17 raw fixture bytes", done.stdout)
+
+    def test_the_second_read_comes_from_the_disk(self):
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="once", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))
+        self.assertIn("read again from the disk, past the file cache", done.stdout)
+        self.assertIn("raw.bin was read right the second time, from the disk", done.stdout)
 
     def test_bytes_that_change_at_every_read(self):
         done = self.run_fixture("raw.bin", FIXTURE_FLIP="always", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))

@@ -169,6 +169,11 @@ static int import_span(const PoolRec *r, const VkMemSpan *sp, uint64_t *off) {
 // larger than that is imported in parts (import_pool) and gets a partial mirror (mirror_create). NVIDIA's drivers up to
 // 590 say 4 GiB less 2 MiB, 595 and newer no limit. TOTK_IMPORT_PART_MB=<n> (a test switch) takes n MiB instead, and 0
 // no limit, as up to 0.4.1.
+// AMD's drivers say 2 GiB on Windows, yet up to 0.4.1 they imported the game's 4.6 GiB pool whole and gave it a whole
+// mirror on every Radeon that played; split, as 0.4.2 did there, the pool got a partial mirror of 64 KiB pages instead,
+// and an RX 6750 XT had twice the frames of 50 ms or more (GitHub #71: 13.5 in 1000 against 6.2 with 0.4.1). The parts
+// are for NVIDIA's drivers, which keep a larger host import only modulo 4 GiB (GitHub #94, #26), so a Radeon imports and
+// mirrors the pool whole again; a whole mirror the driver refuses still gets a partial one (mirror_create).
 static uint64_t import_limit(VkCtx *c) {
     const char *e = cfg_get("TOTK_IMPORT_PART_MB");
     if (e && *e) {
@@ -178,6 +183,7 @@ static uint64_t import_limit(VkCtx *c) {
     VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
+    if (p2.properties.vendorID == 0x1002) return UINT64_MAX;   // AMD: see above
     return m3.maxMemoryAllocationSize ? m3.maxMemoryAllocationSize : UINT64_MAX;
 }
 
@@ -1363,6 +1369,28 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     return 0;
 }
 
+// The host-visible types a shadow chunk of len bytes may take: those whose heap keeps room after it, a quarter of a system
+// memory heap but at least 1 GiB (the staging pool and the game's other host allocations live there) and 2 GiB of a video
+// memory heap, when any type does; otherwise every one, as before. GitHub #93: on an RX 6800 XT with 8 GB of RAM the
+// chunks filled the 4050 MiB system heap first (cached memory is preferred) and the staging pool, which lives there, had
+// no room left: the game stopped right after a movie. The card's 16 GB has a host-visible type (Smart Access Memory) that
+// holds the rest.
+static uint32_t shadow_room_types(VkCtx *c, uint32_t host, uint64_t len) {
+    VmaBudget b[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, b);
+    uint32_t ok = 0;
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++) {
+        if (!(host >> i & 1)) continue;
+        uint32_t h = c->mem_props.memoryTypes[i].heapIndex;
+        const VkMemoryHeap *heap = &c->mem_props.memoryHeaps[h];
+        uint64_t reserve = heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? 2ull << 30
+                           : heap->size / 4 > (1ull << 30)              ? heap->size / 4
+                                                                         : 1ull << 30;
+        if (b[h].usage + len + reserve <= b[h].budget) ok |= 1u << i;
+    }
+    return ok ? ok : host;
+}
+
 // A sparse buffer bound to allocations of shadow_chunk bytes side by side, each mapped on its own: for a shadow that
 // one allocation cannot hold or map (GitHub #93: the 4.6 GiB pool on an Arc B580, whose driver refused its import,
 // and NVIDIA's short mapping above; NVIDIA's sparse buffers take only device-local memory, so not there). The binds
@@ -1409,11 +1437,20 @@ static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     if (!al || !map || !bind) rt_fatal("vk: out of memory for a chunked shadow");
     uint32_t k = 0;
     int swc = 0;
+    VmaAllocationCreateInfo ai = shadow_ai;
+    const char *dev = cfg_get("TOTK_SHADOW_DEVICE");   // as in shadow_single: video memory the CPU can map first
+    if (dev && !strcmp(dev, "1")) ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     for (; k < nk; k++) {
         uint64_t off = (uint64_t)k * shadow_chunk, len = req.size - off < shadow_chunk ? req.size - off : shadow_chunk;
-        VkMemoryRequirements cr = {.size = len, .alignment = req.alignment, .memoryTypeBits = host};
+        VkMemoryRequirements cr = {.size = len, .alignment = req.alignment,
+                                   .memoryTypeBits = shadow_room_types(c, host, len)};
         VmaAllocationInfo info;
-        if ((res = vmaAllocateMemory(c->vma, &cr, &shadow_ai, &al[k], &info)) != VK_SUCCESS) {
+        res = vmaAllocateMemory(c->vma, &cr, &ai, &al[k], &info);
+        if (res != VK_SUCCESS && cr.memoryTypeBits != host) {   // the types with room refused it: any host type
+            cr.memoryTypeBits = host;
+            res = vmaAllocateMemory(c->vma, &cr, &ai, &al[k], &info);
+        }
+        if (res != VK_SUCCESS) {
             rt_log("vk: pool %#llx: no chunked shadow: chunk %u of %u (%.1f MiB) could not be allocated (%d)",
                    (unsigned long long)addr, k, nk, len / 1048576.0, (int)res);
             break;
@@ -2437,6 +2474,9 @@ static void mirror_create(PoolRec *r) {
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
         char why[96];
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
+        // A driver that refuses one allocation this large (over its largest, or its memory in pieces) may still take
+        // the partial mirror's 64 KiB pages: a pool that would have had a whole mirror keeps most of its speed.
+        if (partial_create(r, n, why)) return;
         return refuse(r, MR_ALLOC, why);
     }
     mlist_add(r);
@@ -3190,6 +3230,14 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     VkBuffer b;
     VmaAllocation a;
     VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
+    if (r != VK_SUCCESS && aci.pool) {
+        // The pool's memory type's heap is full (GitHub #93: an RX 6800 XT with 8 GB of RAM, whose 4050 MiB system heap
+        // the pool's shadow storage had taken): any host-visible type, which may be video memory the CPU can map.
+        static int told;
+        if (!told++) rt_log("vk: the staging pool's memory is full (%d): staging buffers from any host-visible memory", (int)r);
+        aci.pool = NULL;
+        r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
+    }
     if (r != VK_SUCCESS) rt_fatal("vk: staging buffer of %llu bytes failed (%d)", (unsigned long long)size, (int)r);
     plat_add64(&up_bytes, (int64_t)bi.size);
     *buf = b;
