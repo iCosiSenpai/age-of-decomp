@@ -66,7 +66,8 @@ pub fn validate(key: &str, value: &str) -> Result<&'static Setting, String> {
                 v.is_finite() && v >= s.min.unwrap_or(f64::MIN) && v <= s.max.unwrap_or(f64::MAX)
             }),
         "dynamic" => match s.source.as_deref() {
-            Some("gpus") => value.is_empty() || value.bytes().all(|b| b.is_ascii_digit()),
+            // a card's name (system.rs labels); the game takes the best card when none has it
+            Some("gpus") => value.len() < 272 && value.trim() == value,
             Some("pads") => {
                 // none leaves player 2 out; player 1 with none would get no input at all (runtime/input.c assign)
                 matches!(value, "auto" | "keyboard")
@@ -122,8 +123,17 @@ pub fn read(cfg: &Config, paths: &Paths) -> BTreeMap<String, String> {
             *value = (*new).to_string();
         }
     }
+    if v.contains_key(OLD_GPU) {
+        v.remove("gpu_name");
+    }
     v
 }
+
+/// The graphics card's number, which versions up to 0.4.3 saved where `gpu_name` is now. The game reads it once more and
+/// writes the name in its place (runtime/vk_device.c card_number_to_name); here it goes when the player chooses a card
+/// or resets the row. So a number beside a name is the newer choice of the two: the in-game menu of a game built by
+/// 0.4.3 or older saved it after the launcher saved the name.
+pub const OLD_GPU: &str = "gpu_index";
 
 pub fn write(cfg: &Config, paths: &Paths, key: &str, value: &str) -> Result<(), String> {
     let s = validate(key, value)?;
@@ -131,6 +141,9 @@ pub fn write(cfg: &Config, paths: &Paths, key: &str, value: &str) -> Result<(), 
     let path = ini_path(cfg, paths);
     let mut ini = load_ini(&path)?;
     ini.set(key, value, &s.section);
+    if key == "gpu_name" {
+        ini.remove(OLD_GPU);
+    }
     ini.save(&path).map_err(|e| e.to_string())
 }
 
@@ -145,6 +158,9 @@ pub fn reset(cfg: &Config, paths: &Paths, keys: &[String]) -> Result<(), String>
         for k in keys {
             if catalog().iter().any(|s| &s.key == k) {
                 ini.remove(k);
+                if k == "gpu_name" {
+                    ini.remove(OLD_GPU);
+                }
             }
         }
         files.push((path, ini));
@@ -180,6 +196,10 @@ pub fn retire_values(path: &Path) -> Result<(), String> {
             changed = true;
         }
     }
+    if values.contains_key("gpu_name") && values.contains_key(OLD_GPU) {
+        ini.remove("gpu_name");   // the older choice (OLD_GPU); that game would start only on a card that fits both
+        changed = true;
+    }
     if changed { ini.save(path).map_err(|e| e.to_string()) } else { Ok(()) }
 }
 
@@ -187,6 +207,10 @@ pub fn retire_values(path: &Path) -> Result<(), String> {
 /// the launcher would take, and any other key as it is, because the runtime reads keys the launcher has no row for
 /// (a line the player wrote by hand, like `lod_guard = 1`). Comments are not carried.
 pub(crate) fn carry(from: &Ini, to: &mut Ini) {
+    if from.values().keys().any(|k| k == "gpu_name" || k == OLD_GPU) {
+        to.remove("gpu_name");   // one choice of a card replaces the other, whichever of the two keys it has
+        to.remove(OLD_GPU);
+    }
     for (k, v) in from.values() {
         match catalog().iter().find(|s| s.key == k) {
             Some(s) if validate(&k, &v).is_ok() => to.set(&k, &v, &s.section),
@@ -240,8 +264,45 @@ mod tests {
         for value in [".5", "1.", "+1", "NaN", "inf", "1e2", "1\n2"] {
             assert!(validate("volume", value).is_err(), "{value}");
         }
-        assert!(validate("gpu_index", "123").is_ok());
-        assert!(validate("gpu_index", "+1").is_err());
+        for value in ["", "NVIDIA GeForce RTX 3050 Ti Laptop GPU", "AMD Radeon RX 6800 XT (RADV NAVI21)", "Intel(R) Graphics (2)"] {
+            assert!(validate("gpu_name", value).is_ok(), "{value}");
+        }
+        for value in ["a\nfov = 140", " a", "a=b", &"a".repeat(272)] {
+            assert!(validate("gpu_name", value).is_err(), "{value}");
+        }
+        assert!(validate("gpu_index", "1").is_err());
+    }
+
+    #[test]
+    fn a_graphics_cards_old_number_goes_with_a_new_choice() {
+        let (root, cfg, paths) = setup("gpu");
+        let path = ini_path(&cfg, &paths);
+        let old = "[display]\ngpu_index = 1\nfov = 100\n";
+        let text = || std::fs::read_to_string(&path).unwrap();
+        // The game turns the number into a name: until then a start leaves it alone.
+        std::fs::write(&path, old).unwrap();
+        retire_values(&path).unwrap();
+        assert_eq!(text(), old);
+        assert_eq!(read(&cfg, &paths).get("gpu_index").map(String::as_str), Some("1"));
+        write(&cfg, &paths, "gpu_name", "Intel(R) Graphics").unwrap();
+        assert_eq!(text(), "[display]\nfov = 100\ngpu_name = Intel(R) Graphics\n");
+        std::fs::write(&path, old).unwrap();
+        write(&cfg, &paths, "gpu_name", "").unwrap();   // Automatic
+        assert!(!read(&cfg, &paths).contains_key("gpu_name") && !text().contains("gpu_index"));
+        std::fs::write(&path, old).unwrap();
+        reset(&cfg, &paths, &["gpu_name".to_string()]).unwrap();
+        assert_eq!(text(), "[display]\nfov = 100\n");
+        std::fs::write(&path, format!("{old}gpu_name = Intel(R) Graphics\n")).unwrap();
+        assert!(!read(&cfg, &paths).contains_key("gpu_name"), "the number is the newer choice");
+        retire_values(&path).unwrap();
+        assert_eq!(text(), old);
+        let mut to = load_ini(&path).unwrap();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        std::fs::write(paths.pending_ini(), "gpu_name = Intel(R) Graphics\n").unwrap();
+        carry(&load_ini(&paths.pending_ini()).unwrap(), &mut to);
+        assert_eq!(to.values().get("gpu_name").map(String::as_str), Some("Intel(R) Graphics"));
+        assert!(!to.values().contains_key("gpu_index"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

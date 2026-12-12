@@ -55,6 +55,9 @@ const demoState: LauncherState = {
 };
 
 let demoSettings: SettingValues = { fps_limit: '60' };
+if (params.get('gpu') === 'weak') demoSettings.gpu_name = 'Intel(R) UHD Graphics';
+if (params.get('gpu') === 'gone') demoSettings.gpu_name = 'NVIDIA GeForce RTX 4090';
+if (params.has('gpu_index')) demoSettings.gpu_index = params.get('gpu_index') ?? '';
 
 const demoPads: Pad[] = [
   { id: 1, guid: '050000007e0500006920000001000000', name: 'Nintendo Switch 2 Pro Controller', type: 'switch_pro', gen2: true,
@@ -83,7 +86,12 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
     case 'system_info':
       return {
         os: 'Windows 11 Pro 26300', cpu: 'Intel Core Ultra 7 265K', threads: 20, avx2: true, ram_gb: 63.3,
-        gpus: [{ index: 0, name: 'NVIDIA GeForce RTX 5070 Ti', vendor: 'NVIDIA', vram_gb: 16, discrete: true, vulkan13: true }],
+        // ?gpu=weak: the chosen card cannot run the game; ?gpu=gone: it is not in the PC now; ?gpu=none: none can
+        gpus: [
+          { index: 0, name: 'Intel(R) UHD Graphics', label: 'Intel(R) UHD Graphics', vendor: 'Intel', vram_gb: 15.8, discrete: false, rank: 2, missing: 'shaderStorageImageReadWithoutFormat' },
+          { index: 1, name: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', label: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', vendor: 'NVIDIA', vram_gb: 4, discrete: true, rank: 3, missing: null },
+          { index: 2, name: 'Intel(R) Arc(TM) A370M Graphics', label: 'Intel(R) Arc(TM) A370M Graphics', vendor: 'Intel', vram_gb: 4, discrete: true, rank: 3, missing: null },
+        ].slice(0, params.get('gpu') === 'none' ? 1 : 3),
         vulkan: '1.4.363',
       } satisfies SystemInfo;
     case 'disk_info':

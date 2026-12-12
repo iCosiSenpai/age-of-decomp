@@ -46,7 +46,7 @@ typedef struct VkCtx {
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
-    int device_index;                       // index in vkEnumeratePhysicalDevices
+    int device_index;                       // index in vkEnumeratePhysicalDevices (no name for a card: vk_card.h)
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };
 
@@ -73,6 +73,10 @@ void vk_caps_init(VkCtx *c);                          // after it: pretend limit
 
 // The device-local memory (MiB) of the card vk_init would take, before the device exists; 0: no usable device.
 int vk_probe_memory(uint64_t *mib, int *discrete);
+// The graphics cards as vk_init listed them, for the in-game menu: the i-th one's name as GPU_NAME keeps it (vk_card.h)
+// and whether it can run the game; 0 past the last. vk_card_used: the index of the card in use, -1 before vk_init.
+int vk_card_name(int i, char *out, size_t size, int *usable);
+int vk_card_used(void);
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);

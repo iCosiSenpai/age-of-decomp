@@ -2,6 +2,7 @@
   // Setup wizard: Welcome → Game file → Checks → Location → Build → Done, with a step bar on top and an overall
   // progress bar while building. Every step works with a controller.
   import { api, PREPARE_STAGES } from '../api';
+  import { bestGpu, gpuInUse } from '../gpus';
   import { tr } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import Icon from '../components/Icon.svelte';
@@ -30,12 +31,15 @@
   let showLog = $state(false);
 
   let sys = $derived(app.system);
+  let gpu = $derived(gpuInUse(sys?.gpus ?? [], app.settings));
+  let short = $derived(gpu ? null : bestGpu(sys?.gpus ?? []));   // none can run the game: the one to say why of
   let reqs = $derived(
     sys
       ? [
           { ok: sys.avx2, label: tr('Processor with AVX2'), detail: `${sys.cpu} · ${sys.threads} ${tr('threads')}` },
-          // The card itself must speak Vulkan 1.3: a Vulkan loader alone, or a card that stops at 1.2, does not pass.
-          { ok: sys.gpus.some((g) => g.vulkan13), label: tr('Vulkan 1.3 graphics'), detail: (sys.gpus.find((g) => g.vulkan13) ?? sys.gpus[0])?.name ?? tr('No GPU found') },
+          // A card must have Vulkan 1.3 and what the game needs of it (src-tauri/src/system.rs missing): a Vulkan loader
+          // alone, or a card that stops at 1.2, does not pass.
+          { ok: gpu !== null, label: tr('Vulkan 1.3 graphics'), detail: gpu?.label ?? (short ? tr('{card}: its driver lacks {what}', { card: short.label, what: short.missing ?? '' }) : tr('No GPU found')) },
           { ok: sys.ram_gb >= 15, warn: sys.ram_gb < 31, label: tr('Memory'), detail: `${sys.ram_gb.toFixed(0)} GB (${tr('32 GB recommended')})` },
         ]
       : [],
