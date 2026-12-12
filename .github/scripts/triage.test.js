@@ -121,6 +121,7 @@ function fakeGithub({ readOnly = false } = {}) {
         getLabel: async (args) => { calls.push(['getLabel', args.name]); if (readOnly) denied(); return {}; },
         createLabel: async () => denied(),
         addLabels: async (args) => { calls.push(['addLabels', args.labels]); if (readOnly) denied(); return {}; },
+        removeLabel: async (args) => { calls.push(['removeLabel', args.issue_number, args.name]); return {}; },
       },
     },
   };
@@ -151,4 +152,32 @@ test('the workflow does not use pull_request_target', () => {
   const on = text.slice(text.indexOf('\non:'), text.indexOf('\npermissions:'));
   assert.ok(!/pull_request_target/.test(on), 'pull_request_target does not start in a public repository');
   assert.match(on, /\n  pull_request:/);
+});
+
+// stale.yml closes what keeps needs-info: an issue whose reporter answered in a comment must lose the label.
+const commentContext = (userId, labels, pull) => ({
+  eventName: 'issue_comment', repo: { owner: 'o', repo: 'r' },
+  payload: { action: 'created', comment: { user: { id: userId }, body: 'Here is the log' },
+    issue: { number: 105, user: { id: 7 }, labels: labels.map((name) => ({ name })), ...(pull ? { pull_request: {} } : {}) } },
+});
+async function callsFor(context) {
+  const { github, core } = fakeGithub();
+  await triage({ github, context, core });
+  return github.calls;
+}
+
+test('a comment by the reporter takes needs-info away', async () => {
+  assert.deepStrictEqual(await callsFor(commentContext(7, ['windows', 'needs-info'])), [['removeLabel', 105, 'needs-info']]);
+});
+
+test('a comment by someone else, or without the label, or on a pull request changes nothing', async () => {
+  assert.deepStrictEqual(await callsFor(commentContext(8, ['needs-info'])), []);
+  assert.deepStrictEqual(await callsFor(commentContext(7, ['windows'])), []);
+  assert.deepStrictEqual(await callsFor(commentContext(7, ['needs-info'], true)), []);
+});
+
+test('the workflow runs on comments, only for issues that wait for an answer', () => {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'workflows', 'triage.yml'), 'utf8');
+  assert.match(text, /\n  issue_comment:\n    types: \[created\]/);
+  assert.match(text, /if: github\.event_name != 'issue_comment' \|\| contains\(github\.event\.issue\.labels\.\*\.name, 'needs-info'\)/);
 });
