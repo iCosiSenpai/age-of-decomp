@@ -164,7 +164,8 @@ does every two seconds; never ship `NvLowLatencyVk.dll`, NVIDIA's SDK licence); 
 when the graphics card has the memory, `runtime/resolution.c`); the swapchain made again when the window changed size
 while it was created (`gfx_present.c`); the game window's own icon; Intel's pipeline cache copied only between
 pipeline builds; a fault outside the executable reported with module and frames (exit 71) and a report of every
-thread when frames stop (`TOTK_HANG_SECONDS`, `TOTK_HANG_TEST=<frame>`); a rebuild from a moved NUP that is the same
+thread when frames stop, with who holds and who waits for each virtual core first (`TOTK_HANG_SECONDS`,
+`TOTK_HANG_TEST=<frame>`); a rebuild from a moved NUP that is the same
 copy; other games' save data answered for the data-link bonuses (`linked_saves`); the account of the profile
 folder's only save taken when `account.uid` is missing or names an account without one (`runtime/save_identity.c`,
 `ov_system.c` `load_uid`); the frame rate overlay under the

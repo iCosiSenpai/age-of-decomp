@@ -72,7 +72,7 @@ struct RtThread {
     RtThread *all;             // every thread
     // virtual core
     int cur_core;              // core held while running guest code, -1 while blocked
-    uint64_t cseq;
+    uint64_t cseq, csince;     // as a core waiter: its turn, and when the wait began (kern_cores_report)
     RtThread *cnext;
     uint8_t *tlr, *tls;
     jmp_buf exit_jmp;          // the thread start; ExitThread longjmps to it
@@ -381,7 +381,11 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 //   millisecond: if the owner's host rip is in the lifted modules' code (g_gen_lo..g_gen_hi) and its host depth is 0
 //   (not in a host call or SVC, nor in game code a host call made), it holds no host lock, so its rip is moved to
 //   kern_ap_stub, which saves every volatile register, gives the core up like a checkpoint (kern_ap_yield) and jumps
-//   back. Otherwise it is only marked, as before.
+//   back. Otherwise it is only marked, as before. A redirection can be lost (win32.c plat_intr_stop: the owner was in
+//   the middle of a fault): the owner found in lifted code again before it reached kern_ap_yield is sent once more.
+//   Up to 0.4.3 one lost redirection left its thread out of reach for good, so a loop without an SVC or an indirect
+//   call that waits for a thread without a core could never end. The likely cause of RecompLauncher reports 171357 and
+//   187934 (picture stopped, sound on): the frame producer in main+0x17e64 waits for guest main, which waits for a core.
 // - Priority inheritance (eff_prio): a thread owning a guest mutex counts at the priority of the best thread blocked on
 //   it, for granting, kicking, preempting and yielding. Without it MacNativeGames' game stopped at its first
 //   "Continue" (a better thread took the core of the low-priority owner of a mutex it then waited for).
@@ -391,10 +395,15 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 //   switch happens at that SVC. Preempting it anyway hung MacNativeGames' game at "Continue" (the lock holder lost its
 //   core to a thread that then spun on that lock).
 // TOTK_ASYNC_PREEMPT=0 keeps the old scheduling exactly: raw priorities, no interruption, no disable_count; =2 keeps
-// inheritance and the preemption disable without interrupting owners.
+// inheritance and the preemption disable without interrupting owners. With either, an owner is still interrupted for a
+// waiter that has waited AP_RESCUE_NS: a loop that polls without an SVC or an indirect call for what that waiter must do
+// would hold the core for ever (RecompLauncher report 180612, TOTK_ASYNC_PREEMPT=0: the picture stopped with two
+// threads in main+0x1e5c780).
 #define AP_FIRST_NS 250000ull   // the waiter spins this long before the first interruption (most waits end sooner)
 #define AP_GAP_NS 1000000ull    // and interrupts the same owner at most this often
+#define AP_RESCUE_NS 100000000ull
 static int g_ap = -1, g_ap_int;   // g_ap_int: interrupt owners (TOTK_ASYNC_PREEMPT=2: inheritance and disable only)
+static int g_ap_can;              // owners can be interrupted: the lifted code's range is known
 // Opt-in counters only: no per-query clock reads, allocation, or cached owners/priorities.
 typedef struct PriorityDiag { uint64_t calls, visits, loads, donations; } PriorityDiag;
 static PriorityDiag g_priority_counts[2]; // [0] all callers, [1] calls executing on the guest main thread
@@ -404,7 +413,7 @@ static int g_priority_diag;
 static int g_ap_log;              // redirects logged so far (AP_LOG_N)
 #define AP_LOG_N 40
 static uintptr_t g_gen_lo, g_gen_hi;   // host code of the lifted modules: first and last function start
-static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok;
+static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_ap_lost;
 void kern_ap_stub(void);
 
 static void ap_init(void) {
@@ -414,29 +423,27 @@ static void ap_init(void) {
     const char *e = cfg_value("TOTK_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
     g_ap_int = g_ap && strcmp(e, "2") != 0;
-    if (g_ap) {
-        RtModule m[16];
-        int n = rt_linked_modules(m, 16);
-        uintptr_t lo = UINTPTR_MAX, hi = 0;
-        for (int i = 0; i < n; i++)
-            for (uint64_t k = 0; k < m[i].count; k++) {
-                uintptr_t f = (uintptr_t)m[i].fns[k];
-                if (f < lo) lo = f;
-                if (f > hi) hi = f;
-            }
-        const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_checkpoint, (uintptr_t)rt_svc,
-                                  (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
-        int bad = !n || lo >= hi;
-        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
-        if (bad) {
-            rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
-                   (unsigned long long)lo, (unsigned long long)hi);
-            g_ap = 0;
-        } else {
-            g_gen_lo = lo;
-            g_gen_hi = hi;
-            kern_host_track = 1;
+    RtModule m[16];
+    int n = rt_linked_modules(m, 16);
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    for (int i = 0; i < n; i++)
+        for (uint64_t k = 0; k < m[i].count; k++) {
+            uintptr_t f = (uintptr_t)m[i].fns[k];
+            if (f < lo) lo = f;
+            if (f > hi) hi = f;
         }
+    const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_checkpoint, (uintptr_t)rt_svc,
+                              (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
+    int bad = !n || lo >= hi;
+    for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
+    if (bad) {
+        rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
+               (unsigned long long)lo, (unsigned long long)hi);
+        g_ap = g_ap_int = 0;
+    } else {
+        g_gen_lo = lo;
+        g_gen_hi = hi;
+        g_ap_can = kern_host_track = 1;
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
            "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (TOTK_ASYNC_PREEMPT=0 turns all off)" : "off",
@@ -742,7 +749,7 @@ enum { AP_NONE, AP_RETRY, AP_SENT };
 static int ap_try(RtThread *w) {
     RtThread *o = w->target;
     if (!o || o->cur_core < 0 || !o->preempt) return AP_NONE;
-    if (!o->hthr || o->ap_pending) return AP_RETRY;
+    if (!o->hthr) return AP_RETRY;
     volatile uint16_t *tl = ap_tlr(o);
     if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0) {
         g_ap_host++;
@@ -771,6 +778,9 @@ static int ap_try(RtThread *w) {
         tl[1] = 1;
         g_ap_deferred++;
     } else {
+        // Still in lifted code with a redirection pending: it was lost. One that was not keeps the owner out of lifted
+        // code (in kern_ap_stub, then waiting for G) until kern_ap_yield clears ap_pending, which takes G, held here.
+        if (o->ap_pending) g_ap_lost++;
         o->ap_rip = rip;
         o->ap_pending = 1;
         to = (uint64_t)(uintptr_t)kern_ap_stub;
@@ -925,16 +935,17 @@ static void dg_sample(RtThread *t) {
 
 // perf_present, every present: a line for a present over 25 ms, the 60-present summary.
 void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
-    if (g_ap > 0 && frame && frame % 600 == 0) {   // TOTK_ASYNC_PREEMPT counters since the start
+    if (g_ap_can && frame && frame % 600 == 0) {   // TOTK_ASYNC_PREEMPT counters since the start
         lock();
-        uint64_t v[8] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36};
+        uint64_t v[9] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36,
+                         g_ap_lost};
         unlock();
-        rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there; refused: "
-               "%llu in a host call, %llu outside game code, %llu preemption disabled, %llu failed; %llu waits ended "
-               "in the first spin; SVC 0x36 %llu",
-               (unsigned long long)frame, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
-               (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6],
-               (unsigned long long)v[7]);
+        rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there, %llu sent "
+               "again after a loss; refused: %llu in a host call, %llu outside game code, %llu preemption disabled, "
+               "%llu in a fault or not stopped; %llu waits ended in the first spin; SVC 0x36 %llu",
+               (unsigned long long)frame, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[8],
+               (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5],
+               (unsigned long long)v[6], (unsigned long long)v[7]);
     }
     if (g_diag <= 0) return;
     DgWindow w;
@@ -1140,6 +1151,7 @@ static void core_take(RtThread *t) {
     }
     acct(t, S_CORE);
     t->cseq = ++g_wseq;
+    t->csince = kern_now_ns();
     t->cnext = g_core_wait;
     g_core_wait = t;
     t->target = NULL;
@@ -1171,7 +1183,11 @@ static void core_take(RtThread *t) {
     int stall_logged = 0;
     while (t->cur_core < 0) {
         uint32_t ms = 0;   // 0: until signalled
-        if (g_ap_int && ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+        if (g_ap_int || (g_ap_can && kern_now_ns() - t->csince >= AP_RESCUE_NS)) {
+            if (ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+        } else if (g_ap_can && t->target) {
+            ms = AP_RESCUE_NS / 1000000;
+        }
         int sample = g_diag > 0 && !sampled && (t->dg_cls == DG_GAME || t->dg_cls == DG_HOST);
         if (sample && !ms) ms = 2;
         if (stall_diag && !ms) ms = 1000;
@@ -1664,7 +1680,7 @@ static __attribute__((noreturn)) void exit_now(RtThread *t) { longjmp(t->exit_jm
 
 // The calling host thread, for ap_try (TOTK_ASYNC_PREEMPT) and dg_sample (TOTK_CORE_DIAG).
 static PlatIntr *ap_open_self(void) {
-    if (!cores_enabled() || (!g_ap_int && g_diag <= 0)) return NULL;
+    if (!cores_enabled() || (!g_ap_can && g_diag <= 0)) return NULL;
     PlatIntr *h = plat_intr_self();
     if (!h) rt_log("kernel: no interruption handle for this thread: it is not preempted asynchronously");
     return h;
@@ -1790,6 +1806,55 @@ static int sig_obj(uint32_t h, int *bad) {   // 1 = signaled (holding G)
     case O_EVENT_R: return ((Event *)g_h[i].obj)->signaled;
     default: *bad = 1; return 0;
     }
+}
+
+// For the hang report (main.c): who holds each virtual core, who waits for one and since when, which the stacks alone
+// do not tell. Every guest thread that is not blocked in a kernel wait gets a line; the others are counted. Nothing is
+// logged while G is held, and G is only tried: the thread that holds it may be the one that hangs.
+void kern_cores_report(void) {
+    enum { LINES = 48 };
+    typedef struct { RtThread t; int eff, owner; uint16_t disabled; } Line;
+    Line *line = malloc(LINES * sizeof *line);
+    if (!line) return;
+    for (int i = 0; i < 200 && !plat_mutex_trylock(&G); i++) {
+        if (i == 199) {
+            rt_log("hang: the kernel lock stayed taken for 200 ms: no report of the virtual cores");
+            free(line);
+            return;
+        }
+        plat_sleep_ms(1);
+    }
+    int n = 0, left = 0, blocked = 0;
+    uint64_t now = kern_now_ns(), ap[6] = {g_ap_sent, g_ap_taken, g_ap_lost, g_ap_host, g_ap_pc, g_ap_fail};
+    for (RtThread *t = g_all; t; t = t->all) {
+        int waits = 0;
+        for (const RtThread *w = g_core_wait; w && !waits; w = w->cnext) waits = w == t;
+        if (t->exited || (t->cur_core < 0 && !waits)) {
+            blocked += !t->exited;
+            continue;
+        }
+        if (n == LINES) {
+            left++;
+            continue;
+        }
+        line[n++] = (Line){*t, prio_of(t), t->cur_core, t->tlr ? ap_tlr(t)[0] : 0};
+    }
+    unlock();
+    rt_log("hang: virtual cores: %d threads hold one or wait for one, %d blocked in the kernel or the host; preemption: "
+           "%llu interrupted, %llu gave up, %llu sent again; refused %llu in a host call, %llu outside game code, %llu "
+           "not stopped", n + left, blocked, (unsigned long long)ap[0], (unsigned long long)ap[1],
+           (unsigned long long)ap[2], (unsigned long long)ap[3], (unsigned long long)ap[4], (unsigned long long)ap[5]);
+    for (int i = 0; i < n; i++) {
+        const RtThread *t = &line[i].t;
+        char where[32];
+        if (line[i].owner >= 0) snprintf(where, sizeof where, "holds core %d", line[i].owner);
+        else snprintf(where, sizeof where, "waits for one %.3f s", (double)(now - t->csince) / 1e9);
+        rt_log("hang: core: thread %u %#x%s %s, priority %d (%d), cores %#llx, asked to yield %d, sent to yield %d, host "
+               "depth %d, preemption off %u", t->tid, t->handle, t->is_main ? " main" : "", where, t->prio, line[i].eff,
+               (unsigned long long)t->mask, t->preempt, t->ap_pending, t->host_depth, line[i].disabled);
+    }
+    if (left) rt_log("hang: core: %d more", left);
+    free(line);
 }
 
 int kern_thread_state(uint32_t h) {

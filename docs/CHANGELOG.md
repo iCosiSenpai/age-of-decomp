@@ -7,6 +7,24 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.4 (not released yet)
+
+### Game
+- A fault that could stop the picture for good while the sound goes on is fixed. The game's threads share six console
+  cores, and a thread that waits for one may interrupt the thread that holds it. Windows drops such an interruption
+  without a word when it lands while the other thread is in the middle of a memory fault, and that thread could then
+  never be interrupted again. If it later waited in a loop for the thread that shows the frames, while that one waited
+  for its core, both waited for ever: that is how the game stood in two players' logs, on NVIDIA and Radeon. An
+  interruption is no longer sent in the middle of a fault, and one that gets lost is sent again. With *Thread
+  hand-over* at Off or Light nothing interrupted such a loop at all: now a thread that has waited a tenth of a second
+  does. The lost interruptions are shown by a test; the freeze itself was not met here, so please report it if it comes
+  back. Thanks to two players on RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a
+  long shader build showed the same loop ending as it should (#71).
+
+### Diagnostics
+- When no frame comes for 20 seconds, the report in the log now begins with who holds each console core and who waits
+  for one, and for how long.
+
 ## 0.4.3 (2026-12-12)
 
 ### Game
