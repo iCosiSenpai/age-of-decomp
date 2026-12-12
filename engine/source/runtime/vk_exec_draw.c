@@ -1864,11 +1864,14 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
     if (!guarded) slot = ssbo_slot(r, st, &ubo);
     if (guarded) up = guarded_storage_binding(ex, st, r), b = &up;
     else if (slot >= 0 && slot < 16) b = ubo ? &ex->ubo[st][slot] : &ex->ssbo[st][slot];
-    else if (ubo_ptr_res(r)) up.addr = ubo_ptr(ex, st, r), b = &up;   // size 0: up to the end of the backing
+    else if (ubo_ptr_res(r)) up.addr = ubo_ptr(ex, st, r), b = &up;   // size 0: the block holds the address alone
     if (b) {
         // vk_caps.c: shaders translated for sbuf_align address the buffer from its address rounded down to it.
         uint64_t lead = vk_caps.sbuf_align ? b->addr & (vk_caps.sbuf_align - 1) : 0;
-        if (bind_range(ex, b->addr - lead, b->size ? b->size + lead : 0, align, max, ubo ? VK_MUSE_UBO : VK_MUSE_SSBO,
+        // No size: to the end of the NVNbuffer the address lies in, else (0) to the end of the backing. A guarded
+        // candidate keeps the backing's end: its shader tests the pointer against the range it is given.
+        uint64_t size = b->size || guarded ? b->size : nvn_buffer_reach(b->addr);
+        if (bind_range(ex, b->addr - lead, size ? size + lead : 0, align, max, ubo ? VK_MUSE_UBO : VK_MUSE_SSBO,
                        written, guarded, &bi)) {
             fallback_storage_diag(r, st, written, b->addr - lead, &bi);
             if (written && bi.buffer != VK_NULL_HANDLE) {
@@ -2931,7 +2934,8 @@ static void bind_vertex_buffers(VkExec *ex) {
         }
         VkMemSpan sp;
         if (!r->address || !vk_mem_resolve(r->address, 1, &sp)) continue;
-        uint64_t n = r->size && r->size < sp.avail ? r->size : sp.avail;
+        uint64_t size = r->size ? r->size : nvn_buffer_reach(r->address);   // 0: to the end of the backing
+        uint64_t n = size && size < sp.avail ? size : sp.avail;
         VK_MEM_USE(sp, n);
         vb[b] = sp.buffer, vo[b] = sp.offset, vsz[b] = n, vcls[b] = sp.cls, vpool[b] = sp.pool;
     }
@@ -3618,9 +3622,11 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
 
-// The bytes an indexed indirect draw likely reads from its index buffer, for a partial mirror (GitHub #74,
-// vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address is its host
-// address) gives the last ones written back, and at least 1 MiB.
+// The bytes an indexed indirect draw likely reads from an index buffer that lies in no NVNbuffer, for a partial mirror
+// (GitHub #74, vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address
+// is its host address) gives the last ones written back, and at least 1 MiB. Where a compute shader of this submission
+// writes them the guest copy is whatever the memory held before: an attack effect in the training field (Rauru's
+// combos) read 4294967295 indices there, which takes this guess to the end of the pool.
 static uint64_t indirect_index_bytes(const p_draw_idx_ind *d, const VkMemSpan *ip, const VkMemSpan *ib) {
     uint64_t isz = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4, n = 1u << 20;
     if (!ip->alloc && ip->pool) {
@@ -3646,7 +3652,12 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
+    // The count is the GPU's, but the indices end with the game's index buffer at the latest. Up to 0.4.3 the count was
+    // guessed from the arguments' guest copy alone: 3.7 GB on a 4 GB card (GitHub #102), and on an RX 6750 XT 1.3 to 2
+    // GB of useless pages in one go, two frames of a second each early in the first fight (GitHub #71).
+    uint64_t reach = nvn_buffer_reach(d->ibuf);
+    if (reach && reach <= ib.avail) VK_MEM_USE(ib, reach);
+    else VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;
@@ -3655,7 +3666,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     if (!ip.alloc && vk_sync_noting()) vk_sync_note_args(d->ind);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_BOUND(ip, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_BOUND(ib, 0);   // the count is the GPU's
+    VK_MEM_BOUND(ib, reach);   // 0: a length only the GPU knows
 }
 
 // Non-indexed indirect arguments may be GPU-written. Native Vulkan topologies

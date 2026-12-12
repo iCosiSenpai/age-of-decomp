@@ -14,6 +14,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "nvn_live_bufs.h"
 #include "nvn_pool_index.h"
 #include "platform/platform.h"
 
@@ -401,6 +402,28 @@ NVN_API(nvnMemoryPoolMapVirtual) {
 NVN_API(nvnMemoryPoolGetBufferAddress) { ret_x(c, (uintptr_t)((const pool_t *)arg_p(c, 0))->mem); }
 
 // ---------- Buffers: they reference their pool and own no storage
+static uint64_t buf_address(const buf_t *o) { return o->pool && o->pool->mem ? (uintptr_t)o->pool->mem + (uint64_t)o->off : 0; }
+
+static nvn_live_bufs bufs;              // bufs_lock
+static uint64_t bufs_made, bufs_gone;   // bufs_lock: since the start, for the log
+static PlatMutex bufs_lock = PLAT_MUTEX_INIT;
+
+uint64_t nvn_buffer_reach(uint64_t addr) {
+    // The replay asks for the same few addresses at every draw of an effect: answers are kept until the table changes.
+    static _Thread_local struct { uint64_t addr, gen, reach; } kept[64];
+    typeof(kept[0]) *k = &kept[(addr ^ addr >> 12) >> 2 & 63];
+    plat_mutex_lock_shared(&bufs_lock);
+    if (k->addr != addr || k->gen != bufs.gen) *k = (typeof(*k)){addr, bufs.gen, nvn_bufs_reach(&bufs, addr)};
+    plat_mutex_unlock_shared(&bufs_lock);
+    return k->reach;
+}
+
+void nvn_buffer_stats(int *live, uint64_t *made, uint64_t *gone) {
+    plat_mutex_lock_shared(&bufs_lock);
+    *live = bufs.n, *made = bufs_made, *gone = bufs_gone;
+    plat_mutex_unlock_shared(&bufs_lock);
+}
+
 // void nvnBufferBuilderSetDevice(NVNbufferBuilder *b, NVNdevice *d)
 NVN_API(nvnBufferBuilderSetDevice) { ((buf_builder_t *)arg_p(c, 0))->dev = arg_p(c, 1); }
 // void nvnBufferBuilderSetDefaults(NVNbufferBuilder *b): keeps the device
@@ -427,11 +450,20 @@ NVN_API(nvnBufferInitialize) {
         return;
     }
     *o = (buf_t){BUF_MAGIC, s->pool, s->off, s->size};
+    plat_mutex_lock(&bufs_lock);
+    nvn_bufs_put(&bufs, o, buf_address(o), o->size);
+    bufs_made++;
+    plat_mutex_unlock(&bufs_lock);
     ret_x(c, 1);
 }
 // void nvnBufferFinalize(NVNbuffer *b)
-NVN_API(nvnBufferFinalize) { memset(arg_p(c, 0), 0, sizeof(buf_t)); }
-static uint64_t buf_address(const buf_t *o) { return o->pool && o->pool->mem ? (uintptr_t)o->pool->mem + (uint64_t)o->off : 0; }
+NVN_API(nvnBufferFinalize) {
+    buf_t *o = arg_p(c, 0);
+    plat_mutex_lock(&bufs_lock);
+    bufs_gone += (uint64_t)nvn_bufs_del(&bufs, o);
+    plat_mutex_unlock(&bufs_lock);
+    memset(o, 0, sizeof *o);
+}
 // void *nvnBufferMap(const NVNbuffer *b): NULL in a GPU-window pool, which has no CPU view
 NVN_API(nvnBufferMap) {
     uint64_t a = buf_address(arg_p(c, 0));

@@ -877,6 +877,11 @@ void vk_mem_census(uint64_t frame) {
         for (int u = 0; u < VK_MUSE_N; u++) v[u] = plat_xchg64(&traffic[c][u], 0) / 1048576.0 / (double)(frames ? frames : 1);
         rt_log("mem:   %s: %.2f %.2f %.2f %.2f %.3f %.2f %.2f %.3f", cls[c], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     }
+    int live;
+    uint64_t made, gone;
+    nvn_buffer_stats(&live, &made, &gone);
+    rt_log("mem: NVN buffers: %d live, %llu made and %llu finalized so far", live, (unsigned long long)made,
+           (unsigned long long)gone);
     hot_window(0);
     window_start = frame;
 }
