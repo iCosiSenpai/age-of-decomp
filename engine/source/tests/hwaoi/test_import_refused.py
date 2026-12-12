@@ -41,7 +41,7 @@ def source():
              "static uint32_t import_layout(", "static int import_range(", "static int import_pool(",
              "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
              "static int type_uncached(", "static void shadow_placement(",
-             "static int shadow_single(", "static int shadow_chunked(",
+             "static int shadow_single(", "static uint32_t shadow_room_types(", "static int shadow_chunked(",
              "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(",
              "void vk_mem_gpu_pending(")
     code = function(m, "static const VmaAllocationCreateInfo shadow_ai = {") + ";\n"
@@ -184,6 +184,11 @@ VkResult vmaAllocateMemory(VmaAllocator v, const VkMemoryRequirements *req, cons
  return VK_SUCCESS;
 }
 void vmaFreeMemory(VmaAllocator v, VmaAllocation a) {(void)v;CHECK(a);chunk_frees++;}
+// heap budgets (shadow_room_types): room everywhere unless a case says otherwise
+static uint64_t heap_usage[2], heap_budget[2] = {1ull << 40, 1ull << 40};
+void vmaGetHeapBudgets(VmaAllocator v, VmaBudget *b) {
+ (void)v;for(int i=0;i<2;i++){memset(&b[i],0,sizeof b[i]);b[i].usage=heap_usage[i];b[i].budget=heap_budget[i];}
+}
 static VkSparseMemoryBind binds[64]; static int nbinds, bind_calls;
 VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *si, VkFence f) {
  (void)q;CHECK(n==1 && f && si->bufferBindCount==1 && si->pBufferBinds[0].buffer);bind_calls++;
@@ -225,6 +230,16 @@ int main(void) {
  ctx.mem_props.memoryTypes[3]=(VkMemoryType){VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|
                                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT,0};
  const uint64_t MB = 1ull << 20;
+ // shadow chunks keep room in a heap (GitHub #93: the system heap of 4050 MiB, with the staging pool in it, was filled):
+ // a quarter of a system memory heap but at least 1 GiB, 2 GiB of a video memory heap; with room in neither, both
+ ctx.mem_props.memoryHeaps[0]=(VkMemoryHeap){4050*MB,0};
+ ctx.mem_props.memoryHeaps[1]=(VkMemoryHeap){16368*MB,VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+ heap_budget[0]=4050*MB;heap_budget[1]=16368*MB;heap_usage[0]=400*MB;heap_usage[1]=2600*MB;
+ CHECK(shadow_room_types(&ctx,0x5,1024*MB)==0x5);                  // 400 + 1024 + 1024 of 4050: both
+ heap_usage[0]=2448*MB;CHECK(shadow_room_types(&ctx,0x5,1024*MB)==0x4);   // the third chunk: video memory only
+ heap_usage[1]=15000*MB;CHECK(shadow_room_types(&ctx,0x5,1024*MB)==0x5);  // room in neither: as before
+ ctx.mem_props.memoryHeaps[0]=ctx.mem_props.memoryHeaps[1]=(VkMemoryHeap){0,0};
+ heap_budget[0]=heap_budget[1]=1ull<<40;heap_usage[0]=heap_usage[1]=0;
  // an import the driver takes: no shadow, no shadow bookkeeping
  pool_t a = pool(MB, 0x11);
  CHECK(vk_pool_init(&a)==1 && last->kind==POOL_IMPORT && last->buf && last->mem && !last->smap && !last->salloc);

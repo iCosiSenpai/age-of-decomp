@@ -2407,9 +2407,10 @@ static int mirror_commit_room(uint64_t bytes, double *available_mb) {
     // limit when the commit reaches it, and the mirror's charge is a reservation written to it only if the card's
     // memory is evicted. GitHub #15: 16 GB of RAM, 2.4 GB of commit left at the decision, the pool read over PCIe at
     // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb), but not
-    // once the commit is already near its limit: a 4.6 GiB charge then has Windows enlarge the page file while it evicts
-    // memory under the game, and an RTX 4070 Ti SUPER with 73,752 of 74,754 MB of commit used lost the device during the
-    // mirror's first copies after a 10 s frame, while the pool read where it is played (GitHub #94, 2026-12-07).
+    // once the commit is at 95 % of its limit or more: the mirror's charge would then be met only by Windows enlarging a
+    // page file while the game loads. GitHub #94: an RTX 4070 Ti SUPER lost the device during the mirror's first copies
+    // after a 10 s frame, with 73,752 of 74,754 MB of commit in use at the stop, and the pool read where it is played;
+    // its log does not show the commit at the decision, so this guards the edge, not proven to be that case.
     double growth = used_mb >= 0.95 * limit_mb ? 0 : plat_commit_growth_mb();
     *available_mb = (limit_mb > used_mb ? limit_mb - used_mb : 0) + (isfinite(growth) && growth > 0 ? growth : 0);
     return *available_mb >= (double)bytes / 1048576.0 + 3072.0;
