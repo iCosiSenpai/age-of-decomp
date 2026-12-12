@@ -96,7 +96,9 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
    fixed.
 11. **No release while an issue persists** (the maintainer's rule since 2026-12-12: "se la issue persiste è un problema!
    non possiamo fare uscire una release se la issue non è risolta. Dobbiamo trovare una nuova implementazione, dei test
-   nuovi"). Before a release every open issue and report is read again with its newest log. One that says a fixed problem
+   nuovi"). Every open issue counts, also one that waits for a player's log (his answer of the same day: "Sì, la
+   fermano"): ask the player again, and meanwhile do what can be done without the log. Before a release every open issue
+   and report is read again with its newest log. One that says a fixed problem
    is still there, or that a version made something worse, stops the release: the last attempt was wrong, so look for the
    cause again and write another implementation, with a new test that fails without it and passes with it. A likely
    reason is not a cause: what no log, test or run proves stays open in `TASKS.md` and is not shipped as a fix, and what
