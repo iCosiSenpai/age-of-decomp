@@ -95,13 +95,16 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
    offered to a player until the fix lands, never instead of it, and the problem stays open in `TASKS.md` until it is
    fixed.
 11. **No release while an issue persists** (the maintainer's rule since 2026-12-12: "se la issue persiste è un problema!
-   non possiamo fare uscire una release se la issue non è risolta. Dobbiamo trovare una nuova implementazione, dei test
-   nuovi"). Before a release every open issue and report is read again with its newest log. One that says a fixed problem
-   is still there, or that a version made something worse, stops the release: the last attempt was wrong, so look for the
-   cause again and write another implementation, with a new test that fails without it and passes with it. A likely
-   reason is not a cause: what no log, test or run proves stays open in `TASKS.md` and is not shipped as a fix, and what
-   works on players' hardware we do not have (a Radeon, Linux, a 4 GB card) is not changed on a guess (0.4.3 did that
-   on Radeon cards, GitHub #71).
+   non possiamo fare uscire una release se la issue non è risolta. Dobbiamo trovare una nuova implementazione, dei
+   test nuovi"). Every open issue counts, also one that waits for a player's log (his answer of the same day: "Sì,
+   la fermano"): ask the player again with the label `needs-info` (`triage.yml` takes it off when they answer;
+   `stale.yml` writes after 21 days without an answer and closes after 14 more), and meanwhile do what can be done
+   without the log. Before a release every open issue and report is read again with its newest log. One that says a
+   fixed problem is still there, or that a version made something worse, stops the release: the last attempt was
+   wrong, so look for the cause again and write another implementation, with a new test that fails without it and
+   passes with it. A likely reason is not a cause: what no log, test or run proves stays open in `TASKS.md` and is
+   not shipped as a fix, and what works on players' hardware we do not have (a Radeon, Linux, a 4 GB card) is not
+   changed on a guess (0.4.3 did that on Radeon cards, GitHub #71).
 
 ## Layout
 

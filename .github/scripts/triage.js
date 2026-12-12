@@ -118,6 +118,26 @@ async function commentOnce(github, owner, repo, number, kind, text) {
   return true;
 }
 
+async function infoCame(github, owner, repo, number) {
+  try {
+    await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: 'needs-info' });
+  } catch (e) {
+    if (e.status !== 404) throw e;
+  }
+}
+
+// The reporter answered in a comment: the issue waits for us again, so stale.yml must not close it. Only who wrote the
+// comment is read, never what it says; needs-info goes back by hand when the answer was not what is needed.
+async function triageComment({ github, context, core }) {
+  const { owner, repo } = context.repo;
+  const { issue, comment } = context.payload;
+  if (!issue || !comment || issue.pull_request) return;
+  const labels = (issue.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+  if (!labels.includes('needs-info') || !issue.user || !comment.user || comment.user.id !== issue.user.id) return;
+  await infoCame(github, owner, repo, issue.number);
+  core.info(`issue #${issue.number}: the reporter answered, needs-info removed`);
+}
+
 async function triageIssue({ github, context, core }) {
   const { owner, repo } = context.repo;
   const issue = context.payload.issue;
@@ -141,11 +161,7 @@ async function triageIssue({ github, context, core }) {
     await commentOnce(github, owner, repo, issue.number, 'needs-info',
       `Thanks for the report. To look into it, please add ${r.missing.join(' and ')}: edit the issue and drag the file in.`);
   } else if (labels.includes('needs-info') && context.payload.action === 'edited') {
-    try {
-      await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: 'needs-info' });
-    } catch (e) {
-      if (e.status !== 404) throw e;
-    }
+    await infoCame(github, owner, repo, issue.number);
   }
   core.info(`issue #${issue.number}: added ${fresh.join(', ') || 'no labels'}`);
 }
@@ -183,6 +199,7 @@ async function triagePull({ github, context, core }) {
 
 async function run(args) {
   if (args.context.eventName === 'issues') return triageIssue(args);
+  if (args.context.eventName === 'issue_comment') return triageComment(args);
   if (args.context.eventName === 'pull_request') return triagePull(args);
 }
 
