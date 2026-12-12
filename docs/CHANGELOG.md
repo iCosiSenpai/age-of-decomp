@@ -33,7 +33,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   block of graphics data to video memory on the strength of a page file that may still grow: that copy is charged to
   the same commit, and a PC at 73,752 of 74,754 MB lost its graphics card during the first copy. It now reads the
   block where it is, as the "System memory" choice of *Memory for the game's graphics data*, which played on that PC.
-  Thanks to r3nfalcon (#94).
+  Thanks to @r3nfalcon (#94).
 - When a file of the game's data fails its check, it is read again from the drive itself, past Windows' file cache: a
   copy that differs on the drive (copy the .nup again) is now told from bytes that went wrong on the way. Thanks to
   @flo-57 (#105).
