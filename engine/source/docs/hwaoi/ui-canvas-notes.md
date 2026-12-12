@@ -222,7 +222,10 @@ The proof in a running battle at 5120x1440: 32/9 written to view +0x16c brought 
 sides, and moved the units' labels to half their distance from the middle, since the view places them too. So the view
 stays and the six calls get a copy of its matrix with clip x scaled (patches-hwaoi196608-display.txt). Shots at the same
 camera with the page's factor at 1 (the game's culling), at the set's value and at half of it: the first lacks what
-stands past the middle, the other two show the same scenery.
+stands past the middle, the other two show the same scenery. At 3440x1440 with a
+field of view of 140 % (GitHub #85's settings), ten camera angles in the training field, the strips outside the 16:9
+middle compared: with the game's culling a wooden tower with its banner is missing from the left strip and a stretch of
+fence from the right one, with the set's both are there.
 
 Not changed: the code that asks whether a point is on screen with the view's 1920x1080 (reads of +0x308 / +0x30c:
 edd6b8, edd7d0, eef4e0, f02320, 1173e60, 1182fa0, 14c06c0, 183ac40, 185fd38, 1e71ac0). By reading them, what those
@@ -234,7 +237,9 @@ matrix, and "draw my texture as a quad" at that same matrix. Menus keep those of
 screen and show the texture elsewhere. A frame dump of the tutorials' list at 5120x1440: 560x60, 560x760 and 560x60
 targets, each drawn at x = -1244 and again at the list's place. Positions read in the game (centre x, width): -1244
 560; -1789 1614 (records); -1500 1000 / 700 (gallery); -1420 900 (spoils, rewards); -1417 700; -1408 786; -1400 868 /
-736; -1350 674; -1200 430. Those at y beyond +-540 never show.
+736; -1350 674; -1200 430. Those at y beyond +-540 never show. With the set off (`WIDE_PARKED=0`) the Plus menu's materials
+show their grid again at the far left, where the spoils of GitHub #104 did; with it on they and every tab of a story
+battle's pause menu, the spoils too, are clean at 5120x1440. The materials of a victory were not opened.
 
 **Fades (set hwaoi_wide_fade).** Two layouts hold one 1920x1080 picture pane PIC_fade each. Seen on the way from the
 map into a mission at 5120x1440: before, the middle went black between two lit strips of the map; after, all of it.
