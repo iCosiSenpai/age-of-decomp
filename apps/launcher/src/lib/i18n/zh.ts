@@ -269,6 +269,7 @@ export const zh: Record<string, string> = {
   "Light": "轻度",
   "Lighter or darker picture.": "画面更亮或更暗。",
   "Logs": "日志",
+  "Mods": "模组",
   "Lower values make light rumble stronger; 1 is linear.": "数值越低，轻微震动越强；1 为线性。",
   "Making sure this is the exact build the engine supports. Only the file list and the program code are read.": "确认这正是引擎支持的版本。只读取文件列表和程序代码。",
   "Master volume": "主音量",

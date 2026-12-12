@@ -67,6 +67,7 @@
       <button class="btn" onclick={() => api.openFolder('game')}><Icon name="folder" size={16} /> {tr('Game')}</button>
       <button class="btn" onclick={() => api.openFolder('saves')}><Icon name="folder" size={16} /> {tr('Saves')}</button>
       <button class="btn" onclick={() => api.openFolder('logs')}><Icon name="folder" size={16} /> {tr('Logs')}</button>
+      <button class="btn" onclick={() => api.openFolder('mods')}><Icon name="folder" size={16} /> {tr('Mods')}</button>
       <button class="btn" onclick={() => api.openFolder('data')}><Icon name="folder" size={16} /> {tr('Launcher data')}</button>
     </div>
     <dl class="facts">

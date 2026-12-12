@@ -268,6 +268,7 @@ export const it: Record<string, string> = {
   "Light": "Leggero",
   "Lighter or darker picture.": "Immagine più chiara o più scura.",
   "Logs": "Log",
+  "Mods": "Mod",
   "Lower values make light rumble stronger; 1 is linear.": "Valori bassi rendono più forte la vibrazione leggera; 1 è lineare.",
   "Making sure this is the exact build the engine supports. Only the file list and the program code are read.": "Verifico che sia esattamente la versione supportata dal motore. Vengono letti solo l'elenco dei file e il codice del programma.",
   "Master volume": "Volume generale",

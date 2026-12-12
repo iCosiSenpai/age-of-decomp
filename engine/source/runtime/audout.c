@@ -10,11 +10,17 @@
 // The SDL gain is the game's own volume (SetAudioOutVolume) times the player's: TOTK_VOLUME (0..300 %, the launcher's
 // and the menu's master volume) and, with TOTK_MUTE_UNFOCUSED=1, silence while the game window is not in front. Both
 // are live; TOTK_AUDIO_LATENCY=low|normal|high (10, 20, 40 ms device periods) applies when the output opens.
+// The game opens a 5.1 output (FL, FR, FC, LFE, BL, BR). On a device with fewer than six channels it is mixed to stereo
+// here (audio_downmix.h, as Ryujinx does), not by SDL: SDL's 5.1-to-stereo conversion weighs the front channels 0.29
+// (about -10.6 dB), so on headphones and stereo speakers the whole game played about a third as loud as on the console
+// (a player on RecompLauncher needed the volume at 200 %, 2026-12-07). TOTK_AUDIO_CHANNELS=auto|stereo|surround: auto
+// mixes to stereo when the default output has fewer than six channels; stereo always; surround hands SDL all six.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
 #include "audout.h"
+#include "audio_downmix.h"
 #include "cfg.h"
 #include "platform/platform.h"
 
@@ -30,6 +36,9 @@ typedef struct {
     int sdl_audio;             // this stream holds a reference on SDL's audio subsystem (released in out_close)
     volatile int32_t running;
     uint32_t event, state, rate, channels, lead;
+    uint32_t sdl_channels;     // what the SDL stream takes: channels, or 2 when 5.1 is mixed to stereo here
+    int16_t *mix;              // the stereo mix of one appended buffer (grows to the largest)
+    size_t mix_frames;
     uint64_t played, last_ns, fraction, submitted, consumed;
     float volume;              // the game's own (SetAudioOutVolume, 0..1)
     float host, gain;          // the player's factor (volume and background mute), and the gain SDL has
@@ -64,6 +73,18 @@ static void out_apply_gain(AudioOut *o) {
         out_need(SDL_SetAudioStreamGain(o->stream, gain), "SDL gain failed");
         o->gain = gain;
     }
+}
+
+// Whether a 5.1 output is mixed to stereo here (see the top of the file). Called with SDL's audio subsystem up.
+static int out_mix_to_stereo(void) {
+    const char *mode = cfg_value("TOTK_AUDIO_CHANNELS");
+    if (!strcmp(mode, "stereo")) return 1;
+    if (!strcmp(mode, "surround")) return 0;
+    SDL_AudioSpec device;
+    int frames = 0;
+    // A device whose format SDL cannot tell is taken for stereo, what most PCs have.
+    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &frames)) return 1;
+    return device.channels < 6;
 }
 
 // SDL device period for TOTK_AUDIO_LATENCY: low 480 frames (10 ms at 48 kHz, the default), normal 960, high 1920.
@@ -108,8 +129,12 @@ static void out_tick(AudioOut *o, uint64_t now) {
     o->last_ns = now;
     if (o->stream) {
         // Device-side accounting runs with or without pending buffers: early-released bytes stay in SDL's queue.
-        int queued = SDL_GetAudioStreamQueued(o->stream);
-        out_need(queued >= 0 && (uint64_t)queued <= o->submitted - o->consumed, "SDL queue accounting");
+        int sdl_queued = SDL_GetAudioStreamQueued(o->stream);
+        out_need(sdl_queued >= 0, "SDL queue accounting");
+        // SDL counts its input's bytes; with 5.1 mixed to stereo that is a third of the game's (whole frames).
+        int queued = o->sdl_channels == o->channels ? sdl_queued
+                                                    : sdl_queued / (int)(2 * o->sdl_channels) * (int)(2 * o->channels);
+        out_need((uint64_t)queued <= o->submitted - o->consumed, "SDL queue accounting");
         uint64_t at = o->submitted - (uint64_t)queued;
         // SDL input is whole PCM frames. Do not accumulate partial-frame loss.
         at -= at % (2 * o->channels);
@@ -164,6 +189,7 @@ static void out_close(void *state) {
     for (unsigned i = 0; i < o->npending; i++) free(o->pending[i].data);
     kern_handle_close(o->event);
     rt_log("audout: closed after %llu consumed PCM frames", (unsigned long long)o->played);
+    free(o->mix);
     free(o);
 }
 static void out_append(AudioOut *o, const IpcRequest *rq) {
@@ -191,7 +217,17 @@ static void out_append(AudioOut *o, const IpcRequest *rq) {
     uint8_t *copy = malloc(w.size ? (size_t)w.size : 1);
     out_need(copy != NULL, "sample allocation");
     memcpy(copy, source + w.offset, (size_t)w.size);
-    if (o->stream && w.size)
+    if (o->stream && w.size && o->sdl_channels != o->channels) {
+        // 5.1 mixed to stereo (out_mix_to_stereo): SDL gets a third of the bytes; the accounting stays in the game's.
+        size_t frames = (size_t)(w.size / 12);
+        if (frames > o->mix_frames) {
+            int16_t *grown = realloc(o->mix, frames * 4);
+            out_need(grown != NULL, "downmix allocation");
+            o->mix = grown, o->mix_frames = frames;
+        }
+        audio_downmix_51((const int16_t *)copy, o->mix, frames);
+        out_need(SDL_PutAudioStreamData(o->stream, o->mix, (int)(frames * 4)), "SDL sample submission failed");
+    } else if (o->stream && w.size)
         out_need(SDL_PutAudioStreamData(o->stream, copy, (int)w.size), "SDL sample submission failed");
     o->submitted += w.size;
     if (rt_trace & RT_TRACE_AUDIO) {
@@ -291,7 +327,7 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         memset(name_out, 0, 0x100); memcpy(name_out, "DeviceOut", 10);
         AudioOut *o = calloc(1, sizeof *o);
         out_need(o != NULL, "state allocation");
-        o->state = 1; o->rate = rate; o->channels = channels; o->volume = 1;
+        o->state = 1; o->rate = rate; o->channels = o->sdl_channels = channels; o->volume = 1;
         o->host = 1; o->gain = 1; o->host_seen = ~0u;   // SDL streams start at gain 1; the first apply reads the setting
         o->last_ns = kern_now_ns(); o->event = kern_event_new();
         o->tr_ns = o->last_ns; o->tr_min = ~0ull; o->tr_low = -1;
@@ -301,7 +337,8 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         if (!silent) {
             if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
                 o->sdl_audio = 1;
-                SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)channels, (int)rate};
+                if (channels == 6 && out_mix_to_stereo()) o->sdl_channels = 2;
+                SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)o->sdl_channels, (int)rate};
                 // A 10-ms device period keeps the lead short; AUDIO_LATENCY trades it for fewer underruns on slow
                 // or Bluetooth outputs. An explicit SDL hint still wins.
                 if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES))
@@ -331,8 +368,9 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         struct { uint32_t rate, channels, format, state; } info = {rate, channels, 2, 1};
         IPC_OUT(rs, info);
         rs->move[rs->nmove++] = ipc_session_new("IAudioOut", out_handler, o, out_close);
-        rt_log("audout: opened %u Hz PCM16 x%u, aruid %#llx, %s, lead %u frames", rate, channels,
+        rt_log("audout: opened %u Hz PCM16 x%u, aruid %#llx, %s%s, lead %u frames", rate, channels,
                (unsigned long long)aruid, o->stream ? "SDL output" : "silent sample clock",
+               o->stream && o->sdl_channels != channels ? " (5.1 mixed to stereo here)" : "",
                o->lead / (2u * channels));
         return;
     }

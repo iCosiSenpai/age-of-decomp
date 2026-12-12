@@ -34,6 +34,7 @@ static uint64_t clock_ns = UINT64_C(1000000000);
 static const char *audio_mode = "none";
 static int device_period = 480;   /* SDL device sample frames the mock reports */
 static int device_rate = 48000;
+static int device_channels = 2;  /* the default output's channels the mock reports */
 static char period_hint[16];
 static jmp_buf fatal_jump;
 static int catch_fatal;
@@ -63,11 +64,14 @@ const char *cfg_get(const char *name) {
 static unsigned cfg_ver = 1;
 static double host_volume_pct = 100;
 static int mute_unfocused, window_focused = 1;
-static const char *audio_latency = "low";
+static const char *audio_latency = "low", *audio_channels = "auto";
 unsigned cfg_version(void) { return cfg_ver; }
 double cfg_double(const char *name) { TASSERT(!strcmp(name, "TOTK_VOLUME")); return host_volume_pct; }
 int cfg_bool(const char *name) { TASSERT(!strcmp(name, "TOTK_MUTE_UNFOCUSED")); return mute_unfocused; }
-const char *cfg_value(const char *name) { TASSERT(!strcmp(name, "TOTK_AUDIO_LATENCY")); return audio_latency; }
+const char *cfg_value(const char *name) {
+    if (!strcmp(name, "TOTK_AUDIO_CHANNELS")) return audio_channels;
+    TASSERT(!strcmp(name, "TOTK_AUDIO_LATENCY")); return audio_latency;
+}
 int gfx_window_focused(void) { return window_focused; }
 uint64_t kern_now_ns(void) { return clock_ns; }
 int kern_core_away(void) { return 0; }
@@ -187,7 +191,9 @@ bool SDLCALL SDL_SetHint(const char *name, const char *value) {
 }
 SDL_AudioDeviceID SDLCALL SDL_GetAudioStreamDevice(SDL_AudioStream *s) { TASSERT(s); return 77; }
 bool SDLCALL SDL_GetAudioDeviceFormat(SDL_AudioDeviceID id, SDL_AudioSpec *spec, int *frames) {
-    TASSERT(id == 77 && spec && frames); *spec = (SDL_AudioSpec){SDL_AUDIO_F32, 2, device_rate}; *frames = device_period;
+    /* 77: the stream's device (the period); the default output: its channels (audout.c out_mix_to_stereo) */
+    TASSERT((id == 77 || id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) && spec && frames);
+    *spec = (SDL_AudioSpec){SDL_AUDIO_F32, id == 77 ? 2 : device_channels, device_rate}; *frames = device_period;
     return device_period > 0;
 }
 
@@ -513,6 +519,48 @@ static void test_latency(void) {
     audio_latency = "low"; device_period = 480; period_hint[0] = 0;
 }
 
+/* The game's 5.1 output on a device with fewer than six channels: mixed to stereo here with Ryujinx's coefficients
+ * (front 1.0, centre and back 0.707, LFE 0.251, rounded, clamped), SDL gets a third of the bytes, and the queue
+ * accounting stays in the game's bytes. With a 5.1 device, AUDIO_CHANNELS=surround, or a stereo game, SDL gets the
+ * samples as they are. Expected values worked out apart from the code (Python, 16.16 fixed point). */
+static void test_downmix(void) {
+    audio_mode = "sdl"; device_period = 480; device_rate = 48000; period_hint[0] = 0;
+    static const int16_t in[3][6] = {{1000, -2000, 3000, 4000, 5000, -6000},       /* FL FR FC LFE BL BR */
+                                     {12345, -12345, 0, 0, 0, 0},                 /* the front pair alone */
+                                     {32767, -32768, 32767, -32768, 32767, -32768}}; /* clamped */
+    static const int16_t want[3][2] = {{7660, -3117}, {12345, -12345}, {32767, -32768}};
+    unsigned char *p = samples(8192);
+    memset(p, 0, 8192);
+    memcpy(p, in, sizeof in);
+    uint32_t h = open_out(3, 48000, 6); IpcSession *s = session(h); AudioOut *o = s->state;
+    TASSERT(o->channels == 6 && o->sdl_channels == 2 && o->stream->spec.channels == 2);
+    TASSERT(o->lead == (2 * 480 + 240) * 12);   /* the lead stays in the game's bytes */
+    append(s, 1, p, 8192, 480 * 12, 0);          /* 480 frames of 5.1 */
+    TASSERT(o->stream->writes == 1 && o->stream->queued == 480 * 4);
+    int16_t got[3][2];
+    memcpy(got, o->stream->first_write, sizeof got);
+    for (int i = 0; i < 3; i++) TASSERT(got[i][0] == want[i][0] && got[i][1] == want[i][1]);
+    for (int i = 6; i < 960; i++) TASSERT(((int16_t *)o->stream->first_write)[i] == 0);   /* silence stays silence */
+    (void)command(s, 1); advance(o, 0);
+    TASSERT(o->played == 0 && o->submitted == 480 * 12 && o->consumed == 0);
+    o->stream->queued -= 240 * 4; advance(o, 1);   /* the device pulls 240 stereo frames: 240 of the game's */
+    TASSERT(o->played == 240 && o->consumed == 240 * 12);
+    kern_handle_close(h); clean();
+    static const struct { const char *mode; int device, game, sdl; } rows[] = {
+        {"auto", 6, 6, 6}, {"auto", 8, 6, 6}, {"auto", 1, 6, 2}, {"surround", 2, 6, 6}, {"stereo", 6, 6, 2},
+        {"auto", 2, 2, 2}, {"stereo", 6, 2, 2}};
+    for (size_t r = 0; r < sizeof rows / sizeof *rows; r++) {
+        audio_channels = rows[r].mode; device_channels = rows[r].device;
+        h = open_out(3, 48000, (uint32_t)rows[r].game); s = session(h); o = s->state;
+        TASSERT(o->sdl_channels == (uint32_t)rows[r].sdl && o->stream->spec.channels == rows[r].sdl);
+        append(s, 2, p, 8192, 240 * 2u * (unsigned)rows[r].game, 0);
+        TASSERT(o->stream->queued == 240 * 2 * rows[r].sdl);
+        if (rows[r].sdl == rows[r].game) TASSERT(!memcmp(o->stream->first_write, p, 96));   /* as the game wrote it */
+        kern_handle_close(h); clean();
+    }
+    audio_channels = "auto"; device_channels = 2; _aligned_free(p);
+}
+
 int main(int argc, char **argv) {
     TASSERT(argc == 2);
     if (!strcmp(argv[1], "manager")) test_manager();
@@ -528,6 +576,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "controls")) test_controls();
     else if (!strcmp(argv[1], "player-volume")) test_player_volume();
     else if (!strcmp(argv[1], "latency")) test_latency();
+    else if (!strcmp(argv[1], "downmix")) test_downmix();
     else TASSERT(0);
     puts("audout fixture check passed");
     return 0;

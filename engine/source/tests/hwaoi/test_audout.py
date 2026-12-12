@@ -90,6 +90,9 @@ class AudioOutTests(unittest.TestCase):
     def test_audio_latency_sets_the_device_period(self):
         self.run_case("latency")
 
+    def test_five_one_is_mixed_to_stereo_for_a_stereo_device(self):
+        self.run_case("downmix")
+
 
 if __name__ == "__main__":
     unittest.main()

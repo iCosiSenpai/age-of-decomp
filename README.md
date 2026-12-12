@@ -135,6 +135,15 @@ Drop in your `.nup`, follow Setup, then press Play. The repository can be added 
 catalog distribution of this prerelease needs the RecompLauncher team to enable its beta.
 See [RecompLauncher integration](docs/RECOMPLAUNCHER.md).
 
+## Mods
+
+Fan translations and other changed files go in the game folder's `mods` folder, one folder per mod:
+`mods/<mod name>/romfs/<the file's path in the game's RomFS>`, the layout emulators use (a mod copied with its title ID
+folder works too). The game reads those files in place of its own, or adds them; your `.nup` is never changed.
+**System → Folders → Mods** in the launcher opens the folder (in RecompLauncher: **Open Mods Folder**). Mods load in
+name order, and the game's log lists what each one changes (its `mods:` lines). A mod's `exefs` folder (code patches)
+is not loaded: the game's code is built on your PC from your `.nup`.
+
 ## Updating
 
 The compiler checks GitHub releases at startup. **System → Compiler updates** also has **Check for updates** and,

@@ -7,6 +7,21 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.3 (unreleased)
+
+### Sound
+- On headphones and stereo speakers the game is about three times louder, as it should be. The game plays 5.1 sound,
+  and on an output with fewer than six channels SDL mixed it to stereo with the front channels at 29 % (about
+  -10.6 dB), so everything was quiet. It is now mixed to stereo by the game's own output as Ryujinx does: the front
+  channels at full level, the centre and the rear at -3 dB. If you raised the volume to make up for it, set it back
+  near 100 %. Surround speakers still get all six channels; `audio_channels = stereo` or `surround` in `hwaoi.ini`
+  chooses by hand. Thanks to a player on RecompLauncher who needed the volume at 200 % (2026-12-07).
+
+### Launcher
+- **System → Folders → Mods** opens the game folder's `mods` folder, where fan translations and other mods go as
+  `mods/<mod name>/romfs/…` (mods load from there since 0.4.0, and the README now says how). Thanks to @verter13 for
+  asking (#109).
+
 ## 0.4.2 (2026-12-06)
 
 ### Graphics
