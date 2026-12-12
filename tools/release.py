@@ -228,9 +228,10 @@ def cmd_docs(_a) -> None:
                 vals = "`0` off, `1` on"
             elif s["kind"] == "slider":
                 vals = f"{s['min']} – {s['max']} (step {s['step']})"
-            else:
+            else:   # player 1 has no none (it would leave the game with no input: SettingRow.svelte, settings.rs)
                 vals = {"gpus": "empty = automatic, or the Vulkan device index",
-                        "pads": "`auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>`"}[s["source"]]
+                        "pads": "`auto`, `keyboard`, " + ("" if s["key"] == "player1_device" else "`none`, ") +
+                                "`pad:<SDL GUID>:<n>`"}[s["source"]]
             out.append(f"| `{s['key']}` | {s['label']} — {with_tip(s)} | {vals} | `{s['default'] or '(empty)'}` | "
                        f"{'yes' if s.get('restart') else ''} |")
         out.append("")

@@ -405,7 +405,7 @@ export const zh: Record<string, string> = {
   "The game's picture is 16:9. On a screen of another shape, keep it with black bars or stretch it over the whole window. On a 16:9 screen the two look the same.": "游戏画面是 16:9。在其他比例的屏幕上，可以保留黑边，或拉伸铺满整个窗口。在 16:9 屏幕上两者看起来一样。",
   "The language of the game's text and voices menu. Automatic follows your system.": "游戏文字和语音的语言。“自动”跟随系统设置。",
   "the mouse": "鼠标",
-  "The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device player 1 has too stays player 1's.": "合作模式中的第二位玩家。“自动”使用第二个手柄；“无”则不设玩家 2。玩家 1 也选了的设备仍归玩家 1。",
+  "The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device chosen for both players goes to player 1.": "合作模式中的第二位玩家。“自动”使用第二个手柄；“无”则不设玩家 2。两位玩家都选的设备归玩家 1。",
   "The size of the window when not in fullscreen.": "非全屏时窗口的大小。",
   "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads.": "游戏绘制画面的尺寸。“自动”会在独立显卡显存足够时使用屏幕尺寸：1440p 和 2560 × 1080 需要 12 GB，4K、3440 × 1440、3840 × 1600 和 5120 × 1440 需要 16 GB。21:9 或 32:9 尺寸会在两侧显示更多场景，菜单保持在中间的 16:9 区域，战斗界面也是如此，除非“HUD 位置”设为“边缘”。如果所选尺寸超出显卡显存，游戏可能在加载时停止。",
   "The Switch controller the game is told player 2 holds.": "告诉游戏玩家 2 手持的 Switch 手柄类型。",

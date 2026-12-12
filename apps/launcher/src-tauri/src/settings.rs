@@ -163,6 +163,8 @@ const RETIRED: &[(&str, &[&str], &str)] = &[
     // settings file written by hand or by another tool may carry them, and the catalogue has one name for each.
     ("lang", &["zh-CN"], "zh-Hans"),
     ("lang", &["zh-TW"], "zh-Hant"),
+    // Player 1 with no device (the row offered None up to 0.4.2): the game then gave player 1 no input at all
+    ("player1_device", &["none"], "auto"),
 ];
 
 /// Before the game starts: rewrite retired values (from an older launcher or RecompLauncher) to their replacement.
