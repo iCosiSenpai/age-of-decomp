@@ -32,11 +32,14 @@ def source(mutation=False):
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 typedef struct {uint64_t lo,hi;} MirrorFlush;
 typedef struct {uint64_t import_lo,import_hi;MirrorFlush *flush;int nflush,cflush;VkBuffer buf,mbuf;
-               uint32_t nx;uint64_t xstride,xlen;VkBuffer *xbuf;} PoolRec;   // nx 0: imported whole
+               uint32_t nx;uint64_t xstride,xlen;VkBuffer *xbuf;   // nx 0: imported whole
+               uint8_t staged;} PoolRec;   // never here: test_staged_mirror.py
 static VkBufferCopy *xregions;static int cxregions;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 static MRange *pend;static int npend,cpend;
 static VkBufferCopy *mregions;static int cregions;
+static int staged_up(VkCommandBuffer cb,PoolRec *r,const VkBufferCopy *a,int n){(void)cb;(void)r;(void)a;(void)n;CHECK(0);return 0;}
+static int staged_down(VkCommandBuffer cb,PoolRec *r,const VkBufferCopy *a,int n){return staged_up(cb,r,a,n);}
 static uint8_t wanted[64],copied[64],cpu[64],gpu[64];static int small=1;
 static uint64_t recorded_bytes;
 static void grow(void **p,int *cap,size_t size) {

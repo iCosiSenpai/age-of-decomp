@@ -7,6 +7,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "platform/platform.h"
 #include "vk_exec.h"
 
 enum { POOL_BYTES = 0x10000, WINDOW_OFF = 0x1000, WINDOW_BYTES = 512, LIST_ENTRIES = 7, LIST_BYTES = 56 };
@@ -252,6 +253,7 @@ void vk_exec_draw_shutdown(void);
 void vk_exec_xfer_shutdown(void);
 
 int probe_vkreset(void) {
+    plat_setenv("TOTK_STAGED_MIRROR", "0");   // the cases write a pool's own buffer
     checks = failures = 0;
     if (gfx_backend() != &gfx_vulkan_backend) {
         printf("probe-vkreset: requires TOTK_GPU=vulkan\n");

@@ -283,6 +283,11 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 extern int vk_mirror_on;
 void vk_mem_use(VkMemSpan *sp);
 void vk_mem_pick(VkMemSpan *sp);
+// A pool without a host buffer of its own (vk_memory.c "staged mirror") has none in the span vk_mem_resolve returns:
+// VK_MEM_USE and VK_MEM_PICK put its mirror or its shadow storage there, and leave it NULL only when there was memory for
+// neither (logged): the access is then left out like one to an unbacked address. vk_mem_backed tells such a span from an
+// unbacked one before that.
+static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_NULL_HANDLE || sp->pool; }
 // n: the bytes from the span's offset that the binding, copy or fill covers; a partial mirror (GitHub #74) makes them
 // resident, and keeps the imported buffer for the span when it cannot.
 #define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_use(&(sp)); } while (0)
@@ -312,6 +317,7 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb);
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
 // which copies the bytes back into guest memory before telling the texture cache (vk_guest_written).
 void vk_mem_shadow_sync(void);
+void vk_mem_part_sent(void);   // vk_sync.c, once the copies that go before a part are recorded (shadow and mirror)
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;

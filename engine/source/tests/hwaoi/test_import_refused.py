@@ -9,6 +9,8 @@ logged with its memory type) and turns the shadow bookkeeping on; a shadow one a
 chunks bound side by side to a sparse buffer, each mapped on its own, with the guest bytes in place; a refused import without room for the shadow, a shadow
 whose mapping is shorter than its buffer, or a range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
 that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
+With mirrors on neither has shadow storage at once: the pool waits without any buffer for its first GPU use (GitHub #99,
+test_staged_mirror.py), unless TOTK_STAGED_MIRROR=0.
 A pool larger than the device's largest allocation is imported in parts that overlap by half (GitHub #94), each part
 its own buffer and memory at most that size, at the right guest address; a part the driver refuses gives back the parts
 made before it and the pool gets shadow storage; TOTK_IMPORT_PART_MB=0 imports it whole.
@@ -42,7 +44,8 @@ def source():
              "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
              "static int type_uncached(", "static void shadow_placement(",
              "static int shadow_single(", "static uint32_t shadow_room_types(", "static int shadow_chunked(",
-             "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(",
+             "static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {",
+             "static int shadow_or_wait(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {", "int vk_pool_init(",
              "void vk_mem_gpu_pending(")
     code = function(m, "static const VmaAllocationCreateInfo shadow_ai = {") + ";\n"
     code += "\n".join(function(m, n) for n in names)
@@ -62,9 +65,11 @@ def source():
 #include "platform/platform.h"
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 ''' + records + r'''
-typedef struct { uint64_t lo, hi; } SRange;
+typedef struct { uint64_t lo, hi; uint32_t part; } SRange;
+static uint32_t spend_part = 1;
 static int shadow_on;
-static volatile int32_t shadow_any;
+static volatile int32_t shadow_any, n_staged;
+int vk_mirror_on;
 static int32_t n_imports, n_import_failures;
 static PFN_vkGetMemoryHostPointerPropertiesEXT p_host_props;
 static pidx pool_index;
@@ -77,6 +82,7 @@ static int nphys, cap_phys;
 static SRange *spend;
 static int nspend, cspend;
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
+static int shadow_or_wait(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void grow(void **arr, int *cap, size_t elem) {
  *cap = *cap ? *cap * 2 : 16; *arr = realloc(*arr, (size_t)*cap * elem); CHECK(*arr);
 }
@@ -90,9 +96,10 @@ void plat_mutex_unlock_shared(PlatMutex *m) {(void)m;}
 static const char *refuse_mb;
 static const char *shadow_type;
 static const char *part_mb;
+static const char *staged_mirror;
 const char *cfg_get(const char *key) {   // TOTK_SHADOW_DEVICE unset
  return !strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? refuse_mb : !strcmp(key, "TOTK_SHADOW_TYPE") ? shadow_type :
-        !strcmp(key, "TOTK_IMPORT_PART_MB") ? part_mb : NULL;
+        !strcmp(key, "TOTK_IMPORT_PART_MB") ? part_mb : !strcmp(key, "TOTK_STAGED_MIRROR") ? staged_mirror : NULL;
 }
 static int guest_ok = 1;
 int mem_prepare_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return guest_ok;}
@@ -376,6 +383,17 @@ int main(void) {
  part_mb="0";before=allocs;
  pool_t x5 = pool(PN, 0x35);CHECK(vk_pool_init(&x5)==1 && !last->nx && allocs==before+1);
  part_mb=NULL;
+ // with mirrors on a refused import and shadow mode make nothing yet: the first GPU use decides
+ vk_mirror_on=1;refuse=VK_ERROR_INVALID_EXTERNAL_HANDLE;before=shadows;int64_t live=s_live_n;int32_t made=n_imports;
+ pool_t w = pool(MB + 0x123, 0x41);
+ CHECK(vk_pool_init(&w)==1 && last->kind==POOL_IMPORT && last->staged==ST_WAIT && !last->buf && !last->mem && !last->smap);
+ CHECK(last->import_lo==(uintptr_t)w.mem && last->import_hi==(uintptr_t)w.mem+MB+0x1000 && shadows==before && s_live_n==live);
+ CHECK(n_staged==1 && n_imports==made+1 && shadow_any && strstr(last_log,"the import was refused: at its first GPU use"));
+ shadow_on=1;allocs=0;
+ pool_t w2 = pool(MB, 0x42);CHECK(vk_pool_init(&w2)==1 && last->staged==ST_WAIT && !allocs && n_staged==2);
+ staged_mirror="0";
+ pool_t w3 = pool(MB, 0x43);
+ CHECK(vk_pool_init(&w3)==1 && last->staged==ST_NONE && last->smap && n_staged==2 && !memcmp(last->smap, w3.mem, (size_t)MB));
  puts("import refusal checks passed");return 0;
 }
 '''
