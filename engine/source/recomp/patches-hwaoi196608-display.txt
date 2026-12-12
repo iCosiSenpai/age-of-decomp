@@ -333,7 +333,12 @@ site aod_cheat_rupees main 014fdbcc b9000909 d503201f
 # sottosuolo": the hearts follow the f32 (4000 = 10 hearts; a value written there reaches the HUD), main+126e484 copies
 # it to the HUD's party record (+0x1c), and a hardware watch on the f32 showed the hits' path main+115b468 ->
 # main+11c5ce0 -> main+11c59a0.
+# The setter's first check, `cmp w8, w9` at main+11c59e8 (the unit's id against the battle's count at main+2942000+0x7d0),
+# branches to the second exit before w10 is written, so w10 there was the caller's: with the set on, a unit past that
+# count got its maximum whenever the caller's w10 was 3 or less (the ninth audit, 2026-12-12). The set writes 4,
+# outside the team, ahead of that compare: the path that goes on writes w10 again at main+11c59f4 before reading it.
 set aod_cheat_health TOTK_CHEAT_HEALTH 0
+site aod_cheat_health main 011c59e8 6b09011f 5280008a 6b09011f
 site aod_cheat_health main 011c5b48 bd004c00 bd405400 bd004c00
 site aod_cheat_health main 011c5b50 bd004c00 53027d4b 5ac0116b 53057d6b 4b0b03eb 1e26000c b940540d 0a0b01ad 0a2b018c 2a0d018c 1e270180 bd004c00
 # Infinite battery (set aod_cheat_battery, CHEAT_BATTERY): the Zonai devices' battery is a f32 per player (300 per cell,

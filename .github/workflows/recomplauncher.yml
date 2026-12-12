@@ -1,9 +1,8 @@
 name: recomplauncher
 
 # RecompLauncher compatibility (AGENTS.md hard rule 9), every day and on changes to the manifest's sources:
-# - schema: packaging/recomplauncher.json against RecompLauncher's current schema (docs/recomplauncher.schema.json),
-#   but for the two keys of the setup step that only its older releases read; the generated-file check stays in
-#   ci.yml (job generated).
+# - schema: packaging/recomplauncher.json as it is against RecompLauncher's current schema
+#   (docs/recomplauncher.schema.json); the generated-file check stays in ci.yml (job generated).
 # - guide: one open issue (label recomplauncher-guide) when RecompLauncher's developer guide, schema or setup inputs
 #   page changed after the commit named in packaging/recomplauncher-guide.txt (.github/scripts/recomplauncher-guide.js).
 # The full check with RecompLauncher's own code stays local: `py tools/recomplauncher_check.py` (needs a Windows

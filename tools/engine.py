@@ -929,12 +929,32 @@ def translator_stale() -> str:
 ENGINE_PARTS = ("compiler", "config", "recomp", "runtime", "tools")
 
 
+# Engine sources a player's PC never reads: the Ryujinx sources the shader translator is built from on the developer's
+# PC (`translator`; the bundle carries the built translator/ and the licence, licenses/ryujinx-LICENSE.txt). They were
+# the bundle's longest paths: Windows' own "Extract all" leaves out a file whose whole path is over 260 characters, and
+# the setup then stopped at its first check with "Missing bundle file:
+# source/tools/vendor/ryujinx/src/Ryujinx.Common/Configuration/Hid/Controller/Motion/CemuHookMotionConfigController.cs"
+# (GitHub #110). The repository and each release's source keep them.
+DEVELOPER_ONLY = ("tools/vendor/ryujinx/",)
+
+
+def stage_ryujinx_license() -> None:
+    """The shader translator's licence in the bundle's licenses/: its sources stay out (DEVELOPER_ONLY)."""
+    src = ENGINE / "tools/vendor/ryujinx/LICENSE.txt"
+    if not src.is_file():
+        die(f"{src} is missing: the bundle would ship the translator without its licence")
+    (STAGE / "licenses").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, STAGE / "licenses" / "ryujinx-LICENSE.txt")
+
+
 def source_files():
     """The engine files a bundle carries: what git tracks under engine/source (so nothing ignored or left over from
     a build gets in), paths relative to it. Not its tests and docs: the setup copies the bundle's sources into every
-    game folder, and CI runs the tests from the repository."""
+    game folder, and CI runs the tests from the repository. Nor DEVELOPER_ONLY."""
     raw = git("ls-files", "-z", "--", ".").stdout
     for name in sorted(set(raw.split("\0")) - {""}):
+        if name.startswith(DEVELOPER_ONLY):
+            continue
         top = name.split("/", 1)[0]
         if top in ENGINE_PARTS or name in (
                 "LICENSE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md", "README.md", "VERSION"):
@@ -1020,6 +1040,7 @@ def cmd_stage(args) -> None:
         shutil.copy2(TC / "bin" / "ninja.exe", STAGE / "bin" / "ninja.exe")
         shutil.copy2(TC / "bin" / "zlib1.dll", STAGE / "bin" / "zlib1.dll")
         copy_tree(TC / "licenses", STAGE / "licenses")
+        stage_ryujinx_license()
         nintendo = STAGE / "nintendo"
         dotnet = TC / "DotNet/dotnet.exe"
         run([dotnet, "publish", ROOT / "apps/nintendo-bridge/AgeOfDecomp.Nintendo.csproj", "-c", "Release",
@@ -1057,6 +1078,7 @@ def cmd_stage(args) -> None:
         (STAGE / "bin").mkdir()
         shutil.copy2(TC / "bin" / "ninja", STAGE / "bin" / "ninja")
         copy_tree(TC / "licenses", STAGE / "licenses")
+        stage_ryujinx_license()
         missing = [name for name in LINUX_LICENSES if not (STAGE / "licenses" / name).is_file()]
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")

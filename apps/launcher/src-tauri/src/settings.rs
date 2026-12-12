@@ -68,7 +68,9 @@ pub fn validate(key: &str, value: &str) -> Result<&'static Setting, String> {
         "dynamic" => match s.source.as_deref() {
             Some("gpus") => value.is_empty() || value.bytes().all(|b| b.is_ascii_digit()),
             Some("pads") => {
-                matches!(value, "auto" | "keyboard" | "none")
+                // none leaves player 2 out; player 1 with none would get no input at all (runtime/input.c assign)
+                matches!(value, "auto" | "keyboard")
+                    || (value == "none" && s.key != "player1_device")
                     || value.strip_prefix("pad:").and_then(|r| r.split_once(':')).is_some_and(|(guid, index)| {
                         (1..=64).contains(&guid.len()) && guid.bytes().all(|b| b.is_ascii_hexdigit())
                             && (1..=3).contains(&index.len()) && index.bytes().all(|b| b.is_ascii_digit())
@@ -161,6 +163,8 @@ const RETIRED: &[(&str, &[&str], &str)] = &[
     // settings file written by hand or by another tool may carry them, and the catalogue has one name for each.
     ("lang", &["zh-CN"], "zh-Hans"),
     ("lang", &["zh-TW"], "zh-Hant"),
+    // Player 1 with no device (the row offered None up to 0.4.2): the game then gave player 1 no input at all
+    ("player1_device", &["none"], "auto"),
 ];
 
 /// Before the game starts: rewrite retired values (from an older launcher or RecompLauncher) to their replacement.

@@ -261,10 +261,12 @@ void vk_mem_count(int cls, int use, uint64_t bytes);
 // storage or indirect buffer; at the start of every submit the pages the CPU wrote in such pools since the previous
 // submit are counted from the shared page generations and logged as `mem: dirty` every 60 frames. The bound range
 // [offset, offset + bytes) of the span (bytes 0: a length only the GPU knows) also goes into the hot set of the large
-// imported pools (`mem: hot`, vk_mem_census). Nothing when tracing is off: VK_MEM_BOUND is one flag test at the call site.
+// imported pools (`mem: hot`, vk_mem_census). Only with TOTK_TRACE=...,mem: with perf alone, which every player has,
+// the census cost a Steam Deck in its Automatic memory mode 54 to 125 ms a frame (GitHub #92). VK_MEM_BOUND is one
+// flag test at the call site.
 void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes);
 #define VK_MEM_BOUND(sp, n) \
-    do { if ((rt_trace & RT_TRACE_PERF) && (sp).pool) vk_mem_bound_note((sp).pool, (sp).offset, (n)); } while (0)
+    do { if ((rt_trace & RT_TRACE_MEM) && (sp).pool) vk_mem_bound_note((sp).pool, (sp).offset, (n)); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
 // device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread

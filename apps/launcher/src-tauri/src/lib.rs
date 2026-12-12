@@ -419,6 +419,8 @@ fn open_folder(app: tauri::State<'_, App>, kind: String) -> Res<()> {
         "game" => out,
         "saves" => paths::saves_dir(&out),
         "logs" => paths::game_logs_dir(&out),
+        // where runtime/romfs.c looks for mods unless hwaoi.ini's mods_dir names another folder (GitHub #67, #109)
+        "mods" => paths::game_mods_dir(&out),
         "data" => app.paths.data.clone(),
         "engine" => app.paths.engine.clone().ok_or("no engine")?,
         // the saves and logs a setup set aside beside the game folder (prepare.rs kept_dir); never made here

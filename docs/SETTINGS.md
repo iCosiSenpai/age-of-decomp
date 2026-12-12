@@ -67,8 +67,8 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 
 | Key | Setting | Values | Default | Restart |
 |---|---|---|---|---|
-| `player1_device` | Player 1 plays with — Automatic takes the first controller connected, with the keyboard and mouse beside it. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
-| `player2_device` | Player 2 plays with — The second player in co-op. Automatic takes the second controller; None leaves player 2 out. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
+| `player1_device` | Player 1 plays with — Automatic takes the first controller connected, with the keyboard and mouse beside it. | `auto`, `keyboard`, `pad:<SDL GUID>:<n>` | `auto` |  |
+| `player2_device` | Player 2 plays with — The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device chosen for both players goes to player 1. | `auto`, `keyboard`, `none`, `pad:<SDL GUID>:<n>` | `auto` |  |
 | `player1_type` | Player 1 appears to the game as — The Switch controller the game is told this player holds, whatever the real one is. Change it only if the game asks for the other kind. | `pro` Pro Controller, `dual` Joy-Con pair | `pro` |  |
 | `player2_type` | Player 2 appears to the game as — The Switch controller the game is told player 2 holds. | `pro` Pro Controller, `dual` Joy-Con pair | `pro` |  |
 | `button_prompts` | Buttons shown in the game — The buttons the game shows in its HUD and hints. Automatic: those of the controller you are using, with your own bindings, and the keys when you use the keyboard and mouse. Pick a maker when your controller is shown as another one, or Game's own to keep the buttons as the game draws them. | `auto` Automatic, `xbox` Xbox, `playstation` PlayStation, `nintendo` Switch, `game` Game's own | `auto` |  |
@@ -113,6 +113,6 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 |---|---|---|---|---|
 | `vk_validation` | Vulkan validation — For bug reports only: much slower. Needs the Vulkan SDK. | `0` off, `1` on | `0` | yes |
 | `trace` | Performance log — Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small. | `perf` On, `off` Off | `perf` | yes |
-| `flight` | Flight recorder — Records timing spikes into the log for bug reports. | `0` off, `1` on | `0` | yes |
+| `flight` | Flight recorder — Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept. | `0` off, `1` on | `0` | yes |
 | `draw_crumbs` | Draw call markers — For bug reports about a graphics card that stops answering (code 70): the log then names the draw calls it was working on. A little slower. | `0` off, `1` on | `0` | yes |
 | `feedback` | Draws that read their own picture — Some draws read the picture they draw into. Automatic syncs them inside the drawing pass. Restart pass ends the pass and starts it again before each one: try it if a Radeon card stops answering (code 70) in fights, and tell us in a report if it helps. It can be a little slower. | `auto` Automatic, `restart` Restart pass | `auto` | yes |

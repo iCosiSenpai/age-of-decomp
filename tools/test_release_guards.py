@@ -36,6 +36,8 @@ def translator_fixture(root: Path, xlate: Path) -> dict:
     tools = root / "tools"
     patches = tools / "xlate/hwaoi-patches"
     patches.mkdir(parents=True, exist_ok=True)
+    (tools / "vendor/ryujinx").mkdir(parents=True, exist_ok=True)   # the translator's licence, which the stage ships
+    (tools / "vendor/ryujinx/LICENSE.txt").write_text("MIT licence fixture")
     (root / "tests").mkdir(exist_ok=True)
     sources = {tools / "build_xlate_hwaoi.py": "# builder\n", tools / "xlate_smoke.py": "# smoke\n",
                root / "tests/typed_storage_address_probe.cs": "// probe\n",
@@ -183,6 +185,28 @@ class StageGuardTests(unittest.TestCase):
         for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/x.py"):
             self.assertNotEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertNotEqual(engine.engine_revision({**base, "source/recomp/new.py": "8"}), rev)
+
+    def test_the_bundle_leaves_the_translator_sources_out_and_its_paths_fit_windows(self):
+        # GitHub #110: Windows' own "Extract all" left out a Ryujinx source 154 characters long in the zip, and the
+        # setup stopped at its first check. The translator is built on the developer's PC; the bundle carries it built.
+        files = list(engine.source_files())
+        self.assertFalse([f for f in files if f.startswith("tools/vendor/ryujinx/")])
+        self.assertTrue(any(f.startswith("tools/vendor/macnativegames/") for f in files))   # the setup's extractors
+        self.assertTrue((engine.ENGINE / "tools/vendor/ryujinx/LICENSE.txt").is_file())   # staged in licenses/
+        top = "AgeOfDecomp-v0.0.0-Windows-x64/engine/source/"
+        longest = max(files, key=len)
+        self.assertLessEqual(len(top + longest), release.MAX_ZIP_PATH, longest)
+
+    def test_a_release_path_longer_than_windows_extracts_is_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "short.txt").write_text("x")
+            deep = folder / ("d" * 60) / ("e" * 60)
+            deep.mkdir(parents=True)
+            (deep / "long.txt").write_text("x")
+            found = release.too_long(folder, "AgeOfDecomp-v0.0.0-Windows-x64")
+            self.assertEqual(len(found), 1)
+            self.assertTrue(found[0].endswith("long.txt") and len(found[0]) > release.MAX_ZIP_PATH)
 
 
 class FetchTests(unittest.TestCase):

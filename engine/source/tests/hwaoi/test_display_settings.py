@@ -428,7 +428,8 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertIn("aod_cheat_health", names)
         index = names.index("aod_cheat_health")
         self.assertEqual(table.sets[index], ("aod_cheat_health", "TOTK_CHEAT_HEALTH", 0))
-        stores = {0x11c5b48: ["ldr s0, [x0, #0x54]", "str s0, [x0, #0x4c]"],
+        stores = {0x11c59e8: ["mov w10, #4", "cmp w8, w9"],   # w10 = outside the team before the early branch
+                  0x11c5b48: ["ldr s0, [x0, #0x54]", "str s0, [x0, #0x4c]"],
                   0x11c5b50: ["lsr w11, w10, #2", "clz w11, w11", "lsr w11, w11, #5", "neg w11, w11", "fmov w12, s0",
                               "ldr w13, [x0, #0x54]", "and w13, w13, w11", "bic w12, w12, w11", "orr w12, w12, w13",
                               "fmov s0, w12", "str s0, [x0, #0x4c]"]}
@@ -438,7 +439,7 @@ class DisplaySettingsTests(unittest.TestCase):
             with self.subTest(site=hex(at)):
                 _, _, was = table.sites["main"][at]
                 self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)],
-                                 ["str s0, [x0, #0x4c]"])
+                                 ["cmp w8, w9" if at == 0x11c59e8 else "str s0, [x0, #0x4c]"])
                 _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
                 self.assertEqual([f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
                                   for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)], want)

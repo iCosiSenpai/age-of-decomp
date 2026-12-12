@@ -31,7 +31,8 @@
       const opts = [
         { value: 'auto', label: tr('Automatic') },
         { value: 'keyboard', label: tr('Keyboard and mouse') },
-        { value: 'none', label: tr('pads|None') },
+        // None leaves player 2 out; player 1 with none would get no input at all (runtime/input.c assign)
+        ...(s.key === 'player1_device' ? [] : [{ value: 'none', label: tr('pads|None') }]),
       ];
       // pad:<SDL GUID>:<k>, k counting the connected pads of that GUID from 0 (runtime/input.c pad_value)
       for (const p of app.pads) opts.push({ value: padValue(app.pads, p), label: padTitle(app.pads, p) });

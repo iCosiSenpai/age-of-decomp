@@ -352,7 +352,7 @@
     {
       "key": "player2_device", "section": "input", "group": "controls", "kind": "dynamic", "source": "pads",
       "label": "Player 2 plays with", "default": "auto",
-      "help": "The second player in co-op. Automatic takes the second controller; None leaves player 2 out."
+      "help": "The second player in co-op. Automatic takes the second controller; None leaves player 2 out. A device chosen for both players goes to player 1."
     },
     {
       "key": "player1_type", "section": "input", "group": "controls", "kind": "choice", "advanced": true,
@@ -666,7 +666,7 @@
     {
       "key": "flight", "section": "diagnostics", "group": "diagnostics", "kind": "toggle", "restart": true,
       "label": "Flight recorder", "default": "0",
-      "help": "Records timing spikes into the log for bug reports."
+      "help": "Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept."
     },
     {
       "key": "draw_crumbs", "section": "diagnostics", "group": "diagnostics", "kind": "toggle", "restart": true,

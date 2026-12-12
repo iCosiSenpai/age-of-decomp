@@ -334,6 +334,18 @@ void binds_rows(float scale) {
     for (int a : kCamera) row_action(a, m, layout);
     ImGui::Dummy(ImVec2(0, 6 * scale));
     g_reset_asked = opt_button("##binds_reset", UI_BINDS_RESET, UI_BINDS_RESET_DESC);
+    // Battle buttons of their own (TOTK_BATTLE_*, GitHub #20), the launcher's rows in its order, live (ov_input.c
+    // battle_buttons reads them at the next change of the settings). One set for both players, so after the shown
+    // player's rows and their reset, which leaves them alone (reset_binds).
+    opt_group(UI_BINDS_GROUP_BATTLE);
+    static const UiTextId choices[] = {UI_BATTLE_SAME, UI_BATTLE_BTN_A, UI_BATTLE_BTN_B, UI_BATTLE_BTN_X,
+                                       UI_BATTLE_BTN_Y, UI_BATTLE_BTN_L, UI_BATTLE_BTN_R, UI_BATTLE_BTN_ZL,
+                                       UI_BATTLE_BTN_ZR};   // cfg.c's values: same|a|b|x|y|l|r|zl|zr
+    static const struct { const char *key; UiTextId label; } battle[] = {
+        {"TOTK_BATTLE_A", UI_BATTLE_A}, {"TOTK_BATTLE_B", UI_BATTLE_B}, {"TOTK_BATTLE_Y", UI_BATTLE_Y},
+        {"TOTK_BATTLE_X", UI_BATTLE_X}, {"TOTK_BATTLE_R", UI_BATTLE_R}, {"TOTK_BATTLE_ZL", UI_BATTLE_ZL},
+        {"TOTK_BATTLE_L", UI_BATTLE_L}, {"TOTK_BATTLE_ZR", UI_BATTLE_ZR}};
+    for (const auto &r : battle) opt_choice(r.key, r.label, choices, 9, UI_BATTLE_DESC);
 }
 
 void binds_after_page(void) {

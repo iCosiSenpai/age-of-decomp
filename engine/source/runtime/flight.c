@@ -4,6 +4,9 @@
 // thumbnail, written by a background thread. Triggers: F8 while the game window has focus, a frame interval over
 // TOTK_FLIGHT_SPIKE_MS (100; 0 off; at most one dump per 10 s), and TOTK_FLIGHT_AT=<frame>[,<frame>...]. A dump holds
 // the frames up to FLIGHT_POST presents after the trigger, so the aftermath is in it too. tools/flight_view.py reads it.
+// Only the newest FLIGHT_KEEP dumps stay: each new one, and every start of the game whether the recorder is on or not,
+// deletes the older ones (prune_dumps). With a game that stutters a spike dump came every 10 s, each up to 600
+// thumbnails, and nothing ever deleted them: a player's game folder reached 142 GB (RecompLauncher, 2026-12-10).
 //
 // Records come from perf_present (prof_win.c) on the render thread; the counts are differences of the TOTK_TRACE=perf
 // running totals and of vk_exec_frame. Off, the only cost is the flight_on branch in perf_present and vk_backend.c.
@@ -22,6 +25,7 @@
 
 #define FLIGHT_POST 30                 // presents recorded after the trigger before the dump starts
 #define FLIGHT_SPIKE_GAP_NS 10000000000ull
+#define FLIGHT_KEEP 5                  // dumps kept: the newest
 
 // Record columns after frame, time and interval: blocked time per PERF_* kind (us), then the counts.
 enum { C_SUBMITS, C_PASSES, C_DRAWS, C_DRAWS_SEEN, C_CLEARS, C_COPIES, C_DISPATCHES, C_XLATED, C_PERF0, C_N = C_PERF0 + PERF_CNT_N };
@@ -65,7 +69,91 @@ static unsigned env_u(const char *name, unsigned def) {
     return e && *e ? (unsigned)strtoul(e, NULL, 10) : def;
 }
 
+// The folder dumps go to: TOTK_FLIGHT_DIR, else <exe dir>/../flight (build/flight for build/v121*/totk.exe).
+static void dump_base(char *out, size_t cap) {
+    const char *d = cfg_get("TOTK_FLIGHT_DIR");
+    char tmp[PLAT_PATH_MAX];
+    if (d && *d) snprintf(tmp, sizeof tmp, "%s", d);
+    else {
+        char *slash = plat_exe_path(tmp, sizeof tmp) ? plat_last_sep(tmp) : NULL;
+        if (slash) snprintf(slash, sizeof tmp - (size_t)(slash - tmp), "/../flight");
+        else snprintf(tmp, sizeof tmp, "flight");
+    }
+    if (!plat_full_path(tmp, out, cap)) snprintf(out, cap, "%s", tmp);
+}
+
+// A dump's folder name, YYYYMMDD-HHMMSS-f<frame> (start_dump), and a file a dump writes in it: frames.tsv, f<frame>.png.
+static int all_digits(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (s[i] < '0' || s[i] > '9') return 0;
+    return 1;
+}
+static int dump_dir_name(const char *n) {
+    size_t len = strlen(n);
+    return len > 17 && len < 48 && all_digits(n, 8) && n[8] == '-' && all_digits(n + 9, 6) && n[15] == '-' &&
+           n[16] == 'f' && all_digits(n + 17, len - 17);
+}
+static int dump_file_name(const char *n) {
+    size_t len = strlen(n);
+    return !strcmp(n, "frames.tsv") ||
+           (len > 5 && n[0] == 'f' && all_digits(n + 1, len - 5) && !strcmp(n + len - 4, ".png"));
+}
+
+typedef struct { char (*names)[48]; int n, cap; } DumpList;
+static int dump_list_add(void *ctx, const char *name, int is_dir) {
+    DumpList *l = ctx;
+    if (!is_dir || !dump_dir_name(name)) return 1;
+    if (l->n == l->cap) {
+        int cap = l->cap ? l->cap * 2 : 64;
+        char (*grown)[48] = realloc(l->names, (size_t)cap * sizeof *grown);
+        if (!grown) return 0;
+        l->names = grown, l->cap = cap;
+    }
+    snprintf(l->names[l->n++], 48, "%s", name);
+    return 1;
+}
+static int dump_file_delete(void *ctx, const char *name, int is_dir) {
+    char path[PLAT_PATH_MAX + 64];
+    if (!is_dir && dump_file_name(name) && snprintf(path, sizeof path, "%s/%s", (const char *)ctx, name) < (int)sizeof path)
+        plat_file_delete(path);
+    return 1;
+}
+static int dump_name_cmp(const void *a, const void *b) { return strcmp(a, b); }   // the time stamp first: oldest first
+
+// Deletes all but the newest FLIGHT_KEEP dumps in dir: only folders named as start_dump names them, and in them only the
+// files a dump writes (a folder left with anything else in it stays). Background threads only: the folder of a game
+// that stuttered for hours may hold thousands of dumps.
+static void prune_dumps(const char *dir) {
+    DumpList l = {0};
+    if (plat_dir_list(dir, dump_list_add, &l) < 0 || l.n <= FLIGHT_KEEP) {
+        free(l.names);
+        return;
+    }
+    qsort(l.names, (size_t)l.n, sizeof *l.names, dump_name_cmp);
+    uint64_t t0 = plat_now_ms();
+    for (int i = 0; i < l.n - FLIGHT_KEEP; i++) {
+        char d[PLAT_PATH_MAX + 64];
+        if (snprintf(d, sizeof d, "%s/%s", dir, l.names[i]) >= (int)sizeof d) continue;
+        plat_dir_list(d, dump_file_delete, d);
+        plat_fs_rmdir(d);
+    }
+    rt_log("flight: deleted the %d older dumps in %s in %llu ms (the newest %d stay)", l.n - FLIGHT_KEEP, dir,
+           (unsigned long long)(plat_now_ms() - t0), FLIGHT_KEEP);
+    free(l.names);
+}
+
+static char prune_dir[PLAT_PATH_MAX];
+static void prune_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+    prune_dumps(prune_dir);
+}
+
 void flight_init(void) {
+    // Every start, the recorder on or not: dumps an earlier run left beyond the newest FLIGHT_KEEP go, in the background.
+    dump_base(prune_dir, sizeof prune_dir);
+    if (plat_dir_exists(prune_dir) && !plat_thread_spawn(prune_main, NULL, "flight prune", 0))
+        rt_log("flight: cannot start the thread that deletes old dumps");
     if (strcmp(cfg_value("TOTK_FLIGHT"), "1")) return;
     ring_n = (int)env_u("TOTK_FLIGHT_FRAMES", 600);
     if (ring_n < 64) ring_n = 64;
@@ -79,21 +167,14 @@ void flight_init(void) {
         at_frames[n_at++] = f;
         p = *end == ',' ? end + 1 : end;
     }
-    const char *d = cfg_get("TOTK_FLIGHT_DIR");
-    char tmp[PLAT_PATH_MAX];
-    if (d && *d) snprintf(tmp, sizeof tmp, "%s", d);
-    else {   // <exe dir>/../flight: build/flight for build/v121*/totk.exe
-        char *slash = plat_exe_path(tmp, sizeof tmp) ? plat_last_sep(tmp) : NULL;
-        if (slash) snprintf(slash, sizeof tmp - (size_t)(slash - tmp), "/../flight");
-        else snprintf(tmp, sizeof tmp, "flight");
-    }
-    if (!plat_full_path(tmp, base_dir, sizeof base_dir)) snprintf(base_dir, sizeof base_dir, "%s", tmp);
+    snprintf(base_dir, sizeof base_dir, "%s", prune_dir);
     thumbs_on = env_u("TOTK_FLIGHT_THUMBS", 1) != 0;
     if (thumbs_on) vk_thumbs_enable(ring_n);
     flight_on = 1;
-    rt_log("flight: on: last %d frames, %s; dump on F8, on a frame over %llu ms (one per 10 s)%s, to %s", ring_n,
+    rt_log("flight: on: last %d frames, %s; dump on F8, on a frame over %llu ms (one per 10 s)%s, to %s (the newest "
+           "%d kept)", ring_n,
            thumbs_on ? "thumbnails 320x180" : "no thumbnails", (unsigned long long)(spike_ns / 1000000),
-           spike_ns ? "" : " (spike trigger off)", base_dir);
+           spike_ns ? "" : " (spike trigger off)", base_dir, FLIGHT_KEEP);
     if (thumbs_on)
         rt_log("flight: memory: records %llu KB, thumbnail ring %llu MB (host-visible)",
                (unsigned long long)((size_t)ring_n * sizeof *ring >> 10),
@@ -289,6 +370,7 @@ static void dump_main(void *arg) {
            recorded ? cost_ns / 1e3 / (double)recorded : 0.0, cost_max_ns / 1e3);
     free(have);
     free(j);
+    prune_dumps(base_dir);   // this one is the newest: the oldest beyond FLIGHT_KEEP go
     return;
 }
 

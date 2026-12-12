@@ -132,6 +132,12 @@ typedef enum {
     UI_BINDS_HELP, UI_BINDS_COL_KEY1, UI_BINDS_COL_KEY2, UI_BINDS_COL_PAD,
     UI_BINDS_PLAYER, UI_BINDS_PLAYER_DESC, UI_BINDS_PLAYER_1, UI_BINDS_PLAYER_2,
     UI_BINDS_GROUP_BUTTONS, UI_BINDS_GROUP_MOVE, UI_BINDS_GROUP_CAMERA,
+    // Battle buttons of their own (TOTK_BATTLE_*, GitHub #20; ov_input.c battle_table): the group, the shared
+    // description, the rows in the launcher's order and their choices (a button named where a Switch controller has it)
+    UI_BINDS_GROUP_BATTLE, UI_BATTLE_DESC,
+    UI_BATTLE_A, UI_BATTLE_B, UI_BATTLE_Y, UI_BATTLE_X, UI_BATTLE_R, UI_BATTLE_ZL, UI_BATTLE_L, UI_BATTLE_ZR,
+    UI_BATTLE_SAME, UI_BATTLE_BTN_A, UI_BATTLE_BTN_B, UI_BATTLE_BTN_X, UI_BATTLE_BTN_Y, UI_BATTLE_BTN_L,
+    UI_BATTLE_BTN_R, UI_BATTLE_BTN_ZL, UI_BATTLE_BTN_ZR,
     UI_BINDS_PRESS_KEY,       // "Press a key or mouse button for %s"
     UI_BINDS_PRESS_PAD,       // "Press a controller button for %s"
     UI_BINDS_CANCEL_HINT,     // "Esc cancels, or wait %d s"

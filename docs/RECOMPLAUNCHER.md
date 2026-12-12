@@ -51,15 +51,13 @@ the copy of the build (same header, TOC and size), and the game then reads it th
 absent/incomplete; exit 65 means the player's NUP is missing or is another file. Updates preserve player settings and
 saves.
 
-RecompLauncher 0.90 beta 68 changed the format. The profile stays in the form that beta 67 and beta 68 both read until
-beta 68 is what players have:
+RecompLauncher 0.90 beta 68 changed the format, and the profile follows it (players are offered beta 68 or newer at
+every start):
 
-- `prepare.timeout` and `prepare.version` stay. Beta 67 and older stop a step without `timeout` after five minutes
-  and use `version` to ask for a new build. Beta 68 reads past both: its step has no time limit and runs again by
-  itself after every new release. Its schema refuses the two keys, so the daily check in
-  `.github/workflows/recomplauncher.yml` validates the file without them.
-- The input has no `check` yet. Beta 68 can check the picked file by its build ID (`check.nup_build_id`), but beta 67
-  and older drop the whole profile for an input field they do not know.
+- The setup step has no `timeout` and no `version`: beta 68's schema refuses both, its step has no time limit and
+  runs again by itself after every new release.
+- The `nup` input carries `check.nup_build_id`, so RecompLauncher refuses a copy without update 1.0.3 as soon as it
+  is picked (beta 67 and older drop the whole profile for that field). The full check stays in `prepare`.
 
 A run of the setup step on a finished build of the same engine reuses every stage and ends in about ten seconds, so
 beta 68's run after every release costs little; after an engine change it builds again what changed. The number in the

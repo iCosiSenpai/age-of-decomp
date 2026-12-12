@@ -55,7 +55,11 @@ int main(void){
  growth=-1;assert(!mirror_commit_room(pool,&available));assert(available==2482);  // unknown: not counted
  growth=NAN;assert(!mirror_commit_room(pool,&available));assert(available==2482);
  growth=INFINITY;assert(!mirror_commit_room(pool,&available));assert(available==2482);
- used=limit+1;growth=8000;assert(mirror_commit_room(pool,&available));assert(available==8000);  // over the limit now
+ // 95 % of the limit or more: the page files' growth no longer counts (GitHub #94: 73752 of 74754 MB, device lost)
+ used=limit+1;growth=8000;assert(!mirror_commit_room(pool,&available));assert(available==0);  // over the limit now
+ limit=74754;used=73752;growth=44000;assert(!mirror_commit_room(pool,&available));assert(available==1002);
+ used=71017;assert(!mirror_commit_room(pool,&available));assert(available==3737);  // 95.0 %: not counted
+ used=71000;assert(mirror_commit_room(pool,&available));assert(available==47754);  // 94.98 %: counted
  growth=0;
  const char *overrides[]={"import","mirror","verify"};
  used=30000;limit=30001;

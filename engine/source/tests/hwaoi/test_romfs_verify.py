@@ -31,8 +31,9 @@ import romfs_index  # noqa: E402
 PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024}
 
 # romfs.c reads through fixture_pread (compiled with -Dplat_file_pread=fixture_pread): the platform's own read, then,
-# for reads that start at FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte into the first and
-# FIXTURE_FLIP=always a different one into each.
+# for reads that cover FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte at that offset into the
+# first and FIXTURE_FLIP=always a different one into each. Covering, not starting at it: the second read of a failed
+# entry from the .nup goes past the file cache in sector-aligned reads (romfs.c sha_range_direct, GitHub #105).
 READER = r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -42,9 +43,16 @@ int64_t fixture_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     static unsigned flips;
     int64_t got = plat_file_pread(f, buf, n, off);
     const char *flip = getenv("FIXTURE_FLIP"), *at = getenv("FIXTURE_FLIP_AT");
-    if (got > 0 && flip && at && off == strtoull(at, NULL, 0) && (!strcmp(flip, "always") || !flips)) {
+    uint64_t pos = at ? strtoull(at, NULL, 0) : 0;
+    // cached: every read that starts at the offset (the cache's reads of the entry), not the aligned ones from the disk
+    if (got > 0 && flip && at && !strcmp(flip, "cached") && off == pos) {
+        ((uint8_t *)buf)[0] ^= 0x5a;
+        return got;
+    }
+    if (got > 0 && flip && at && strcmp(flip, "cached") && pos >= off && pos < off + (uint64_t)got &&
+        (!strcmp(flip, "always") || !flips)) {
         flips++;
-        ((uint8_t *)buf)[0] ^= (uint8_t)flips;
+        ((uint8_t *)buf)[pos - off] ^= (uint8_t)flips;
     }
     return got;
 }
@@ -166,6 +174,22 @@ class RomfsVerify(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("raw.bin was read right the second time", done.stdout)
         self.assertIn("file raw.bin 17 raw fixture bytes", done.stdout)
+
+    def test_the_second_read_comes_from_the_disk(self):
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="once", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))
+        self.assertIn("read again from the disk, past the file cache", done.stdout)
+        self.assertIn("raw.bin was read right the second time, from the disk", done.stdout)
+
+    def test_a_damaged_file_cache_stops_with_its_cause(self):
+        # The disk holds the right bytes, the reads through the cache give wrong ones every time: the game must not play
+        # on with them nor record the entry as verified (Codex's review of 0.4.3).
+        offset = self.rows["raw.bin"]["offset"]
+        if offset % 4096 == 0:
+            self.skipTest("the entry starts on a sector: the disk's own read would start at it too")
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="cached", FIXTURE_FLIP_AT=str(offset))
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("the .nup on the drive is right, but the copy of it the system keeps in memory", done.stdout)
+        self.assertNotIn("playing on", done.stdout)
 
     def test_bytes_that_change_at_every_read(self):
         done = self.run_fixture("raw.bin", FIXTURE_FLIP="always", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))

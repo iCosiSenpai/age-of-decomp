@@ -677,7 +677,17 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
                 else if (cmd == "expect") {
                     const char *got = cfg_value(key.c_str());
                     if (!got || value != got) throw std::runtime_error(key + ": expected " + value + ", got " + (got ? got : "(null)"));
-                } else if (!ini_has(key, value)) throw std::runtime_error("ini missing " + key.substr(5) + "=" + value);
+                } else {
+                    // The menu writes hwaoi.ini in a frame 400 ms after the last change (opt_save_tick): keep drawing
+                    // frames for up to 3 s until the line is there, so that a busy PC, whose frames come late, does
+                    // not fail a write that is only slower.
+                    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    while (!ini_has(key, value) && std::chrono::steady_clock::now() < end) {
+                        p.frame();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    }
+                    if (!ini_has(key, value)) throw std::runtime_error("ini missing " + key.substr(5) + "=" + value);
+                }
             } else if (cmd == "expect-env" || cmd == "expect-env-name") {
                 std::getline(in, a);
                 auto [key, value] = assignment(trim(a));

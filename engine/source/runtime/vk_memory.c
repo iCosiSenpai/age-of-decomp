@@ -61,7 +61,7 @@ typedef struct PoolRec {
     VPage *pt;                         // POOL_VIRT: size / 64 KiB entries
     uint64_t npages;
     volatile int32_t used;                // resolved at least once: the GPU may still read it at finalize
-    // TOTK_TRACE=perf dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
+    // TOTK_TRACE=...,mem dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
     uint32_t bound_sub;                // last submit that bound it as a buffer (dirty_sub), 0 never
     uint32_t synced_gen;               // page generation its lazy-mirror count covers; DIRTY_UNSYNCED until scanned
     uint8_t bufbound;                  // ever bound as a vertex, index, uniform, storage or indirect buffer
@@ -169,6 +169,11 @@ static int import_span(const PoolRec *r, const VkMemSpan *sp, uint64_t *off) {
 // larger than that is imported in parts (import_pool) and gets a partial mirror (mirror_create). NVIDIA's drivers up to
 // 590 say 4 GiB less 2 MiB, 595 and newer no limit. TOTK_IMPORT_PART_MB=<n> (a test switch) takes n MiB instead, and 0
 // no limit, as up to 0.4.1.
+// AMD's drivers say 2 GiB on Windows, yet up to 0.4.1 they imported the game's 4.6 GiB pool whole and gave it a whole
+// mirror on every Radeon that played; split, as 0.4.2 did there, the pool got a partial mirror of 64 KiB pages instead,
+// and an RX 6750 XT had twice the frames of 50 ms or more (GitHub #71: 13.5 in 1000 against 6.2 with 0.4.1). The parts
+// are for NVIDIA's drivers, which keep a larger host import only modulo 4 GiB (GitHub #94, #26), so a Radeon imports and
+// mirrors the pool whole again; a whole mirror the driver refuses still gets a partial one (mirror_create).
 static uint64_t import_limit(VkCtx *c) {
     const char *e = cfg_get("TOTK_IMPORT_PART_MB");
     if (e && *e) {
@@ -178,6 +183,7 @@ static uint64_t import_limit(VkCtx *c) {
     VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
+    if (p2.properties.vendorID == 0x1002) return UINT64_MAX;   // AMD: see above
     return m3.maxMemoryAllocationSize ? m3.maxMemoryAllocationSize : UINT64_MAX;
 }
 
@@ -813,7 +819,7 @@ static void hot_window(int clear);
 void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
     if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
-    if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
+    if ((rt_trace & RT_TRACE_MEM) && !vk_mirror_on) dirty_frame(frame);
     // Averages since the last line, so every 600 frames with perf as the VRAM lines: every 60 they were a quarter of
     // a player's log (GitHub #43).
     if ((rt_trace & RT_TRACE_PERF) ? frame % 600 == 0 : frame == 600 || frame == 1800)
@@ -1079,7 +1085,7 @@ void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
     *untracked = __atomic_exchange_n(&n_snap_untracked, 0, __ATOMIC_RELAXED);
 }
 
-// ---------------------------------------------------------------- dirty census (TOTK_TRACE=perf)
+// ---------------------------------------------------------------- dirty census (TOTK_TRACE=...,mem)
 // What a device-local mirror of the buffer-bound pools would upload. The replay notes every
 // imported pool it binds as a vertex, index, uniform, storage or indirect buffer (vk_mem_bound_note). At the start of
 // each submit one write-watch query per run of such pools stamps the pages written since with a new generation, in the
@@ -1112,7 +1118,7 @@ static int dc_class(const PoolRec *r) {
     return c == VK_MCLS_HOST_CACHED ? DC_CACHED : c == VK_MCLS_HOST_UNC ? DC_UNC : DC_OTHER;
 }
 
-// ---------------------------------------------------------------- hot set (TOTK_TRACE=perf)
+// ---------------------------------------------------------------- hot set (TOTK_TRACE=...,mem)
 // Which parts of the large imported pools the replay binds (GitHub #74: a 4.6 GB pool whose whole mirror cannot fit
 // a 6 GB card's budget; a mirror of the parts that are bound might). vk_mem_bound_note marks the 64 KiB pages of every
 // bound range of an imported pool of HOT_MIN or more; vk_mem_census logs, with its traffic lines: the pages bound in
@@ -1154,6 +1160,7 @@ static void hot_note(const PoolRec *r, uint64_t offset, uint64_t bytes) {
 // clear: frame 1200, the window starts again (loading is over); otherwise logs and starts a new window. A pool with no note in three
 // windows in a row is dropped (finalized, or no longer bound).
 static void hot_window(int clear) {
+    if (!(rt_trace & RT_TRACE_MEM)) return;   // no notes without it (VK_MEM_BOUND)
     plat_mutex_lock(&hot_lock);
     uint64_t all_size = 0, all_win = 0, all_ever = 0;
     int logged = 0;
@@ -1363,6 +1370,28 @@ static int shadow_single(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     return 0;
 }
 
+// The host-visible types a shadow chunk of len bytes may take: those whose heap keeps room after it, a quarter of a system
+// memory heap but at least 1 GiB (the staging pool and the game's other host allocations live there) and 2 GiB of a video
+// memory heap, when any type does; otherwise every one, as before. GitHub #93: on an RX 6800 XT with 8 GB of RAM the
+// chunks filled the 4050 MiB system heap first (cached memory is preferred) and the staging pool, which lives there, had
+// no room left: the game stopped right after a movie. The card's 16 GB has a host-visible type (Smart Access Memory) that
+// holds the rest.
+static uint32_t shadow_room_types(VkCtx *c, uint32_t host, uint64_t len) {
+    VmaBudget b[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, b);
+    uint32_t ok = 0;
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++) {
+        if (!(host >> i & 1)) continue;
+        uint32_t h = c->mem_props.memoryTypes[i].heapIndex;
+        const VkMemoryHeap *heap = &c->mem_props.memoryHeaps[h];
+        uint64_t reserve = heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? 2ull << 30
+                           : heap->size / 4 > (1ull << 30)              ? heap->size / 4
+                                                                         : 1ull << 30;
+        if (b[h].usage + len + reserve <= b[h].budget) ok |= 1u << i;
+    }
+    return ok ? ok : host;
+}
+
 // A sparse buffer bound to allocations of shadow_chunk bytes side by side, each mapped on its own: for a shadow that
 // one allocation cannot hold or map (GitHub #93: the 4.6 GiB pool on an Arc B580, whose driver refused its import,
 // and NVIDIA's short mapping above; NVIDIA's sparse buffers take only device-local memory, so not there). The binds
@@ -1409,11 +1438,20 @@ static int shadow_chunked(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t n) {
     if (!al || !map || !bind) rt_fatal("vk: out of memory for a chunked shadow");
     uint32_t k = 0;
     int swc = 0;
+    VmaAllocationCreateInfo ai = shadow_ai;
+    const char *dev = cfg_get("TOTK_SHADOW_DEVICE");   // as in shadow_single: video memory the CPU can map first
+    if (dev && !strcmp(dev, "1")) ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     for (; k < nk; k++) {
         uint64_t off = (uint64_t)k * shadow_chunk, len = req.size - off < shadow_chunk ? req.size - off : shadow_chunk;
-        VkMemoryRequirements cr = {.size = len, .alignment = req.alignment, .memoryTypeBits = host};
+        VkMemoryRequirements cr = {.size = len, .alignment = req.alignment,
+                                   .memoryTypeBits = shadow_room_types(c, host, len)};
         VmaAllocationInfo info;
-        if ((res = vmaAllocateMemory(c->vma, &cr, &shadow_ai, &al[k], &info)) != VK_SUCCESS) {
+        res = vmaAllocateMemory(c->vma, &cr, &ai, &al[k], &info);
+        if (res != VK_SUCCESS && cr.memoryTypeBits != host) {   // the types with room refused it: any host type
+            cr.memoryTypeBits = host;
+            res = vmaAllocateMemory(c->vma, &cr, &ai, &al[k], &info);
+        }
+        if (res != VK_SUCCESS) {
             rt_log("vk: pool %#llx: no chunked shadow: chunk %u of %u (%.1f MiB) could not be allocated (%d)",
                    (unsigned long long)addr, k, nk, len / 1048576.0, (int)res);
             break;
@@ -1607,7 +1645,9 @@ static void shadow_log(uint64_t frame) {
 }
 
 void vk_mem_dirty_submit(void) {
-    if (!(rt_trace & RT_TRACE_PERF) || vk_mirror_on) return;   // the mirror's own line replaces the census
+    // TOTK_TRACE=...,mem only (vk.h VK_MEM_BOUND): a write-watch query and a page walk over every buffer-bound pool at
+    // every submit; the mirror's own line replaces the census
+    if (!(rt_trace & RT_TRACE_MEM) || vk_mirror_on) return;
     uint64_t t0 = kern_now_ns();
     uint32_t prev = dirty_sub;   // the submit whose replay noted the bindings
     dirty_sub = prev + 1 ? prev + 1 : 1;
@@ -2210,28 +2250,39 @@ static int partial_fallback(const PoolRec *r, uint64_t off, uint64_t len, const 
 }
 
 // Replay thread: makes [off, off + len) of the pool resident; 0 when the access must keep the imported buffer.
+// An access that cannot fit (its span is larger than the whole room) or whose pages cannot all be allocated keeps the
+// imported buffer at once. Until 0.4.2 such an access (on a 4 GB card, a binding with no size that reached 3715 MiB to
+// the pool's end) bound pages until the memory ran out, then evicted the pages it had just bound (their `last` was set
+// only after the loop, so they looked unused), and tried again, which could not work: an unbound page's memory goes back
+// to VMA only after its unbind batch has run. That repeated at every draw of the effect: 147,822 pages bound and unbound
+// and 2,031 evictions, and the picture stopped for 3 to 4 seconds while the game went on (GitHub #102).
 static int partial_touch(PoolRec *r, uint64_t off, uint64_t len) {
     uint64_t lim = r->import_hi - r->import_lo;
     if (off >= lim) return partial_fallback(r, off, len, "outside the pool");
     if (!len) len = 1;   // an empty access (a draw of no indices): its first page, so that it stays on the mirror
     if (len > lim - off) len = lim - off;
     uint64_t sh = r->pgshift, p0 = off >> sh, p1 = (off + len - 1) >> sh, need = 0;
-    for (uint64_t p = p0; p <= p1; p++)
+    for (uint64_t p = p0; p <= p1; p++) {
         if (!r->pg[p].a) need += 1ull << sh;
+        else r->pg[p].last = msub;   // in use by this submission: no eviction for this access takes it
+    }
     if (need) {
-        uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
+        uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED), span = (p1 - p0 + 1) << sh;
         if (have + need > pcap) {
             pcap = partial_room();
+            // A span the whole room cannot hold would only push out pages the GPU needs, its own included.
+            if (span > pcap) return partial_fallback(r, off, len, "larger than the room for its pages");
             if (have + need > pcap) partial_evict(have + need - pcap);   // what is left over is bound anyway
         }
         VkCtx *c = vk_ctx();
-        for (uint64_t p = p0; p <= p1; p++)
-            if (!r->pg[p].a && !page_bind(c, r, p)) {
-                partial_evict(need);   // no memory for a page: free what can be freed, then once more
-                if (!page_bind(c, r, p)) return partial_fallback(r, off, len, "no video memory for its pages");
-            }
+        for (uint64_t p = p0; p <= p1; p++) {
+            if (r->pg[p].a) continue;
+            // No memory for a page: what an eviction frees comes back only after its unbind batch, so this access
+            // keeps the imported buffer; the pages bound so far stay for the accesses that follow.
+            if (!page_bind(c, r, p)) return partial_fallback(r, off, len, "no video memory for its pages");
+            r->pg[p].last = msub;
+        }
     }
-    for (uint64_t p = p0; p <= p1; p++) r->pg[p].last = msub;
     return 1;
 }
 
@@ -2355,8 +2406,12 @@ static int mirror_commit_room(uint64_t bytes, double *available_mb) {
     // raised it by 4,104 MiB), so the mirror is weighed against it; but a page file Windows may still enlarge raises the
     // limit when the commit reaches it, and the mirror's charge is a reservation written to it only if the card's
     // memory is evicted. GitHub #15: 16 GB of RAM, 2.4 GB of commit left at the decision, the pool read over PCIe at
-    // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb).
-    double growth = plat_commit_growth_mb();
+    // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb), but not
+    // once the commit is at 95 % of its limit or more: the mirror's charge would then be met only by Windows enlarging a
+    // page file while the game loads. GitHub #94: an RTX 4070 Ti SUPER lost the device during the mirror's first copies
+    // after a 10 s frame, with 73,752 of 74,754 MB of commit in use at the stop, and the pool read where it is played;
+    // its log does not show the commit at the decision, so this guards the edge, not proven to be that case.
+    double growth = used_mb >= 0.95 * limit_mb ? 0 : plat_commit_growth_mb();
     *available_mb = (limit_mb > used_mb ? limit_mb - used_mb : 0) + (isfinite(growth) && growth > 0 ? growth : 0);
     return *available_mb >= (double)bytes / 1048576.0 + 3072.0;
 #else
@@ -2402,7 +2457,7 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
     else if (!mirror_commit_room(n, &commit_available))
-        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth included); a %.0f MiB "
+        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth counted below 95 %% of the limit); a %.0f MiB "
                  "mirror needs 3072 MiB headroom", commit_available, (double)n / 1048576.0);
     plat_mutex_lock(&gen_lock);
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
@@ -2426,6 +2481,9 @@ static void mirror_create(PoolRec *r) {
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
         char why[96];
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
+        // A driver that refuses one allocation this large (over its largest, or its memory in pieces) may still take
+        // the partial mirror's 64 KiB pages: a pool that would have had a whole mirror keeps most of its speed.
+        if (partial_create(r, n, why)) return;
         return refuse(r, MR_ALLOC, why);
     }
     mlist_add(r);
@@ -3179,6 +3237,14 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     VkBuffer b;
     VmaAllocation a;
     VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
+    if (r != VK_SUCCESS && aci.pool) {
+        // The pool's memory type's heap is full (GitHub #93: an RX 6800 XT with 8 GB of RAM, whose 4050 MiB system heap
+        // the pool's shadow storage had taken): any host-visible type, which may be video memory the CPU can map.
+        static int told;
+        if (!told++) rt_log("vk: the staging pool's memory is full (%d): staging buffers from any host-visible memory", (int)r);
+        aci.pool = NULL;
+        r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
+    }
     if (r != VK_SUCCESS) rt_fatal("vk: staging buffer of %llu bytes failed (%d)", (unsigned long long)size, (int)r);
     plat_add64(&up_bytes, (int64_t)bi.size);
     *buf = b;

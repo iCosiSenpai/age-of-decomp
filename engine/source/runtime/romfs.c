@@ -235,11 +235,52 @@ static void verified_save(void) {   // under no stripe lock; writes are whole-fi
     uint8_t *data = malloc(n);
     if (data) {
         verified_header((VerifiedHeader *)data);
-        for (uint64_t i = 0; i < file_count; i++) data[sizeof(VerifiedHeader) + i] = __atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE);
+        for (uint64_t i = 0; i < file_count; i++)   // 2, waiting for the verifier thread, is saved as not verified
+            data[sizeof(VerifiedHeader) + i] = __atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE) == 1;
         if (!plat_file_write_atomic(verified_file, data, n)) rt_log("RomFS: cannot write %s", verified_file);
         free(data);
     }
     plat_mutex_unlock(&save_lock);
+}
+
+// The SHA-256 of [offset, offset + size) of the file at path read past the OS's file cache (sector-aligned reads into an
+// aligned buffer, only the range's bytes hashed). 0 when the file cannot be opened so or a read fails: the caller then
+// hashes through the cache. A second read through the cache returns the pages the first one left there, so it cannot
+// tell a file that differs on the disk from bytes that went wrong on the way (GitHub #105: the same wrong SHA-256 twice
+// for a 377.7 MiB entry, and the game said to copy the .nup again).
+#define DIRECT_ALIGN 4096u
+static int sha_range_direct(const char *path, uint64_t offset, uint64_t size, char hex[65]) {
+    PlatFile *f = plat_file_open_unbuffered(path);
+    if (!f) return 0;
+    uint8_t *buf = plat_aligned_alloc(HASH_CHUNK, DIRECT_ALIGN);
+    if (!buf) {
+        plat_file_close(f);
+        return 0;
+    }
+    Sha256 h;
+    sha256_init(&h);
+    uint64_t end = offset + size, at = offset / DIRECT_ALIGN * DIRECT_ALIGN;
+    int ok = 1;
+    while (ok && at < end) {
+        uint64_t want = (end - at + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN;
+        if (want > HASH_CHUNK) want = HASH_CHUNK;
+        int64_t n = plat_file_pread(f, buf, (uint32_t)want, at);
+        if (n <= 0) {
+            ok = 0;
+            break;
+        }
+        uint64_t lo = at < offset ? offset - at : 0, hi = (uint64_t)n < end - at ? (uint64_t)n : end - at;
+        if (hi > lo) sha256_update(&h, buf + lo, (size_t)(hi - lo));
+        if ((uint64_t)n < want && at + (uint64_t)n < end) ok = 0;   // the file ended before the range did
+        at += (uint64_t)n;
+    }
+    plat_aligned_free(buf);
+    plat_file_close(f);
+    if (!ok) return 0;
+    uint8_t d[32];
+    sha256_final(&h, d);
+    hex32(d, hex);
+    return 1;
 }
 
 // An entry whose bytes did not give its SHA-256 (RecompLauncher report 176349: "RomFS entry ... failed SHA-256", code
@@ -251,12 +292,26 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
     int cache = e.offset >= ROMFS_NUP_SIZE;
     const char *from = cache ? "the build's cache.bin" : "the .nup";
     char again[65];
-    sha_range(image, e.offset, e.size, again, 0);
-    rt_log("RomFS: entry %s (%.1f MiB, from %s) read with SHA-256 %s; the index says %s; read again: %s",
-           entry_name(e), e.size / 1048576.0, from, first, expected, again);
+    int direct = !cache && sha_range_direct(image_file, e.offset, e.size, again);   // from the disk itself
+    if (!direct) sha_range(image, e.offset, e.size, again, 0);
+    rt_log("RomFS: entry %s (%.1f MiB, from %s) read with SHA-256 %s; the index says %s; read again%s: %s",
+           entry_name(e), e.size / 1048576.0, from, first, expected, direct ? " from the disk, past the file cache" : "",
+           again);
     if (!strcmp(again, expected)) {
-        rt_log("RomFS: %s was read right the second time: one read of %s returned wrong bytes (the drive, its cable "
-               "or the memory); playing on", entry_name(e), from);
+        // Right on the disk: the game's own reads go through the file cache, so that path has to give the right bytes
+        // too before the game plays on with them (and the entry is recorded as verified). Pages left damaged in the
+        // cache would otherwise reach the game at every read of this file (the ninth audit's review of 0.4.3).
+        char cached[65];
+        if (direct) sha_range(image, e.offset, e.size, cached, 0);
+        if (direct && strcmp(cached, expected)) {
+            rt_log("RomFS: %s: the disk holds the right bytes (SHA-256 %s), a read through the file cache gives %s",
+                   entry_name(e), again, cached);
+            rt_fatal("RomFS entry %s failed SHA-256: the .nup on the drive is right, but the copy of it the system keeps "
+                     "in memory (its file cache) is damaged: restart the PC and play again; if it comes back, test the "
+                     "PC's memory", entry_name(e));
+        }
+        rt_log("RomFS: %s was read right the second time%s: one read of %s returned wrong bytes (the drive, its cable "
+               "or the memory); playing on", entry_name(e), direct ? ", from the disk" : "", from);
         return;
     }
     if (strcmp(again, first))
@@ -270,25 +325,91 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
              "changed, or the drive damaged it): copy the .nup again from your dump", entry_name(e));
 }
 
-static void verify_entry(uint64_t i) {
+// Hashes entry i and compares it with the index (verify_failed when it differs). Under the entry's stripe lock.
+static void hash_entry(uint64_t i, const char *how) {
+    Entry e = entry(i);
+    char expected[65], actual[65];
+    hex32(entry_hashes + i * 32, expected);
+    double t0 = now_s();
+    sha_range(image, e.offset, e.size, actual, 0);
+    if (strcmp(expected, actual)) verify_failed(e, expected, actual);
+    int64_t ns = (int64_t)((now_s() - t0) * 1e9);
+    int64_t total_ns = plat_add64(&verify_ns, ns), total = plat_add64(&verify_bytes, (int64_t)e.size);   // new totals
+    int64_t count = plat_add64(&verify_count, 1);
+    if (ns >= 100000000)
+        rt_log("RomFS: %s of %s (%.1f MiB) took %.0f ms; this run %lld entries, %.2f GiB in %.1f s", how,
+               entry_name(e), e.size / 1048576.0, ns / 1e6, (long long)count, total / 1073741824.0, total_ns / 1e9);
+}
+
+// An entry of VERIFY_ASYNC_MB MiB or more (default 32; TOTK_ROMFS_VERIFY_ASYNC_MB, 0 = none) is hashed by a thread of its
+// own below normal priority, while the game already reads it: its open does not wait. Hashed at its open, a movie of
+// 577 MiB held the thread that opened it for 5.8 s at 95 MiB/s, the picture and the sound with it (GitHub #99, Linux;
+// GitHub #71: 1 s on Windows), the first time each movie played after a build. A wrong hash still ends the game with
+// verify_failed's message, from that thread. entry_verified: 0 not yet, 1 verified, 2 waiting for the thread.
+#define VERIFY_QUEUE 256
+static uint64_t vq[VERIFY_QUEUE];
+static unsigned vq_head, vq_tail;
+static PlatMutex vq_lock = PLAT_MUTEX_INIT;
+static int vq_thread;
+
+static void verify_async_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+    for (;;) {
+        plat_mutex_lock(&vq_lock);
+        int have = vq_head != vq_tail;
+        uint64_t i = have ? vq[vq_head++ % VERIFY_QUEUE] : 0;
+        plat_mutex_unlock(&vq_lock);
+        if (!have) {
+            plat_sleep_ms(50);
+            continue;
+        }
+        PlatMutex *m = &verify_stripes[i % VERIFY_STRIPES];
+        plat_mutex_lock(m);
+        hash_entry(i, "background verification");
+        __atomic_store_n(&entry_verified[i], 1, __ATOMIC_RELEASE);
+        plat_mutex_unlock(m);
+        verified_save();
+    }
+}
+
+static uint64_t verify_async_min(void) {
+    static uint64_t min = UINT64_MAX;
+    if (min == UINT64_MAX) {
+        const char *mb = cfg_get("TOTK_ROMFS_VERIFY_ASYNC_MB");
+        uint64_t v = mb && *mb ? strtoull(mb, NULL, 10) : 32;
+        min = v ? v << 20 : UINT64_MAX - 1;   // 0: every entry at its open
+    }
+    return min;
+}
+
+// 1 when entry i was handed to the verifier thread (or already waits for it).
+static int verify_later(uint64_t i) {
+    if (entry(i).size < verify_async_min()) return 0;
+    uint8_t zero = 0;
+    if (!__atomic_compare_exchange_n(&entry_verified[i], &zero, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return 1;   // 1 (verified meanwhile) or 2 (waiting)
+    plat_mutex_lock(&vq_lock);
+    int full = vq_tail - vq_head >= VERIFY_QUEUE, started = vq_thread;
+    if (!full) vq[vq_tail++ % VERIFY_QUEUE] = i;
+    if (!full && !vq_thread) vq_thread = plat_thread_spawn(verify_async_main, NULL, "romfs verify", 0) ? 1 : -1;
+    int ok = !full && vq_thread > 0;
+    if (!ok && !full) vq_tail--;   // no thread: hashed at its open after all
+    plat_mutex_unlock(&vq_lock);
+    if (!started && vq_thread < 0) rt_log("RomFS: no thread for background verification; entries are hashed at their open");
+    if (!ok) __atomic_store_n(&entry_verified[i], 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+static void verify_entry(uint64_t i, int at_open) {
     need(i < file_count, "hash entry index");
     if (__atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE)) return;
+    if (at_open && verify_later(i)) return;
     PlatMutex *m = &verify_stripes[i % VERIFY_STRIPES];
     plat_mutex_lock(m);
     int fresh = 0;
     if (!entry_verified[i]) {
-        Entry e = entry(i);
-        char expected[65], actual[65];
-        hex32(entry_hashes + i * 32, expected);
-        double t0 = now_s();
-        sha_range(image, e.offset, e.size, actual, 0);
-        if (strcmp(expected, actual)) verify_failed(e, expected, actual);
-        int64_t ns = (int64_t)((now_s() - t0) * 1e9);
-        int64_t total_ns = plat_add64(&verify_ns, ns), total = plat_add64(&verify_bytes, (int64_t)e.size);   // new totals
-        int64_t count = plat_add64(&verify_count, 1);
-        if (ns >= 100000000)
-            rt_log("RomFS: first-open verification of %s (%.1f MiB) took %.0f ms; this run %lld entries, %.2f GiB in %.1f s",
-                   entry_name(e), e.size / 1048576.0, ns / 1e6, (long long)count, total / 1073741824.0, total_ns / 1e9);
+        hash_entry(i, "first-open verification");
         __atomic_store_n(&entry_verified[i], 1, __ATOMIC_RELEASE);
         fresh = 1;
     }
@@ -326,7 +447,7 @@ static void open_nup_storage(const char *dir) {
     if (mode && (!strcmp(mode, "full") || !strcmp(mode, "force"))) {
         sha_range(cache_image, 0, ROMFS_CACHE_SIZE, digest, 1);
         need(!strcmp(digest, ROMFS_CACHE_SHA256), "cache SHA-256");
-        for (uint64_t i = 0; i < file_count; i++) verify_entry(i);
+        for (uint64_t i = 0; i < file_count; i++) verify_entry(i, 0);
     }
     rt_log("RomFS NUP/cache mounted: %llu files; payload SHA-256 checked on first open; no full-image copy",
            (unsigned long long)file_count);
@@ -981,7 +1102,7 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     if (i == UINT64_MAX) return romfs_open_result(path, mode, out, FS_R_PATH_NOT_FOUND);
     uint32_t ov = overlay_slot(i);
 #ifdef ROMFS_NUP_MODE
-    if (!ov) verify_entry(i);
+    if (!ov) verify_entry(i, 1);
 #endif
     PlatFile *f = NULL;
     if (ov) {
