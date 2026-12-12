@@ -94,6 +94,14 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
    only for AGPL and proprietary code, credit what is ported). A setting to change or a feature to turn off may be
    offered to a player until the fix lands, never instead of it, and the problem stays open in `TASKS.md` until it is
    fixed.
+11. **No release while an issue persists** (the maintainer's rule since 2026-12-12: "se la issue persiste è un problema!
+   non possiamo fare uscire una release se la issue non è risolta. Dobbiamo trovare una nuova implementazione, dei test
+   nuovi"). Before a release every open issue and report is read again with its newest log. One that says a fixed problem
+   is still there, or that a version made something worse, stops the release: the last attempt was wrong, so look for the
+   cause again and write another implementation, with a new test that fails without it and passes with it. A likely
+   reason is not a cause: what no log, test or run proves stays open in `TASKS.md` and is not shipped as a fix, and what
+   works on players' hardware we do not have (a Radeon, Linux, a 4 GB card) is not changed on a guess (0.4.3 did that
+   on Radeon cards, GitHub #71).
 
 ## Layout
 
@@ -427,6 +435,12 @@ reopen the issue or write in it and it will be reopened (a reporter cannot alway
 closed). An issue fixed only in part stays open and the comment says what is left. Every report session closes the
 issues that are now solved, without asking (hard rule 6), so none stays open by oversight. A RecompLauncher report that is solved gets the same
 answer in the developer hub.
+
+**A finished task takes its logs with it** (the maintainer's rule since 2026-12-12). A new report's logs and screenshots
+go to `work/issue-logs/open/gh<number>` or `rl<report id>`. When the task is done and its issue closed, delete them, with
+the extracts and our own build and test logs made for it, and note in `LOG.md` what was freed; what they showed stays in
+`TASKS.md` or `plan&activity/research/`. Keep the logs of an issue that is still open or that another open task needs.
+Saves and their copies are never logs: they stay.
 
 ## Changelog and credits
 
