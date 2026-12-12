@@ -7,6 +7,21 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.4 (unreleased)
+
+### Graphics
+- The game no longer starts on a graphics card that cannot run it. On a laptop with an RTX 3050 Ti and an Intel chip it
+  took the Intel chip, which lacks a feature the game needs, and stopped with code 70. The chosen card was saved as a
+  number in Vulkan's list, and that list can be in another order for the launcher than for the game. The card is now
+  saved by its name (`gpu_name` in `hwaoi.ini`). A number saved before is read once more and becomes the name; when the
+  launcher and the game read it as two different cards it cannot be trusted, and the choice goes back to Automatic. The
+  game also asks every card for what it needs before it chooses one: when the chosen card cannot run it, or is not in
+  the PC any more, it goes on with the best one that can, and the log says so. Before, both ended the start. The
+  launcher and the in-game menu no longer list a card that cannot run the game, and the setup's check of the graphics
+  card says what is missing. Thanks to a player on RecompLauncher (2026-12-06). It needs the game built again by this
+  version. Not tried on such a laptop: checked here with an RTX 5070 Ti, an Intel chip and a software card that cannot
+  run the game.
+
 ## 0.4.3 (2026-12-12)
 
 ### Game

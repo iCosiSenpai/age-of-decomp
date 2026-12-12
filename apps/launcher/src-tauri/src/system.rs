@@ -1,18 +1,26 @@
 //! What the setup's "This PC" step shows: CPU (AVX2), memory, graphics cards through Vulkan, free disk space, the
 //! system language, and NUP files already on the PC.
 
+use ash::vk;
 use serde::Serialize;
+use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Gpu {
+    /// The place in this program's Vulkan list: only for a `gpu_index` a version up to 0.4.3 saved (see `vulkan`).
     pub index: u32,
     pub name: String,
+    /// The name the settings keep (`gpu_name`): the second card of the same name is "name (2)", as runtime/vk_card.h's
+    /// card_label writes it.
+    pub label: String,
     pub vendor: String,
     pub vram_gb: f64,
     pub discrete: bool,
-    /// The card's own Vulkan version is 1.3 or later: what the game needs (the loader's version says nothing of it).
-    pub vulkan13: bool,
+    /// 3 a dedicated card, 2 an integrated one, 1 anything else: what Automatic takes first (runtime/vk_card.h).
+    pub rank: u8,
+    /// What the game needs and this card's driver lacks; `None`: the card can run the game.
+    pub missing: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -44,7 +52,80 @@ fn avx2() -> bool {
     }
 }
 
-/// Graphics cards in the order the runtime numbers them (Vulkan physical devices), with the loader's version.
+/// What the game asks of a graphics card before it takes it (engine/source/runtime/vk_device.c card_lacks): Vulkan 1.3,
+/// these extensions, these features, and a queue for graphics and compute. Both sides change together; the test
+/// `the_game_asks_the_same` compares them.
+const EXTENSIONS: [&CStr; 4] = [
+    ash::khr::swapchain::NAME,
+    ash::khr::push_descriptor::NAME,
+    ash::ext::depth_clip_control::NAME,
+    ash::ext::external_memory_host::NAME,
+];
+
+/// The card's answer to each feature the game needs, by its Vulkan name and in the game's order.
+///
+/// # Safety
+/// `device` is one of `instance`'s, speaks Vulkan 1.3 and has `VK_EXT_depth_clip_control`.
+unsafe fn features(instance: &ash::Instance, device: vk::PhysicalDevice) -> [(&'static str, bool); 12] {
+    let mut clip = vk::PhysicalDeviceDepthClipControlFeaturesEXT::default();
+    let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
+    let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut f12).push_next(&mut f13).push_next(&mut clip);
+    // SAFETY: the caller's promise; the chain holds structures of Vulkan 1.3 and of that extension alone.
+    unsafe { instance.get_physical_device_features2(device, &mut all) };
+    let core = all.features;
+    let on = |b: vk::Bool32| b == vk::TRUE;
+    [
+        ("timelineSemaphore", on(f12.timeline_semaphore)),
+        ("dynamicRendering", on(f13.dynamic_rendering)),
+        ("synchronization2", on(f13.synchronization2)),
+        ("shaderStorageImageReadWithoutFormat", on(core.shader_storage_image_read_without_format)),
+        ("shaderStorageImageWriteWithoutFormat", on(core.shader_storage_image_write_without_format)),
+        ("depthClipControl", on(clip.depth_clip_control)),
+        ("shaderInt64", on(core.shader_int64)),
+        ("samplerAnisotropy", on(core.sampler_anisotropy)),
+        ("independentBlend", on(core.independent_blend)),
+        ("geometryShader", on(core.geometry_shader)),
+        ("textureCompressionBC", on(core.texture_compression_bc)),
+        ("drawIndirectFirstInstance", on(core.draw_indirect_first_instance)),
+    ]
+}
+
+/// What the game needs and the card lacks, `None` when it can run the game.
+///
+/// # Safety
+/// `device` is one of `instance`'s.
+unsafe fn missing(instance: &ash::Instance, device: vk::PhysicalDevice, api: u32) -> Option<String> {
+    if api < vk::API_VERSION_1_3 {
+        return Some("Vulkan 1.3".into());
+    }
+    // SAFETY: `device` is one of `instance`'s.
+    let have = unsafe { instance.enumerate_device_extension_properties(device) }.unwrap_or_default();
+    if let Some(name) = EXTENSIONS.iter().find(|n| !have.iter().any(|e| e.extension_name_as_c_str() == Ok(**n))) {
+        return Some(name.to_string_lossy().into_owned());
+    }
+    // SAFETY: Vulkan 1.3 and the extension were asked for above.
+    if let Some((name, _)) = unsafe { features(instance, device) }.iter().find(|(_, on)| !on) {
+        return Some((*name).into());
+    }
+    let both = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE;
+    // SAFETY: `device` is one of `instance`'s.
+    let queues = unsafe { instance.get_physical_device_queue_family_properties(device) };
+    (!queues.iter().any(|q| q.queue_flags.contains(both))).then(|| "VK_QUEUE_GRAPHICS_BIT".into())
+}
+
+/// The names the settings keep, for cards in this order (runtime/vk_card.h card_label).
+fn labels(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| match names[..i].iter().filter(|n| n.eq_ignore_ascii_case(name)).count() {
+            0 => name.clone(),
+            before => format!("{name} ({})", before + 1),
+        })
+        .collect()
+}
+
 /// The Vulkan loader's version and the graphics cards, read once a launcher run: a Vulkan instance loads every installed
 /// driver, the System page and each NVIDIA DLSS status asked for them again, and neither changes while the launcher runs.
 fn vulkan_once() -> &'static (Option<String>, Vec<Gpu>) {
@@ -57,6 +138,9 @@ pub fn gpus() -> Vec<Gpu> {
     vulkan_once().1.clone()
 }
 
+/// The order of the cards is this program's own: Windows' Vulkan loader sorts them by the order DXGI gives the program
+/// that asks, and drivers add layers that may change it, so the game can have them the other way round (RecompLauncher
+/// report 183797). The settings name a card, never number it.
 fn vulkan() -> (Option<String>, Vec<Gpu>) {
     // SAFETY: loading the system Vulkan loader; every call follows the Vulkan spec and the instance is destroyed.
     unsafe {
@@ -68,8 +152,8 @@ fn vulkan() -> (Option<String>, Vec<Gpu>) {
             ash::vk::api_version_minor(version),
             ash::vk::api_version_patch(version)
         );
-        let app = ash::vk::ApplicationInfo::default().api_version(ash::vk::API_VERSION_1_1);
-        let info = ash::vk::InstanceCreateInfo::default().application_info(&app);
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);   // as the game: its features are asked for
+        let info = vk::InstanceCreateInfo::default().application_info(&app);
         let Ok(instance) = entry.create_instance(&info, None) else { return (Some(ver), Vec::new()) };
         let mut gpus = Vec::new();
         if let Ok(devs) = instance.enumerate_physical_devices() {
@@ -78,7 +162,7 @@ fn vulkan() -> (Option<String>, Vec<Gpu>) {
                 let mem = instance.get_physical_device_memory_properties(*d);
                 let vram: u64 = mem.memory_heaps[..mem.memory_heap_count as usize]
                     .iter()
-                    .filter(|h| h.flags.contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL))
+                    .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
                     .map(|h| h.size)
                     .max()
                     .unwrap_or(0);
@@ -91,13 +175,23 @@ fn vulkan() -> (Option<String>, Vec<Gpu>) {
                 };
                 gpus.push(Gpu {
                     index: i as u32,
+                    label: name.clone(),
                     name,
                     vendor: vendor.into(),
                     vram_gb: vram as f64 / (1u64 << 30) as f64,
-                    discrete: props.device_type == ash::vk::PhysicalDeviceType::DISCRETE_GPU,
-                    vulkan13: props.api_version >= ash::vk::API_VERSION_1_3,
+                    discrete: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU,
+                    rank: match props.device_type {
+                        vk::PhysicalDeviceType::DISCRETE_GPU => 3,
+                        vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
+                        _ => 1,
+                    },
+                    missing: missing(&instance, *d, props.api_version),
                 });
             }
+        }
+        let names: Vec<String> = gpus.iter().map(|g| g.name.clone()).collect();
+        for (g, label) in gpus.iter_mut().zip(labels(&names)) {
+            g.label = label;
         }
         instance.destroy_instance(None);
         (Some(ver), gpus)
@@ -298,6 +392,35 @@ mod tests {
     #[ignore]
     fn this_pc() {
         println!("{:#?}", system_info());
+    }
+
+    #[test]
+    fn the_game_asks_the_same() {
+        let game = include_str!("../../../../engine/source/runtime/vk_device.c");
+        let cut = |from: &str, to: &str| {
+            let rest = game.split_once(from).expect(from).1;
+            rest.split_once(to).expect(to).0
+        };
+        // VK_KHR_SWAPCHAIN_EXTENSION_NAME is "VK_KHR_swapchain"
+        let wanted: Vec<String> = cut("k_required_ext[] = {", "}")
+            .split(',')
+            .map(|s| s.trim().strip_suffix("_EXTENSION_NAME").expect("an extension's name").to_string())
+            .collect();
+        let ours: Vec<String> = EXTENSIONS.iter().map(|n| n.to_string_lossy().to_uppercase()).collect();
+        assert_eq!(ours, wanted);
+        let body = cut("static const char *missing_feature(", "return NULL;");
+        let wanted: Vec<&str> = body.split("return \"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
+        let source = include_str!("system.rs");
+        let table = source.split_once("let on = |b: vk::Bool32|").unwrap().1.split_once("    ]").unwrap().0;
+        let ours: Vec<&str> = table.split("(\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
+        assert_eq!(ours, wanted);
+        assert_eq!(wanted.len(), 12);
+    }
+
+    #[test]
+    fn equal_cards_are_numbered_as_the_game_does() {
+        let names = ["RTX 5070 Ti", "Intel(R) Graphics", "rtx 5070 ti", "RTX 5070 Ti"].map(String::from);
+        assert_eq!(labels(&names), ["RTX 5070 Ti", "Intel(R) Graphics", "rtx 5070 ti (2)", "RTX 5070 Ti (3)"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../api';
   import { tr } from '../i18n.svelte';
+  import { gpuInUse } from '../gpus';
   import { app, catalog } from '../state.svelte';
   import Logo from '../components/Logo.svelte';
   import Icon from '../components/Icon.svelte';
@@ -14,12 +15,8 @@
   let built = $derived(status === 'complete');
   let engineChanged = $derived(built && (app.launcher?.game.engine_changed ?? false));
   let nupOk = $derived(app.launcher?.game.nup_present ?? false);
-  // The graphics card the game will use: the one chosen in Display, else a dedicated card before an integrated one.
-  let gpu = $derived.by(() => {
-    const gpus = app.system?.gpus ?? [];
-    const chosen = app.settings.gpu_index;
-    return (chosen ? gpus.find((g) => String(g.index) === chosen) : undefined) ?? gpus.find((g) => g.discrete) ?? gpus[0] ?? null;
-  });
+  // The graphics card the game will use: the one chosen in Display when it can run the game, else the best that can.
+  let gpu = $derived(gpuInUse(app.system?.gpus ?? [], app.settings));
   let quick = $derived(catalog.settings.filter((s) => ['output_res', 'fps_limit', 'fullscreen'].includes(s.key)));
   let starting = $state(false);
 
@@ -58,7 +55,11 @@
           <span class="chip warn"><Icon name="refresh" size={15} /> {tr('Rebuild available')}</span>
         {/if}
         <span class="chip"><Icon name="display" size={15} /> {(app.settings.output_res ?? 'auto') === 'auto' ? tr('Automatic') : app.settings.output_res} · {app.settings.fps_limit ?? '60'} FPS</span>
-        {#if gpu}<span class="chip"><Icon name="chip" size={15} /> {gpu.name}</span>{/if}
+        {#if gpu}
+          <span class="chip"><Icon name="chip" size={15} /> {gpu.label}</span>
+        {:else if app.system?.gpus.length}
+          <span class="chip err"><Icon name="warn" size={15} /> {tr('No graphics card here can run the game')}</span>
+        {/if}
       </div>
     </div>
   </div>

@@ -112,6 +112,22 @@ impl Launched {
     }
 }
 
+/// What the game is told of the graphics card its settings file asks for. A number (`gpu_index`, up to 0.4.3) is a place
+/// in the list of whoever saved it, the game's menu or this launcher: the game gets this launcher's reading of it, and
+/// takes it for a choice only when the two agree (runtime/vk_device.c cards_wanted). A game built by 0.4.3 or older finds
+/// a card by a part of its name and does not know "name (2)", the second of two equal cards: it gets the name alone.
+fn gpu_env(settings: &std::collections::BTreeMap<String, String>, older_game: bool,
+           cards: impl FnOnce() -> Vec<crate::system::Gpu>) -> Option<(&'static str, String)> {
+    if let Some(number) = settings.get(crate::settings::OLD_GPU) {
+        let card = cards().into_iter().nth(number.parse().ok()?)?;
+        return Some(("AOD_GPU_NUMBER_NAME", card.label));
+    }
+    let name = settings.get("gpu_name").filter(|_| older_game)?;
+    let (stem, rest) = name.rsplit_once(" (")?;
+    let digits = rest.strip_suffix(')')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| ("HWAOI_GPU_NAME", stem.to_string()))
+}
+
 pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&crate::nintendo::Handoff>,
               restart: bool, copy: Option<&Path>, dlss: Option<&Path>) -> Result<Launched, LaunchError> {
     let copy = copy.map(std::path::absolute).transpose().map_err(|e| LaunchError::Other(e.to_string()))?;
@@ -193,6 +209,8 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     if bigpicture {
         env.push(("HWAOI_FULLSCREEN", "1".into()));
     }
+    let older_game = crate::config::game_state(cfg, paths).engine_changed;
+    env.extend(gpu_env(&crate::settings::read(cfg, paths), older_game, crate::system::gpus));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -325,6 +343,24 @@ pub fn session_fps(log: &Path) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_game_is_told_which_card_a_number_is_here() {
+        let cards = || {
+            ["Intel(R) Graphics", "RTX 5070 Ti"].into_iter().zip(0..).map(|(name, index)| crate::system::Gpu {
+                index, name: name.into(), label: name.into(), vendor: String::new(), vram_gb: 0.0, discrete: false,
+                rank: 1, missing: None,
+            }).collect()
+        };
+        let of = |key: &str, value: &str, older| gpu_env(&[(key.to_string(), value.to_string())].into(), older, cards);
+        assert_eq!(of("gpu_index", "1", false), Some(("AOD_GPU_NUMBER_NAME", "RTX 5070 Ti".to_string())));
+        assert_eq!(of("gpu_index", "2", false), None);
+        assert_eq!(of("gpu_index", "x", true), None);
+        assert_eq!(of("gpu_name", "RTX 5070 Ti (2)", false), None);
+        assert_eq!(of("gpu_name", "RTX 5070 Ti (2)", true), Some(("HWAOI_GPU_NAME", "RTX 5070 Ti".to_string())));
+        assert_eq!(of("gpu_name", "RX 6800 XT (RADV NAVI21)", true), None);
+        assert_eq!(of("fov", "100", true), None);
+    }
 
     #[test]
     fn restart_only_on_its_code_after_a_few_seconds() {

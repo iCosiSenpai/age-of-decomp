@@ -113,8 +113,10 @@ class StorageImageTranslatorTests(unittest.TestCase):
 
 def device_fixture():
     source = (ROOT / "runtime/vk_device.c").read_text()
+    check = source.index("static const char *missing_feature(")   # what pick_device asks of each card, then create_device
     start = source.index("    const VkPhysicalDeviceFeatures *h = &c->f2.features;")
     end = source.index("    if (!c->fault.deviceFault)", start)
+    feature = source[check:source.index("\n}\n", check) + 3]
     actual = source[start:end]
     return r'''
 #include <vulkan/vulkan.h>
@@ -127,6 +129,7 @@ typedef struct { VkPhysicalDeviceFeatures2 f2; VkPhysicalDeviceVulkan12Features 
 static struct { struct { char deviceName[32]; } props; } g_vk;
 static char missing[128];
 #define rt_log(fmt,device,feature) ((void)(device),snprintf(missing,sizeof missing,"%s",feature))
+''' + feature + r'''
 static int accept(Chain *c) {
 ''' + actual + r'''
 free(c);return 1;

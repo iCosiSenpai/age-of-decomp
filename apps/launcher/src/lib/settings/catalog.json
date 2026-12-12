@@ -187,9 +187,9 @@
       ]
     },
     {
-      "key": "gpu_index", "section": "display", "group": "display", "kind": "dynamic", "source": "gpus", "restart": true,
+      "key": "gpu_name", "section": "display", "group": "display", "kind": "dynamic", "source": "gpus", "restart": true,
       "label": "Graphics card", "default": "",
-      "help": "Which graphics card runs the game. Automatic takes a dedicated card before an integrated one."
+      "help": "Which graphics card runs the game. Automatic takes a dedicated card before an integrated one. A card that cannot run the game is not listed."
     },
     {
       "key": "device_profile", "section": "display", "group": "display", "kind": "choice", "restart": true, "advanced": true,
