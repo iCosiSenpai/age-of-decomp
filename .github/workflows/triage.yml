@@ -2,7 +2,8 @@ name: triage
 
 # Labels and one-time notes for new issues and pull requests (.github/scripts/triage.js): issue forms → recomplauncher,
 # windows, linux, steam-deck; a reminder when game files, keys or saves are posted; a request for a missing version or
-# log (needs-info, removed once the issue is edited with them); pull request labels from the changed paths.
+# log (needs-info, also set by hand when a log is asked for in a comment; removed once the issue is edited with them or
+# its reporter writes a comment, so that stale.yml closes no answered issue); pull request labels from the changed paths.
 # The script is the default branch's, run with the API only: the pull request's code is never checked out or run here.
 # Pull requests use `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub's default policy blocks
 # pull_request_target in public repositories (the run does not start: "startup_failure"). The token of a pull request
@@ -12,6 +13,8 @@ name: triage
 on:
   issues:
     types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
@@ -20,6 +23,7 @@ permissions:
 
 jobs:
   triage:
+    if: github.event_name != 'issue_comment' || contains(github.event.issue.labels.*.name, 'needs-info')
     runs-on: ubuntu-latest
     permissions:
       contents: read
