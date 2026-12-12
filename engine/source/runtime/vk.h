@@ -333,6 +333,17 @@ void vk_mem_census(uint64_t frame);               // at each present: pool censu
 // VRAM in use and its budget, summed over the DEVICE_LOCAL heaps. exact 1: VK_EXT_memory_budget (the whole process),
 // 0: this allocator's own allocations against the heap sizes. 0 when unknown.
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
+uint64_t vk_mem_test_limit(const char *name);     // a test switch "<MiB>@<frame>" in bytes, UINT64_MAX while it does not hold
+// Memory runs short (vk_memory.c "whole mirrors given back"). Every allocation that can be made while the game plays hands
+// its result to vk_mem_refused, which returns it: a refused one asks for the whole mirrors' memory.
+VkResult vk_mem_refused(VkResult r);
+int vk_mem_refused_here(void);           // 1 when an allocation of this thread was refused since the last call
+int vk_mem_back_wanted(void);            // one was refused and there is a whole mirror to give back
+void vk_mem_give_back(const char *why);  // no recorded command may name a mirror, and the GPU must be done with all that did
+int vk_mem_make_room(void);              // not for the thread that records: 1 when the allocation may be tried again
+void vk_exec_draw_buffer_gone(VkBuffer buf);   // vk_exec_draw.c: the buffer is about to be destroyed
+int vk_sync_hold(uint32_t ms);           // vk_sync.c: no submission is recorded until vk_sync_release; 0 after ms of waiting
+void vk_sync_release(void);
 // VRAM headroom (vk_headroom.c): the VMA callbacks that see new device memory, and the thread that allocates the next
 // block of each memory type in use ahead of the render thread.
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void);
@@ -362,6 +373,7 @@ int vk_fix_zero(void);
 VkCommandBuffer vk_upload_begin(void);
 void vk_upload_end(void);
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
+void *vk_staging_try(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);   // NULL where vk_staging ends the game
 uint64_t vk_upload_flush(int wait);
 // Upload batch figures since the previous call (the perf line): GPU time of the timed ones, batches submitted, time
 // threads waited in vk_upload_flush(1), bytes of staging allocated.

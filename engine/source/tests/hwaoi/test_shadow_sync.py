@@ -45,7 +45,7 @@ def source(mutation=None):
     if mutation == "no-sync":       # a region asked once is never asked again
         code = code.replace("if (snap_at[r] == epoch) { r++; continue; }", "if (snap_at[r]) { r++; continue; }", 1)
     if mutation == "own-writes":    # up to 0.4.3: the bytes the same part writes later are left out
-        code = code.replace(" && spend[i].part != spend_part) {", ") {", 1)
+        code = code.replace(" && spend[i].part != spend_part && ", " && ", 1)
     return r'''
 #include <stdint.h>
 #include <stdlib.h>

@@ -580,6 +580,16 @@ uint64_t vk_sync_submit_record(VkSyncRecordFn record, void *context, uint64_t su
     return fence;
 }
 
+int vk_sync_hold(uint32_t ms) {
+    for (uint64_t t0 = kern_now_ns(); !plat_mutex_trylock(&sub_lock);) {
+        if (kern_now_ns() - t0 >= (uint64_t)ms * 1000000u) return 0;
+        plat_sleep_ms(1);
+    }
+    return 1;
+}
+
+void vk_sync_release(void) { plat_mutex_unlock(&sub_lock); }
+
 typedef struct { const uint64_t *handles; int n; } ReplayHandles;
 
 static int record_handles(VkCommandBuffer cb, uint64_t fence, uint64_t submitted_ticks, void *context) {

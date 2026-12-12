@@ -104,6 +104,8 @@ typedef struct PoolRec {
     uint8_t staged;
     uint8_t blank;                     // replay: the staged mirror is new, zeros go in before its first copies
     uint8_t gone;                      // pool_lock: finalized, its guest memory is the game's again
+    uint32_t back_part;                // replay: guest memory has the GPU's writes up to this part (stage_settle)
+    uint8_t held, orphan;              // pool_lock: vk_mem_give_back works on it; finalized meanwhile, it lets it go
 } PoolRec;
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
@@ -116,6 +118,7 @@ static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
 static void mirror_retiring(PoolRec *r);  // vk_pool_fini: kept until mirror_retire (or vk_mem_shutdown)
 static void mirror_retire(void *arg);    // completion thread: destroys a finalized mirrored pool's record
+static void pool_let_go(VkCtx *c, PoolRec *r);
 static void grow(void **arr, int *cap, size_t elem);
 
 static PlatMutex pool_lock = PLAT_MUTEX_INIT;
@@ -179,11 +182,11 @@ static int import_span(const PoolRec *r, const VkMemSpan *sp, uint64_t *off) {
 // larger than that is imported in parts (import_pool) and gets a partial mirror (mirror_create). NVIDIA's drivers up to
 // 590 say 4 GiB less 2 MiB, 595 and newer no limit. TOTK_IMPORT_PART_MB=<n> (a test switch) takes n MiB instead, and 0
 // no limit, as up to 0.4.1.
-// AMD's drivers say 2 GiB on Windows, yet up to 0.4.1 they imported the game's 4.6 GiB pool whole and gave it a whole
-// mirror on every Radeon that played; split, as 0.4.2 did there, the pool got a partial mirror of 64 KiB pages instead,
-// and an RX 6750 XT had twice the frames of 50 ms or more (GitHub #71: 13.5 in 1000 against 6.2 with 0.4.1). The parts
-// are for NVIDIA's drivers, which keep a larger host import only modulo 4 GiB (GitHub #94, #26), so a Radeon imports and
-// mirrors the pool whole again; a whole mirror the driver refuses still gets a partial one (mirror_create).
+// AMD's drivers say 2 GiB on Windows, and the same holds for them. 0.4.3 took no limit there, so that a Radeon imported
+// and mirrored the game's pool whole again as up to 0.4.1, and an RX 6750 XT stopped with every allocation refused
+// (GitHub #71). In each of the player's eight logs with the whole mirror (0.4.1 and 0.4.3) the driver's budget for the
+// game falls from 11,474 MiB to about 6,000, in seven of them to what the game has in use; in the four with the parts and
+// the partial mirror (0.4.2, 250,000 frames) it stays at 11,474.
 static uint64_t import_limit(VkCtx *c) {
     const char *e = cfg_get("TOTK_IMPORT_PART_MB");
     if (e && *e) {
@@ -193,7 +196,6 @@ static uint64_t import_limit(VkCtx *c) {
     VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
-    if (p2.properties.vendorID == 0x1002) return UINT64_MAX;   // AMD: see above
     return m3.maxMemoryAllocationSize ? m3.maxMemoryAllocationSize : UINT64_MAX;
 }
 
@@ -530,8 +532,16 @@ void vk_pool_fini(pool_t *p) {
         vk_queue_unlock();
     }
     vk_mem_collect();
-    // A mirrored pool's record and buffers outlive the submission being recorded, whose sync copies and write-backs may
-    // name them (the game frees a pool only once the GPU is done with it, but its CPU writes may still be queued).
+    plat_mutex_lock(&pool_lock);
+    int held = r->held;
+    r->orphan = 1;
+    plat_mutex_unlock(&pool_lock);
+    if (!held) pool_let_go(c, r);
+}
+
+// A mirrored pool's record and buffers outlive the submission being recorded, whose sync copies and write-backs may
+// name them (the game frees a pool only once the GPU is done with it, but its CPU writes may still be queued).
+static void pool_let_go(VkCtx *c, PoolRec *r) {
     if (r->mbuf) mirror_retiring(r), vk_completion_add(vk_sync_issued() + 1, mirror_retire, r);
     else destroy_rec(c, r);
 }
@@ -894,6 +904,15 @@ void vk_mem_census(uint64_t frame) {
     window_start = frame;
 }
 
+// <MiB>@<frame> of a test switch, in bytes: UINT64_MAX before that frame and without the switch.
+uint64_t vk_mem_test_limit(const char *name) {
+    const char *e = cfg_get(name);
+    unsigned long long mb, frame = 0;
+    if (!e || sscanf(e, "%llu@%llu", &mb, &frame) < 1 || __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) < frame)
+        return UINT64_MAX;
+    return (uint64_t)mb << 20;
+}
+
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
     VkCtx *c = vk_ctx();
     *used = *budget = 0, *exact = 0;
@@ -907,6 +926,10 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
             if (p2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
                 *used += b.heapUsage[h], *budget += b.heapBudget[h];
         *exact = 1;
+        // TOTK_VRAM_BUDGET=<MiB>@<frame> (a test switch): from that frame on the budget is that much at most and no less
+        // than what is in use, as an RX 6750 XT's driver reported it beside a whole mirror (GitHub #71).
+        uint64_t most = vk_mem_test_limit("TOTK_VRAM_BUDGET");
+        if (most < *budget) *budget = most > *used ? most : *used;
         return *budget != 0;
     }
     VmaBudget vb[VK_MAX_MEMORY_HEAPS];
@@ -1580,7 +1603,7 @@ static void shadow_forget(PoolRec *r) {
 // (spend from index i on).
 static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b, int i) {
     for (; i < nspend; i++)
-        if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part) {
+        if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part && (int32_t)(spend[i].part - r->back_part) > 0) {
             if (spend[i].lo > a) shadow_copy(r, a, spend[i].lo, i + 1);
             if (spend[i].hi < b) shadow_copy(r, spend[i].hi, b, i + 1);
             return;
@@ -1850,6 +1873,7 @@ static int mirror_uma;                // device-local memory is the system's own
 static int mirror_gap = 2;             // pre-snap: hot pools at most this many 2 MiB regions apart share one query
 static PoolRec **mlist;                // pool_lock: mirrored pools by import_lo
 static int nm, mcap;
+static volatile int32_t n_whole;       // whole mirrors of WHOLE_LARGE or more, which can be given back
 static uint32_t msub;                  // replay: number of the submission being recorded
 static uint32_t mepoch;                // replay: its write-watch snapshot epoch (vk_texture_epoch)
 typedef struct { PoolRec *r; uint64_t off, size; } MRange;
@@ -2087,9 +2111,8 @@ static void stage_give_back(StageChunk *k, int dir) {
     free(k);
 }
 
-// Completion thread, the submission's first callback: what its GPU wrote into staged mirrors goes into guest memory.
-static void stage_done(void *arg) {
-    StageJob *j = arg;
+// What the GPU wrote into staged mirrors goes into guest memory; the GPU is done with it.
+static void stage_bring(StageJob *j) {
     for (const StageChunk *k = j->chunks[STAGE_DOWN]; k; k = k->next)
         vmaInvalidateAllocation(vk_ctx()->vma, k->alloc, 0, k->used);   // a no-op on coherent memory
     for (int i = 0; i < j->n; i++) {
@@ -2102,10 +2125,26 @@ static void stage_done(void *arg) {
         }
         plat_mutex_unlock_shared(&pool_lock);
     }
+    j->n = 0;
+}
+
+static void stage_done(void *arg) {   // completion thread, the submission's first callback
+    StageJob *j = arg;
+    stage_bring(j);
     for (int dir = 0; dir < 2; dir++)
         for (StageChunk *k = j->chunks[dir], *next; k; k = next) next = k->next, stage_give_back(k, dir);
     free(j->back);
     free(j);
+}
+
+// A whole mirror that was all pool r had is about to go (vk_mem_give_back), the GPU done with everything submitted: guest
+// memory gets what it wrote, the parts sent of the submission being recorded included, whose callback is still to come.
+// The copies that follow take guest memory's bytes there, although those writes are not reported yet (spend).
+static void stage_settle(PoolRec *r) {
+    vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);   // the callbacks of the submissions before
+    if (stage_job && stage_fence == vk_sync_issued() + 1) stage_bring(stage_job);
+    r->back_part = spend_part - 1;
+    r->blank = 0;
 }
 
 // Records the regions gathered for stage_from; to_mirror: out of it, else into it.
@@ -2139,7 +2178,7 @@ static uint64_t stage_take(VkCommandBuffer cb, const PoolRec *r, int dir, uint64
 // from index i on).
 static void staged_copy(VkCommandBuffer cb, const PoolRec *r, uint64_t a, uint64_t b, int i, int *rec) {
     for (; i < nspend; i++)
-        if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part) {
+        if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part && (int32_t)(spend[i].part - r->back_part) > 0) {
             if (spend[i].lo > a) staged_copy(cb, r, a, spend[i].lo, i + 1, rec);
             if (spend[i].hi < b) staged_copy(cb, r, spend[i].hi, b, i + 1, rec);
             return;
@@ -2432,8 +2471,8 @@ static int partial_available(VkCtx *c) {
     return 1;
 }
 
-// The bytes partial pools may keep resident: what the VRAM budget leaves beside a whole mirror's headroom, with the
-// pages already resident (they are in `used`).
+// The bytes partial pools may keep resident: what the VRAM budget leaves beside an eighth of it, with the pages already
+// resident (they are in `used`).
 static uint64_t partial_room(void) {
     const char *mb = cfg_get("TOTK_PARTIAL_MB");
     if (mb && *mb) return strtoull(mb, NULL, 10) << 20;
@@ -2443,10 +2482,12 @@ static uint64_t partial_room(void) {
     return (used + budget / 8 < budget ? budget - used - budget / 8 : 0) + have;
 }
 
-static int partial_create(PoolRec *r, uint64_t n, const char *why) {
+// least: room it gets in any case (a whole mirror just given back leaves more than the budget says at that moment).
+static int partial_create(PoolRec *r, uint64_t n, const char *why, uint64_t least) {
     VkCtx *c = vk_ctx();
     if (!partial_available(c)) return 0;
     uint64_t room = partial_room();
+    if (room < least) room = least;
     if (room < (64ull << 20)) {
         rt_log("mem: pool %#llx+%#llx: no partial mirror either, %.0f MiB of VRAM room", (unsigned long long)r->lo,
                (unsigned long long)r->size, room / 1048576.0);
@@ -2784,6 +2825,16 @@ static int mirror_commit_room(uint64_t bytes, double *available_mb) {
 #endif
 }
 
+// A whole mirror leaves this much of the budget free: the game's textures, its render targets, an upscaler and generated
+// frames come after it. Up to 0.4.3 an eighth of the budget was enough, so an 8 GB card gave 4.7 GB to the mirror, and two
+// players' RTX 5060 ran out of video memory later (frame generation refused for it, RecompLauncher 201388 and 188713).
+#define WHOLE_ROOM (3ull << 30)
+#define WHOLE_LARGE (64ull << 20)      // a mirror of this size or more: what is said about whole mirrors is about these
+static int whole_fits(uint64_t used, uint64_t n, uint64_t budget) {
+    uint64_t room = n >= WHOLE_LARGE && budget / 8 < WHOLE_ROOM ? WHOLE_ROOM : budget / 8;
+    return used <= budget && n <= budget - used && room <= budget - used - n;
+}
+
 static void mirror_decide(PoolRec *r) {
     VkCtx *c = vk_ctx();
     uint64_t n = r->import_hi - r->import_lo;
@@ -2819,8 +2870,8 @@ static void mirror_decide(PoolRec *r) {
     else if (n > limit)
         snprintf(why, sizeof why, "its %.1f MiB mirror would be one allocation larger than the device's largest "
                  "(%.0f MiB)", n / 1048576.0, limit / 1048576.0);
-    else if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget)
-        snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
+    else if (vk_mem_vram(&used, &budget, &exact) && !whole_fits(used, n, budget))
+        snprintf(why, sizeof why, "its %.1f MiB mirror leaves too little of the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
     else if (!mirror_commit_room(n, &commit_available))
         snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth counted below 95 %% of the limit); a %.0f MiB "
@@ -2833,7 +2884,7 @@ static void mirror_decide(PoolRec *r) {
     plat_mutex_unlock(&gen_lock);
     if (untracked) return refuse(r, MR_UNTRACKED, "its range is not write-watched");
     if (*why) {
-        if (partial_create(r, n, why)) return;
+        if (partial_create(r, n, why, 0)) return;
         char also[256];
         snprintf(also, sizeof also, "%s; using the existing host import", why);
         return refuse(r, MR_BUDGET, also);
@@ -2849,7 +2900,7 @@ static void mirror_decide(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         // A driver that refuses one allocation this large (over its largest, or its memory in pieces) may still take
         // the partial mirror's 64 KiB pages: a pool that would have had a whole mirror keeps most of its speed.
-        if (partial_create(r, n, why)) return;
+        if (partial_create(r, n, why, 0)) return;
         return refuse(r, MR_ALLOC, why);
     }
     mlist_add(r);
@@ -2857,6 +2908,7 @@ static void mirror_decide(PoolRec *r) {
     r->mstate = MS_ON;
     plat_inc64(&m_live_n);
     plat_add64(&m_live_bytes, (int64_t)n);
+    if (n >= WHOLE_LARGE) plat_inc32(&n_whole);
     if (r->staged) {
         r->staged = ST_ON;
         staged_first(r);
@@ -2886,6 +2938,108 @@ static void partial_refused(PoolRec *r, VkMemSpan *sp) {
     own_buffer(r, sp);
 }
 
+// ---------------------------------------------------------------- whole mirrors given back (GitHub #71)
+// A whole mirror holds 4.7 to 5.3 GB of video memory, and on Windows as much of the system's commit, for the few hundred
+// MiB of it that the GPU reads. When memory runs short it is the first thing to go: a partial mirror takes its place. On
+// an RX 6750 XT with 0.4.3 the driver refused every allocation in the end, a staging buffer of 43 KB included, and the
+// game stopped while the mirror kept its 5.3 GB. They go when
+// - an allocation is refused (vk_mem_refused). The replay gives them back between two commands and runs the command that
+//   got no memory once more (vk_exec.c give_back); another thread does it itself (vk_mem_make_room);
+// - the budget has had less than WHOLE_LEFT left for a second, or Windows' commit less than WHOLE_COMMIT_MB: asked at a
+//   submission's start, before anything is refused (whole_crowded).
+#define WHOLE_LEFT (256ull << 20)
+#define WHOLE_COMMIT_MB 1024.0
+#define WHOLE_ASK_NS 250000000ull      // how often whole_crowded asks; WHOLE_ASKS times in a row
+#define WHOLE_ASKS 5
+static volatile int32_t back_wanted;   // an allocation was refused and a whole mirror can go
+static _Thread_local int refused_here; // an allocation of this thread was refused since it last asked
+
+VkResult vk_mem_refused(VkResult r) {
+    if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) return r;
+    refused_here = 1;
+    if (__atomic_load_n(&n_whole, __ATOMIC_ACQUIRE) > 0) __atomic_store_n(&back_wanted, 1, __ATOMIC_RELEASE);
+    return r;
+}
+
+int vk_mem_refused_here(void) {
+    int was = refused_here;
+    refused_here = 0;
+    return was;
+}
+
+int vk_mem_back_wanted(void) { return __atomic_load_n(&back_wanted, __ATOMIC_ACQUIRE); }
+
+// Replay thread, at a submission's start: why the whole mirrors have to go, NULL while they can stay.
+static const char *whole_crowded(void) {
+    static uint64_t next;
+    static int tight;
+    if (__atomic_load_n(&n_whole, __ATOMIC_ACQUIRE) <= 0) return tight = 0, NULL;
+    if (vk_mem_back_wanted()) return "the driver refused an allocation";
+    uint64_t now = kern_now_ns(), used, budget;
+    if (now < next) return NULL;
+    next = now + WHOLE_ASK_NS;
+    int exact, vram = vk_mem_vram(&used, &budget, &exact) && exact && used + WHOLE_LEFT > budget, commit = 0;
+#ifdef _WIN32
+    double proc, commit_used, commit_limit;
+    plat_commit_info(&proc, &commit_used, &commit_limit);
+    commit = isfinite(commit_limit) && commit_limit > 0 && commit_limit - commit_used < WHOLE_COMMIT_MB;
+#endif
+    if (!vram && !commit) return tight = 0, NULL;
+    if (++tight < WHOLE_ASKS) return NULL;
+    tight = 0;
+    return vram ? "the VRAM budget is used up" : "the system's commit is nearly used up";
+}
+
+// Every whole mirror becomes a partial one; where there can be none its pool is read from the imported buffer. Nothing
+// recorded may name a mirror any more and the GPU must be done with all that did; what it wrote into them is then in the
+// imported buffers, which every submission's end (vk_mem_mirror_end) copies it to, or goes to guest memory (stage_settle).
+void vk_mem_give_back(const char *why) {
+    VkCtx *c = vk_ctx();
+    for (;;) {
+        PoolRec *r = NULL;
+        plat_mutex_lock(&pool_lock);
+        for (int i = 0; i < nm && !r; i++)
+            if (!mlist[i]->partial && mlist[i]->import_hi - mlist[i]->import_lo >= WHOLE_LARGE) r = mlist[i];
+        if (r) mirror_forget(r), r->mstate = MS_REFUSED, r->held = 1;
+        plat_mutex_unlock(&pool_lock);
+        if (!r) break;
+        uint64_t n = r->import_hi - r->import_lo;
+        if (r->staged) stage_settle(r);
+        vk_exec_draw_buffer_gone(r->mbuf);
+        vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
+        r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
+        rt_log("mem: pool %#llx+%#llx: its whole mirror of %.1f MiB is given back: %s", (unsigned long long)r->lo,
+               (unsigned long long)r->size, n / 1048576.0, why);
+        if (!partial_create(r, n, why, n / 4)) {
+            refuse(r, MR_BUDGET, why);
+            if (r->staged) shadow_late(r, "no partial mirror for it");
+        }
+        plat_mutex_lock(&pool_lock);
+        int gone = r->orphan;
+        r->held = 0;
+        if (gone && r->mstate == MS_ON) mirror_forget(r);
+        plat_mutex_unlock(&pool_lock);
+        if (gone) pool_let_go(c, r);
+    }
+    __atomic_store_n(&back_wanted, 0, __ATOMIC_RELEASE);
+}
+
+// Any thread but the one that records a submission: an allocation was refused, and 1 says that memory was given back for
+// it. The caller may hold locks the replay waits for, so the wait for it to be between two submissions has an end.
+int vk_mem_make_room(void) {
+    if (!vk_mem_back_wanted() || vk_exec_recording_fence() || !vk_sync_hold(2000)) return 0;
+    VkCtx *c = vk_ctx();
+    int had = vk_mem_back_wanted();
+    if (had) {
+        vk_queue_lock();
+        vkQueueWaitIdle(c->gfx_queue);
+        vk_queue_unlock();
+        vk_mem_give_back("the driver refused an allocation");
+    }
+    vk_sync_release();
+    return 1;
+}
+
 static void mirror_forget(PoolRec *r) {
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < nm; i++)
@@ -2894,6 +3048,7 @@ static void mirror_forget(PoolRec *r) {
             nm--;
             plat_dec64(&m_live_n);
             if (!r->partial) plat_add64(&m_live_bytes, -(int64_t)(r->import_hi - r->import_lo));
+            if (!r->partial && r->import_hi - r->import_lo >= WHOLE_LARGE) plat_dec32(&n_whole);
             break;
         }
     if (r->partial) partial_forget(r);
@@ -3103,6 +3258,13 @@ void vk_mem_mirror_begin(void) {
         freeze_pass();
         plat_mutex_unlock(&gen_lock);
         return;
+    }
+    const char *why = whole_crowded();
+    if (why) {   // nothing of this submission is recorded yet, and the earlier ones have copied back what they wrote
+        vk_queue_lock();
+        vkQueueWaitIdle(vk_ctx()->gfx_queue);
+        vk_queue_unlock();
+        vk_mem_give_back(why);
     }
     uint64_t t0 = qpc();
     uint32_t prev = msub;
@@ -3618,9 +3780,17 @@ void vk_upload_end(void) { plat_rmutex_unlock(&cmd_lock); }
 #define STG_BLOCK (64ull << 20)
 #define STG_MIN_BLOCKS 2
 static VmaPool stg_pool;
+static _Thread_local VkResult staging_error;
 static int stg_pool_tried;
 
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
+    void *p = vk_staging_try(size, buf, alloc);
+    while (!p && vk_mem_make_room()) p = vk_staging_try(size, buf, alloc);
+    if (!p) rt_fatal("vk: staging buffer of %llu bytes failed (%d)", (unsigned long long)size, (int)staging_error);
+    return p;
+}
+
+void *vk_staging_try(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size ? size : 16,
                              .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -3658,7 +3828,10 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
         aci.pool = NULL;
         r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
     }
-    if (r != VK_SUCCESS) rt_fatal("vk: staging buffer of %llu bytes failed (%d)", (unsigned long long)size, (int)r);
+    if (r != VK_SUCCESS) {
+        staging_error = vk_mem_refused(r);
+        return NULL;
+    }
     plat_add64(&up_bytes, (int64_t)bi.size);
     *buf = b;
     if (alloc) *alloc = a;   // the caller destroys it (vmaDestroyBuffer) after vk_upload_flush(1)
@@ -3802,6 +3975,7 @@ void vk_mem_shutdown(void) {
     pool_index.n = 0;
     nm = npend = nwbl = 0;   // mirrors went with their pools
     stage_shutdown(c);
+    n_whole = back_wanted = 0;
     for (int i = 0; i < npfree; i++) vmaFreeMemory(c->vma, pfree[i].a);   // partial mirrors' unbound pages
     npfree = nppend = npl = 0;
     if (psem) vkDestroySemaphore(c->device, psem, NULL);

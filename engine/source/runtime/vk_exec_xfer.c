@@ -495,6 +495,7 @@ static int copy_depth_stencil(VkExec *ex, const p_copy_t2t *p) {
         p->src->L.size > UINT64_MAX - sa || p->dst->L.size > UINT64_MAX - da)
         depth_copy_fail(p, "invalid guest storage");
     const VkTexImage *si = vk_texture_get(p->src), *di = vk_texture_get(p->dst);
+    if ((!si || !di) && vk_exec_no_memory()) return 1;   // an image got no memory: the copy is made again, or left out
     Sub s, d;
     if (!depth_copy_sub(p->src, &p->sv, p->has_sv, &p->sr, si, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &s) ||
         !depth_copy_sub(p->dst, &p->dv, p->has_dv, &p->dr, di, VK_IMAGE_USAGE_TRANSFER_DST_BIT, &d))
@@ -741,7 +742,7 @@ static int stage_source(VkExec *ex, const Sub *s, VkImage *image, VkImageSubreso
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VkImage tmp;
     VmaAllocation alloc;
-    if (vmaCreateImage(vk_ctx()->vma, &ci, &ai, &tmp, &alloc, NULL) != VK_SUCCESS) return 0;
+    if (vk_mem_refused(vmaCreateImage(vk_ctx()->vma, &ci, &ai, &tmp, &alloc, NULL)) != VK_SUCCESS) return 0;
     VkImageSubresourceLayers tl = {sl.aspectMask, 0, 0, sl.layerCount};
     VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                 .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,

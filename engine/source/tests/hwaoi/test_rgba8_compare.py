@@ -69,6 +69,7 @@ void vmaDestroyImage(VmaAllocator allocator,VkImage image,VmaAllocation allocati
 VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice device,VkImageView view,const VkAllocationCallbacks *allocator) {
     (void)device;(void)view;(void)allocator;destroyed_views++;
 }
+VkResult vk_mem_refused(VkResult r) {return r;}
 VkCommandBuffer vk_upload_begin(void) {CHECK(!upload_step);upload_step=1;return (VkCommandBuffer)(uintptr_t)333;}
 void *vk_staging(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation) {
     CHECK(upload_step==1 && size<=sizeof staged && !allocation);*buffer=(VkBuffer)(uintptr_t)444;return staged;

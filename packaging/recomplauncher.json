@@ -2135,7 +2135,7 @@
     {
       "id": "memory",
       "label": "Memory for the game's graphics data",
-      "help": "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it; on a graphics card with too little video memory for the whole block, such as a 6 GB card, only the parts the game is using go there. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.",
+      "help": "Where the game's 4.6 GB block of graphics data (vertices, constants, buffers) is kept. Video memory is much faster on a dedicated graphics card, but on Windows it also counts against the memory that RAM and the page file share. Automatic uses video memory when Windows has room for it; on a graphics card with too little video memory for the whole block and the rest of the game, such as one of 6 or 8 GB, only the parts the game is using go there. If the game runs at only a few frames per second on a PC with 16 GB of RAM, choose Video memory.",
       "group": "Performance",
       "choices": [
         {
@@ -2216,7 +2216,7 @@
     {
       "id": "small_memory_pools",
       "label": "Smaller video memory blocks",
-      "help": "Takes video memory 128 MB at a time instead of 256: less is held unused.",
+      "help": "Takes video memory 128 MB at a time instead of 256: less is held unused. Radeon cards on Windows take 256 MB at a time in any case, which runs smoother on them.",
       "group": "Performance",
       "choices": [
         {

@@ -11,7 +11,8 @@ for byte, the last write to each byte in order, the ones the CPU made to bytes t
 included; at the end guest memory does too. Also: a new mirror starts with zeros
 where nothing was ever written, the chunks are reused and given back, a pool finalized meanwhile gets no bytes and its
 memory is not read any more, a pool that gets no mirror has shadow storage with its bytes in place, one with a partial
-mirror gets that only for an access its pages cannot hold, and leaving out the pending ranges' rule makes the check fail.
+mirror gets that only for an access its pages cannot hold, a mirror given back in the middle of a submission (GitHub #71)
+loses no write of the GPU's, and leaving out any of these rules makes the check fail.
 No GPU or game is needed.
 """
 from pathlib import Path
@@ -46,12 +47,18 @@ def source(mutation=None):
     code += "\n".join(function(m, n) for n in (
         "static int copy_ranges(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "void vk_gpu_written(", "static void mirror_create(",
         "static void own_buffer(", "static void partial_refused("))
+    plain = code
     if mutation == "pending":     # the bytes of GPU writes on their way are no longer left out
-        code = code.replace("if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part) {", "if (0) {", 1)
+        code = code.replace("if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part && (int32_t)(spend[i].part - r->back_part) > 0) {", "if (0) {", 1)
     if mutation == "own-writes":  # up to 0.4.3: the bytes the same submission writes later are left out as well
-        code = code.replace(" && spend[i].part != spend_part) {", ") {", 1)
+        code = code.replace(" && spend[i].part != spend_part && ", " && ", 1)
     if mutation == "late-data":   # the GPU's bytes reach guest memory after the write was reported
         code = code.replace("vk_completion_add(fence, stage_done, stage_job);", "late_job = stage_job;", 1)
+    if mutation == "settled":     # after a give-back the copies still leave out what guest memory has got
+        code = code.replace(" && (int32_t)(spend[i].part - r->back_part) > 0) {", ") {", 1)
+    if mutation == "no-settle":   # the parts sent of the submission being recorded are not brought back
+        code = code.replace("if (stage_job && stage_fence == vk_sync_issued() + 1) stage_bring(stage_job);", "", 1)
+    assert mutation is None or code != plain, mutation
     return r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -156,8 +163,9 @@ VkCommandBuffer vk_upload_begin(void) {return (VkCommandBuffer)(void *)&upload;}
 void vk_upload_end(void) {}
 static void run(Cmd *c);
 uint64_t vk_upload_flush(int wait) {CHECK(wait && !shadow_held);catch_up();run(&upload);bulk_batches++;return 0;}
-static int waited;
-int vk_sync_fence_wait(uint64_t value, uint64_t ns) {(void)ns;CHECK(value==issued);waited++;return 1;}
+static int waited, settling;
+static void complete(uint64_t upto, int n);
+int vk_sync_fence_wait(uint64_t value, uint64_t ns) {(void)ns;CHECK(value==issued);waited++;if(settling)complete(issued,-1);return 1;}
 // ---- the write watch: the pages written since the last submission took them
 static uint8_t dirty[PAGES];
 void mem_thaw(uint64_t a, uint64_t n) {   // what is written right after it: the fence's copy into guest memory
@@ -172,6 +180,7 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
  (void)c;CHECK(addr==r->lo && size==r->size);if(!shadow_room)return 0;
  memcpy(shadow_bytes,guest,BYTES);r->buf=new_buf(shadow_bytes,BYTES);r->smap=shadow_bytes;r->sgen=7;n_imports++;return 1;
 }
+static int given;    // mirrors given back
 static int decide;   // mirror_decide's answer: 0 refused, 1 partial, 2 whole
 static void staged_first(PoolRec *r);
 static void mirror_decide(PoolRec *r) {
@@ -263,12 +272,25 @@ int main(void) {
   copy_ranges((VkCommandBuffer)(void *)&u->pro,pend,npend,1,&b,&c);npend=0;      // the prologue, recorded after the part
   vk_mem_part_sent();
   CHECK(!nstage_regions && !shadow_held);
+  if(s%89==5){   // given back between two parts (vk_mem_give_back): the first one is sent and waited for, the mirror goes,
+   complete(issued,0);run(&u->pro);   // and the new one's pages are copied from guest memory
+   for(int i=0;i<BYTES;i++)if(mirror[i]!=u->want[i]){fprintf(stderr,"first part of %d: byte %#x\n",(int)s,i);exit(3);}
+   run(&u->main);settling=1;stage_settle(&r);settling=0;memset(mirror,0xee,BYTES);memcpy(u->want,model,BYTES);
+   for(int p=0;p<PAGES;p++)range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
+   for(int k=(int)rnd(4);k>0;k--){
+    uint64_t off=rnd(BYTES-1),size=1+rnd(9000);if(size>BYTES-off)size=BYTES-off;uint8_t v=(uint8_t)rnd(256);
+    vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};range_add(&wbl,&nwbl,&cwbl,&r,off,size);
+    put(&u->main,(Op){2,VK_NULL_HANDLE,VK_NULL_HANDLE,{0,off,size},v});memset(model+off,v,size);
+   }
+   copy_ranges((VkCommandBuffer)(void *)&u->main,wbl,nwbl,0,&b,&c);nwbl=0;
+   copy_ranges((VkCommandBuffer)(void *)&u->pro,pend,npend,1,&b,&c);npend=0;vk_mem_part_sent();given++;
+  }
   issued=s;
   if(late_job)vk_completion_add(s,stage_done,late_job),late_job=NULL;             // the mutation's order
   if(s>LAG)complete(s-rnd(LAG+1),(int)rnd(8));
  }
  complete(4000,-1);
- CHECK(!nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));
+ CHECK(given==45 && !nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));waited=0;
  CHECK(stage_nidle[0]<=STAGE_KEEP && stage_nidle[1]<=STAGE_KEEP && stage_nidle[0] && stage_nidle[1]);
  CHECK(live_chunks==stage_nidle[0]+stage_nidle[1] && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back
  CHECK(bulk_batches>50 && stage_peak<=(uint64_t)40*STAGE_CHUNK);   // large uploads went in batches, not in as much memory
@@ -330,7 +352,7 @@ class StagedMirrorTests(unittest.TestCase):
 
     def test_the_check_sees_stale_bytes(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-staged-mirror-") as folder:
-            for mutation in ("pending", "own-writes", "late-data"):
+            for mutation in ("pending", "own-writes", "late-data", "settled", "no-settle"):
                 with self.subTest(mutation=mutation):
                     run = self.run_fixture(folder, "-O2", mutation)
                     self.assertEqual(run.returncode, 3, run.stdout + run.stderr)

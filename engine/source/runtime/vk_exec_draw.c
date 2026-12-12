@@ -230,6 +230,16 @@ static CbRes *cb_res(VkExec *ex) {
     return cur;
 }
 
+// No memory for a new chunk, and the command that needs it cannot be put off: one of a submission the GPU finishes.
+static int chunk_back(Chunk *c, uint64_t n) {
+    if (n != CHUNK_BYTES || !vk_sync_fence_wait(vk_sync_issued(), 5000000000ull)) return 0;
+    plat_mutex_lock(&spare_lock);
+    int ok = nspare_chunk > 0;
+    if (ok) *c = spare_chunk[--nspare_chunk], c->used = 0;
+    plat_mutex_unlock(&spare_lock);
+    return ok;
+}
+
 static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     CbRes *r = cb_res(ex);
     size = (size + 255) & ~255ull;
@@ -260,9 +270,9 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                       .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo info;
-        VkResult res = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info);
-        if (res != VK_SUCCESS) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
-        c->map = info.pMappedData, c->size = n, c->used = 0;
+        VkResult res = vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info));
+        if (res == VK_SUCCESS) c->map = info.pMappedData, c->size = n, c->used = 0;
+        else if (!chunk_back(c, n)) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
         r->nchunks++;
     }
     *buf = c->buf;
@@ -880,7 +890,7 @@ static VkImageView rgba8_compare_view(VkExec *ex, const VkTexImage *img, const v
         entry = calloc(1, sizeof *entry);
         if (!entry) rt_fatal("vk: out of memory for RGBA8 comparison conversion");
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL) != VK_SUCCESS)
+        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL)) != VK_SUCCESS)
             rt_fatal("vk: D16 comparison image creation failed");
         entry->pub.format = ci.format, entry->pub.type = ci.imageType, entry->pub.view_type = img->view_type;
         entry->pub.width = img->width, entry->pub.height = img->height;
@@ -1381,6 +1391,15 @@ static void texel_views_shutdown(VkCtx *c) {   // the device is idle
     for (int i = 0; i < TBV_SLOTS; i++)
         if (TBV[i].view) vkDestroyBufferView(c->device, TBV[i].view, NULL);
     memset(TBV, 0, sizeof TBV);
+}
+
+// The views of a buffer about to go: a new buffer may get its handle.
+void vk_exec_draw_buffer_gone(VkBuffer buf) {
+    for (int i = 0; i < TBV_SLOTS; i++)
+        if (TBV[i].view && TBV[i].buf == buf) {
+            vk_defer_buffer_view(TBV[i].view);
+            memset(&TBV[i], 0, sizeof TBV[i]);
+        }
 }
 
 static VkBufferView texel_view_of(VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkFormat fmt) {
@@ -2272,7 +2291,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VkBuffer nb;
         VmaAllocation nm;
-        if (vmaCreateBuffer(c->vma, &bi, &ai, &nb, &nm, NULL) != VK_SUCCESS) return NULL;
+        if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &nb, &nm, NULL)) != VK_SUCCESS) return NULL;
         if (twin_buf) {
             TwinBuf *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
@@ -2300,7 +2319,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &t->img, &t->mem, NULL) != VK_SUCCESS) {
+        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &t->img, &t->mem, NULL)) != VK_SUCCESS) {
             *t = (Twin){0};
             return NULL;
         }
