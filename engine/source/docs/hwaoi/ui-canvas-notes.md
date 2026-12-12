@@ -205,6 +205,43 @@ probe still in):
 - The first walk with Zelda, Raul and Sonia: the whole 5120x1440 is the 3D view, not stretched; the objective
   label and the subtitles stay in the 16:9 middle.
 
+## Wider than 16:9: what is in view, parked panes, fades (2026-12-12, GitHub #103, #104, #85)
+
+**Culling (set hwaoi_wide_cull).** Two views exist for a battle. The camera (aspect +0x1f20, the scene's) draws the
+picture. The game's own scene view (two of 0x4c0 bytes, one per player, at `[[main+284e590]]+0x18b6480`; its projection
+object at +0x20: near +0x140, far +0x144, angle +0x148, aspect +0x14c, view-projection +0x100, world to screen +0x1f0)
+has a constant aspect, 16/9 (view +0x16c; 32/9 with two players: main+1547db8, main+1e94e64) and a 1920x1080 screen
+(+0x308 / +0x30c). main+1e98f9c, the battle view's update, builds each player's culling frustum from it through
+main+952c44 (matrix to six planes, inside = every plane below 0) at `[main+2970b38]+0x90 + 0x80 * player`, at
+1e99550, 1e99bb4, 1e99f18, 1e9a124 and 1e9a3b8; main+1ea948c ends with a copy for the view itself (+0x430).
+Readers: units (121aa60), the engine's callbacks for map objects (1af86c4, 1af86fc: a box test, main+953a50), crowds
+(1dd1840), sphere tests through main+953c0c (dc0940, 1e002e0, 1e71ac0, ed18c0). The projection builder main+84acd0
+serves everything, which is why following its callers led nowhere.
+
+The proof in a running battle at 5120x1440: 32/9 written to view +0x16c brought back every enemy, tree and fence at the
+sides, and moved the units' labels to half their distance from the middle, since the view places them too. So the view
+stays and the six calls get a copy of its matrix with clip x scaled (patches-hwaoi196608-display.txt). Shots at the same
+camera with the page's factor at 1 (the game's culling), at the set's value and at half of it: the first lacks what
+stands past the middle, the other two show the same scenery.
+
+Not changed: the code that asks whether a point is on screen with the view's 1920x1080 (reads of +0x308 / +0x30c:
+edd6b8, edd7d0, eef4e0, f02320, 1173e60, 1182fa0, 14c06c0, 183ac40, 185fd38, 1e71ac0). By reading them, what those
+decide (markers, the choice of a lock-on target, ...) may still stop at the 16:9 middle; not looked at in the game.
+
+**Parked panes (set hwaoi_wide_parked).** Class vtable main+2762370 is a render-target pane: its enter and leave methods
+(b056c0, b057e0) queue "draw my children into my texture", with an orthographic camera centred on the pane's own
+matrix, and "draw my texture as a quad" at that same matrix. Menus keep those of their soft-cut lists left of the
+screen and show the texture elsewhere. A frame dump of the tutorials' list at 5120x1440: 560x60, 560x760 and 560x60
+targets, each drawn at x = -1244 and again at the list's place. Positions read in the game (centre x, width): -1244
+560; -1789 1614 (records); -1500 1000 / 700 (gallery); -1420 900 (spoils, rewards); -1417 700; -1408 786; -1400 868 /
+736; -1350 674; -1200 430. Those at y beyond +-540 never show.
+
+**Fades (set hwaoi_wide_fade).** Two layouts hold one 1920x1080 picture pane PIC_fade each. Seen on the way from the
+map into a mission at 5120x1440: before, the middle went black between two lit strips of the map; after, all of it.
+
+Cosmetic and left as it is: art that is drawn wider than 16:9 shows its extra width (the gallery's description frame,
+the light border right of the narration pages, 320 units), and the map stays visible beside the menus opened over it.
+
 ## Method
 
 Temporary probe in nvn_api_cmd.c: on draws into the window image (SetRenderTargets' color 0 one of the window's textures)
