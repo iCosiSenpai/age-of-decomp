@@ -46,6 +46,7 @@ static void depth_copy_diag(VkExec *ex, const char *op, const char *side, const 
 }
 static int copy_depth_stencil(VkExec *ex, const p_copy_t2t *p) { (void)ex; (void)p; return 0; }
 static int copy_decoded_astc(VkExec *ex, const p_copy_t2t *p) { (void)ex; (void)p; return 0; }
+VkResult vk_mem_refused(VkResult r) { return r; }
 void vk_exec_pass_end(VkExec *ex) { (void)ex; }
 void vk_exec_barrier(VkExec *ex) { (void)ex; }
 void vk_texture_gpu_written(const tex_t *t) { CHECK(t == &dst_tex); written++; }

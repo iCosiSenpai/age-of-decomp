@@ -116,7 +116,7 @@ static int quad_init(void) {
         .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
         .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
-    if (vmaCreateBuffer(c->vma, &bi, &ai, &Q.indices, &Q.allocation, &info) != VK_SUCCESS) return 0;
+    if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &Q.indices, &Q.allocation, &info)) != VK_SUCCESS) return 0;
     if (!info.pMappedData) return 0;
     uint32_t *ix = info.pMappedData;
     static const uint32_t pattern[6] = {0, 1, 2, 0, 2, 3};
@@ -145,7 +145,7 @@ static QuadBlock *quad_block(VkExec *ex) {
             .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo info;
-        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &b->buffer, &b->allocation, &info) != VK_SUCCESS) { free(b); return NULL; }
+        if (vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &b->buffer, &b->allocation, &info)) != VK_SUCCESS) { free(b); return NULL; }
         b->mapped = info.pMappedData;
     }
     b->used = 0; b->fence = ex->fence; memset(b->submitted, 0, sizeof b->submitted);

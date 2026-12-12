@@ -423,6 +423,42 @@ typedef struct {
 #endif
 } FeatureChain;
 
+// TOTK_ALLOC_REFUSE=<MiB>@<frame> (a test switch): from that frame on every allocation is refused while more than that
+// much is allocated, the smallest ones too, as an RX 6750 XT's driver did (GitHub #71). Imports of guest memory do not
+// pass here.
+static PlatMutex test_lock = PLAT_MUTEX_INIT;
+static struct { VkDeviceMemory m; VkDeviceSize n; } *test_mem;   // test_lock
+static int test_n, test_cap;
+static uint64_t test_total, test_refused;
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_allocate(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *cb,
+                                                    VkDeviceMemory *m) {
+    plat_mutex_lock(&test_lock);
+    VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (test_total > vk_mem_test_limit("TOTK_ALLOC_REFUSE")) {
+        if (!test_refused++) rt_log("vk: TOTK_ALLOC_REFUSE: allocations are refused from now on, with %.0f MiB allocated",
+                                    test_total / 1048576.0);
+    } else if ((r = vkAllocateMemory(d, ai, cb, m)) == VK_SUCCESS) {
+        if (test_n == test_cap) {
+            test_cap = test_cap ? test_cap * 2 : 256;
+            test_mem = realloc(test_mem, (size_t)test_cap * sizeof *test_mem);
+            if (!test_mem) rt_fatal("vk: out of memory (TOTK_ALLOC_REFUSE)");
+        }
+        test_mem[test_n].m = *m, test_mem[test_n++].n = ai->allocationSize;
+        test_total += ai->allocationSize;
+    }
+    plat_mutex_unlock(&test_lock);
+    return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_free(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *cb) {
+    plat_mutex_lock(&test_lock);
+    for (int i = 0; i < test_n; i++)
+        if (test_mem[i].m == m) { test_total -= test_mem[i].n, test_mem[i] = test_mem[--test_n]; break; }
+    plat_mutex_unlock(&test_lock);
+    vkFreeMemory(d, m, cb);
+}
+
 static int create_device(void) {
     uint32_t ne = 0;
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
@@ -625,13 +661,18 @@ static int create_device(void) {
     g_vk.min_imported_host_alignment = (uint32_t)emh.minImportedHostPointerAlignment;
     vk_caps_init(&g_vk);
 
-    g_vk.vma_block_size = (cfg_bool("TOTK_SMALL_MEMORY_POOLS") ? 128ull : 256ull) << 20;
+    // AMD's own driver takes 256 MiB at a time in any case: with a partial mirror, whose pages come from these blocks, an
+    // RX 6750 XT had 13.1 frames of 50 ms or more in 1000 with blocks of 128 MiB (151,000 frames) and 3.0 with 256 (98,000
+    // frames in three runs, GitHub #71).
+    g_vk.vma_block_size = (cfg_bool("TOTK_SMALL_MEMORY_POOLS") && !vk_caps.amd_own ? 128ull : 256ull) << 20;
+    VmaVulkanFunctions test = {.vkAllocateMemory = test_allocate, .vkFreeMemory = test_free};
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .preferredLargeHeapBlockSize = g_vk.vma_block_size,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
-                                 .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
+                                 .pDeviceMemoryCallbacks = vk_headroom_callbacks(),
+                                 .pVulkanFunctions = cfg_get("TOTK_ALLOC_REFUSE") ? &test : NULL};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
     rt_log("vk: allocator block size %.0f MiB", (double)g_vk.vma_block_size / 1048576.0);
 

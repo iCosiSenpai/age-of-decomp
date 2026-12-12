@@ -301,7 +301,7 @@ static int bc_standin(const VkTexImage *img, uint32_t level, VkFormat fmt, BcSta
                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    if (vmaCreateImage(vk_ctx()->vma, &ci, &ai, &s.img, &s.alloc, NULL) != VK_SUCCESS) {
+    if (vk_mem_refused(vmaCreateImage(vk_ctx()->vma, &ci, &ai, &s.img, &s.alloc, NULL)) != VK_SUCCESS) {
         if (!warned++) rt_log("vk: stand-in for a 3D BC render target could not be created: left out");
         return 0;
     }
@@ -790,7 +790,7 @@ VkBuffer vk_exec_inline_buffer(VkDeviceSize size) {
                              .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    if (!t || vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &t->b, &t->a, NULL) != VK_SUCCESS) { free(t); return VK_NULL_HANDLE; }
+    if (!t || vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &t->b, &t->a, NULL)) != VK_SUCCESS) { free(t); return VK_NULL_HANDLE; }
     vk_completion_add(X.fence, free_inline_buf, t);
     return t->b;
 }
@@ -1016,7 +1016,36 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
     return result == VK_SUCCESS;
 }
 
+// An allocation was refused: between two commands the whole mirrors go (vk_memory.c "whole mirrors given back"). What the
+// GPU wrote into them is copied back, the part recorded so far goes to the queue and is waited for, and the replay goes on
+// in a new one. 1 when the last command was the one refused, and is to run once more: it left out what it had no memory for.
+static int give_back(VkExec *ex) {
+    int again = vk_mem_refused_here();
+    vk_exec_pass_end(ex);
+    if (ex->recorded) vk_exec_barrier(ex);
+    ex->recorded += vk_mem_mirror_end(ex->cb, ex->fence);
+    ex->cb = vk_sync_split_wait();
+    vk_mem_give_back("the driver refused an allocation");
+    split_draws = 0;
+    part_start = ex->recorded;
+    part_t0 = kern_now_ns();
+    ex->barrier_at = -1;
+    ex->rt_resolved = 0;
+    ex->tex_serial++, ex->pass_serial++;
+    ex->dirty = VK_EXEC_DIRTY_ALL;
+    vk_exec_draw_new_cb();
+    n_parts++;
+    return again;
+}
+
+int vk_exec_no_memory(void) {
+    int r = vk_mem_refused_here();
+    if (r) vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);   // give_back asks as well
+    return r;
+}
+
 static void walk(VkExec *ex, const op_hdr *h, int depth) {
+    int twice = 0;
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
             rt_fatal("vk: corrupt command record at %p: op %u size %u", (const void *)h, h->op, h->size);
@@ -1111,6 +1140,11 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             break;
         default: rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
+        if (__builtin_expect(vk_mem_back_wanted(), 0) && give_back(ex) && !twice) {
+            twice = 1;
+            continue;
+        }
+        twice = 0;
         if (split_draws >= split_n) maybe_split(ex);
         h = nvn_op_next(h);
     }
@@ -1134,6 +1168,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     split_draws = part_start = 0;
     part_t0 = kern_now_ns();
     x_here = 1;
+    vk_mem_refused_here();
     int memory = n || work;
     if (memory) vk_mem_mirror_begin(), vk_usnap_begin(handles, n, fence);
     if (work) work(ex, context);

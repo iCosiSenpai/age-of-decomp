@@ -51,6 +51,7 @@ extern "C" {
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_device_fault_report(VkResult r);   // vk.h
+VkResult vk_mem_refused(VkResult r);
 int vk_card_name(int i, char *out, size_t size, int *usable);
 int vk_card_used(void);
 int vk_ffx_lib_present(void);   // vk_ffx.h
@@ -394,6 +395,7 @@ static void vk_result(VkResult r) {
     static std::atomic<int> failures{0};
     if (r < 0 && failures.fetch_add(1) < 8) rt_log("menu: a Vulkan call of the menu's drawing failed (%d): its frame is not drawn", (int)r);
     if (r == VK_ERROR_DEVICE_LOST) vk_device_fault_report(r);
+    vk_mem_refused(r);
 }
 
 static int vk_up(const MenuTarget *t) {
