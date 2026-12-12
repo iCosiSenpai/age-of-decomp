@@ -156,8 +156,20 @@ int main(void) {
  int entries=r.npb;CHECK(partial_touch(&r,50*PG,PG) && resident(&r,50));
  found=0;for(int i=0;i<r.npb;i++)if(r.pb[i].resourceOffset==50*PG){found++;CHECK(r.pb[i].memory!=VK_NULL_HANDLE);}
  CHECK(found==1 && r.npb>=entries);
- // no video memory for a page: one more eviction, then the imported buffer
- fail_alloc=1;CHECK(!resident(&r,60) && !partial_touch(&r,60*PG,PG) && !resident(&r,60));fail_alloc=0;
+ // no video memory for a page: the imported buffer at once, with no second eviction after the failed page (what it
+ // frees would come back only after its unbind batch, GitHub #102); the one that makes room for the span stays
+ {int64_t ev=p_evictions;fail_alloc=1;CHECK(!resident(&r,60) && !partial_touch(&r,60*PG,PG) && !resident(&r,60));
+  fail_alloc=0;CHECK(p_evictions<=ev+1);}
+ // a span larger than the whole room keeps the imported buffer at once: no page bound, none evicted
+ // (GitHub #102: a binding with no size reached 3715 MiB on a 4 GB card and bound and evicted pages at every draw)
+ // (a budget of 64 pages: room 64 - 64/8 - 6 = 50, the whole pool's 64 pages do not fit)
+ {vram_budget=64*PG;int b0=allocs;int64_t ev=p_evictions,unb=p_unbinds;
+  CHECK(!resident(&r,44) && !partial_touch(&r,0,64*PG-100));
+  CHECK(allocs==b0 && p_evictions==ev && p_unbinds==unb && !resident(&r,44) && pcap==50*PG);vram_budget=16*PG;}
+ // pages an access already has are this submission's: an eviction for the rest of its span does not take them
+ {msub=9;sub_fence[8]=70;timeline_done=200;for(uint64_t q=0;q<64;q++)if(resident(&r,q))r.pg[q].last=1;
+  CHECK(resident(&r,21) && !resident(&r,22));pcap=0;
+  CHECK(partial_touch(&r,21*PG,2*PG) && resident(&r,21) && resident(&r,22) && r.pg[21].last==9 && r.pg[22].last==9);}
  // an empty access binds its first page
  CHECK(!resident(&r,5) && partial_touch(&r,5*PG+8,0) && resident(&r,5));
  // copies queued for pages unbound since are dropped; the pool's last page is not copied past its end

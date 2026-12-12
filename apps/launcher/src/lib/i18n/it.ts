@@ -350,7 +350,7 @@ export const it: Record<string, string> = {
   "Ready to play": "Pronto per giocare",
   "Performance log": "Log prestazioni",
   "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.": "Scrive i tempi dei fotogrammi e l'uso della memoria nel log del gioco, per le segnalazioni di bug. Disattivato tiene il log piccolo.",
-  "Records timing spikes into the log for bug reports.": "Registra i picchi di tempo nel log per le segnalazioni di bug.",
+  "Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept.": "Salva gli ultimi secondi di tempi e piccole immagini in work/build/flight nella cartella del gioco quando un fotogramma si blocca o premi F8, per le segnalazioni di bug. Restano le cinque più recenti.",
   "Remove": "Rimuovi",
   "Resolution, window, frame rate and image quality. Changes are saved at once; the ones marked restart apply the next time the game starts.": "Risoluzione, finestra, frame rate e qualità dell'immagine. Le modifiche si salvano subito; quelle segnate riavvio valgono dal prossimo avvio del gioco.",
   "Restore defaults": "Ripristina predefiniti",

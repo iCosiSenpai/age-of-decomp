@@ -2413,7 +2413,7 @@
     {
       "id": "flight",
       "label": "Flight recorder",
-      "help": "Records timing spikes into the log for bug reports.",
+      "help": "Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept.",
       "group": "Diagnostics",
       "choices": [
         {

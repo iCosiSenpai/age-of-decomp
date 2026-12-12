@@ -2210,28 +2210,39 @@ static int partial_fallback(const PoolRec *r, uint64_t off, uint64_t len, const 
 }
 
 // Replay thread: makes [off, off + len) of the pool resident; 0 when the access must keep the imported buffer.
+// An access that cannot fit (its span is larger than the whole room) or whose pages cannot all be allocated keeps the
+// imported buffer at once. Until 0.4.2 such an access (on a 4 GB card, a binding with no size that reached 3715 MiB to
+// the pool's end) bound pages until the memory ran out, then evicted the pages it had just bound (their `last` was set
+// only after the loop, so they looked unused), and tried again, which could not work: an unbound page's memory goes back
+// to VMA only after its unbind batch has run. That repeated at every draw of the effect: 147,822 pages bound and unbound
+// and 2,031 evictions, and the picture stopped for 3 to 4 seconds while the game went on (GitHub #102).
 static int partial_touch(PoolRec *r, uint64_t off, uint64_t len) {
     uint64_t lim = r->import_hi - r->import_lo;
     if (off >= lim) return partial_fallback(r, off, len, "outside the pool");
     if (!len) len = 1;   // an empty access (a draw of no indices): its first page, so that it stays on the mirror
     if (len > lim - off) len = lim - off;
     uint64_t sh = r->pgshift, p0 = off >> sh, p1 = (off + len - 1) >> sh, need = 0;
-    for (uint64_t p = p0; p <= p1; p++)
+    for (uint64_t p = p0; p <= p1; p++) {
         if (!r->pg[p].a) need += 1ull << sh;
+        else r->pg[p].last = msub;   // in use by this submission: no eviction for this access takes it
+    }
     if (need) {
-        uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
+        uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED), span = (p1 - p0 + 1) << sh;
         if (have + need > pcap) {
             pcap = partial_room();
+            // A span the whole room cannot hold would only push out pages the GPU needs, its own included.
+            if (span > pcap) return partial_fallback(r, off, len, "larger than the room for its pages");
             if (have + need > pcap) partial_evict(have + need - pcap);   // what is left over is bound anyway
         }
         VkCtx *c = vk_ctx();
-        for (uint64_t p = p0; p <= p1; p++)
-            if (!r->pg[p].a && !page_bind(c, r, p)) {
-                partial_evict(need);   // no memory for a page: free what can be freed, then once more
-                if (!page_bind(c, r, p)) return partial_fallback(r, off, len, "no video memory for its pages");
-            }
+        for (uint64_t p = p0; p <= p1; p++) {
+            if (r->pg[p].a) continue;
+            // No memory for a page: what an eviction frees comes back only after its unbind batch, so this access
+            // keeps the imported buffer; the pages bound so far stay for the accesses that follow.
+            if (!page_bind(c, r, p)) return partial_fallback(r, off, len, "no video memory for its pages");
+            r->pg[p].last = msub;
+        }
     }
-    for (uint64_t p = p0; p <= p1; p++) r->pg[p].last = msub;
     return 1;
 }
 

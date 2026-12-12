@@ -351,7 +351,7 @@ export const zh: Record<string, string> = {
   "Ready to play": "可以开始游戏",
   "Performance log": "性能日志",
   "Writes frame timings and memory use to the game's log, for bug reports. Off keeps the log small.": "将帧时间和内存使用情况写入游戏日志，用于错误报告。关闭可让日志保持较小。",
-  "Records timing spikes into the log for bug reports.": "将耗时尖峰记录到日志中，用于错误报告。",
+  "Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept.": "当帧卡顿或按下 F8 时，将最近几秒的耗时和小图保存到游戏文件夹的 work/build/flight，用于错误报告。只保留最新的五份。",
   "Remove": "移除",
   "Resolution, window, frame rate and image quality. Changes are saved at once; the ones marked restart apply the next time the game starts.": "分辨率、窗口、帧率和画质。更改会立即保存；标有“需重启”的会在下次启动游戏时生效。",
   "Restore defaults": "恢复默认值",

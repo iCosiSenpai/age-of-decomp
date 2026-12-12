@@ -666,7 +666,7 @@
     {
       "key": "flight", "section": "diagnostics", "group": "diagnostics", "kind": "toggle", "restart": true,
       "label": "Flight recorder", "default": "0",
-      "help": "Records timing spikes into the log for bug reports."
+      "help": "Saves the last seconds of timings and small pictures to the game folder's work/build/flight when a frame freezes or F8 is pressed, for bug reports. The newest five are kept."
     },
     {
       "key": "draw_crumbs", "section": "diagnostics", "group": "diagnostics", "kind": "toggle", "restart": true,
