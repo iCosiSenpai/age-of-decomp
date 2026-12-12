@@ -36,9 +36,10 @@ logs to find and fix problems: please report what you see, with the newest `game
   does. A PC whose graphics card was lost during that copy, with its memory that full when it stopped, played with
   "System memory" (@r3nfalcon, #94); whether Automatic now makes that choice there depends on how full the memory
   was when the game started, which its log does not show.
-- When a file of the game's data fails its check, it is read again from the drive itself, past Windows' file cache: a
-  copy that differs on the drive (copy the .nup again) is now told from bytes that went wrong on the way. Thanks to
-  @flo-57 (#105).
+- When a file of the game's data fails its check, it is read again from the drive itself, past the system's file
+  cache, and the game says which it was: the .nup differs on the drive (copy it again), the copy the system keeps in
+  memory is damaged (restart the PC; if it comes back, test its memory), or one read went wrong (it plays on). Before,
+  the second read came from the same cache and could not tell. Thanks to @flo-57 (#105).
 - Steam Deck and other machines in the Automatic memory mode of an integrated graphics chip: a measurement that only
   helps development ran at every frame and took 54 to 70 ms of each one on a Steam Deck; it now runs only when asked
   for (`trace = perf,mem`). Thanks to @6633and6633 (#92). Not tried on a Steam Deck.
