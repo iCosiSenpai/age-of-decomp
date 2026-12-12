@@ -904,7 +904,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
                 *used += b.heapUsage[h], *budget += b.heapBudget[h];
         *exact = 1;
         // TOTK_VRAM_BUDGET=<MiB>@<frame> (a test switch): from that frame on the budget is that much at most and no less
-        // than what is in use, as AMD's driver reported it when the system had taken video memory back (GitHub #71).
+        // than what is in use, as an RX 6750 XT's driver reported it beside a whole mirror (GitHub #71).
         uint64_t most = vk_mem_test_limit("TOTK_VRAM_BUDGET");
         if (most < *budget) *budget = most > *used ? most : *used;
         return *budget != 0;
@@ -1828,7 +1828,7 @@ static int mirror_verify;
 static int mirror_gap = 2;             // pre-snap: hot pools at most this many 2 MiB regions apart share one query
 static PoolRec **mlist;                // pool_lock: mirrored pools by import_lo
 static int nm, mcap;
-static volatile int32_t n_whole;       // whole mirrors that can be given back (whole_large)
+static volatile int32_t n_whole;       // whole mirrors of WHOLE_LARGE or more, which can be given back
 static uint32_t msub;                  // replay: number of the submission being recorded
 static uint32_t mepoch;                // replay: its write-watch snapshot epoch (vk_texture_epoch)
 typedef struct { PoolRec *r; uint64_t off, size; } MRange;
