@@ -22,6 +22,10 @@
 // such a pixel's motion points far outside the picture, as at an edge the camera brings into view, which every temporal
 // upscaler takes as "no history here" (pc.drop; 0 keeps the motion), in mvsr_out, the upscaler's own: frame generation
 // takes mv_out, the plain motion. bias_out marks them, for TEMPORAL_DEBUG=mask.
+//
+// The exposure (Age of Decomp's own, 2026-12-13, GitHub #128): what the game multiplies its linear picture by before it
+// shows it, the first texel of the 4x1 texture its bloom reads, goes to a 1x1 image for DLSS. A value no exposure can
+// have (nothing measured yet: 0, or not a number) becomes 1.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D depth_tex;
 layout(binding = 1, rg16f) uniform writeonly image2D mv_out;
@@ -31,6 +35,8 @@ layout(binding = 4, r8) uniform writeonly image2D bias_out;
 layout(binding = 5) uniform usampler2D stencil_tex;  // the scene depth's stencil
 layout(binding = 6, r32f) uniform writeonly image2D hist_out;
 layout(binding = 7, rg16f) uniform writeonly image2D mvsr_out;   // mv_out, or far outside the picture where dropped
+layout(binding = 8) uniform sampler2D expo_tex;      // the game's exposure, in the first texel
+layout(binding = 9, r32f) uniform writeonly image2D expo_out;    // 1x1
 layout(push_constant) uniform P {
     vec4 r[4];          // the reprojection's rows
     vec2 size;          // render size in pixels
@@ -40,6 +46,7 @@ layout(push_constant) uniform P {
     float tolerance;    // the relative difference of distance from which a surface counts as another one
     uint chars;         // the stencil bits that mark a character (0: characters get the camera's motion, as before)
     uint drop;          // 1: a pixel whose history is another surface's gets a motion out of the picture
+    uint expo;          // 1: expo_tex holds the game's exposure; 2: it is 1; 0: expo_out is left as it is
 } pc;
 
 const float NONE = 1e9;
@@ -59,6 +66,10 @@ float char_err(vec2 w, float z) {
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p == ivec2(0) && pc.expo != 0u) {
+        float e = pc.expo == 1u ? texelFetch(expo_tex, ivec2(0), 0).r : 1.0;
+        imageStore(expo_out, ivec2(0), vec4(e > 1e-8 && e < 1e8 ? e : 1.0));
+    }
     if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) return;
     float d = texelFetch(depth_tex, p, 0).r;
     bool ch = pc.chars != 0u && (texelFetch(stencil_tex, p, 0).r & pc.chars) != 0u;

@@ -167,6 +167,26 @@ motion from cached instance matrices (object blocks hold per-instance 3x4 world 
   `HWAOI_TEMPORAL_JITTER=0`, `HWAOI_TEMPORAL_LOG=1` (still-camera stretches by present number),
   `HWAOI_FSR_DEBUG=1` (ffx-api checks), `HWAOI_FSR_MODEL=fp8|int8`, `HWAOI_FSR_VERSION`.
 
+### The exposure DLSS is told (Age of Decomp, 2026-12-13, GitHub #128)
+
+The lighting target is linear and the game's light has no fixed scale. Its exposure, measured from the histogram, is in
+the first texel of the 4x1 R32F image (the bloom's fragment shader samples it, slot 1), and the CPU copies it into the
+2x1 RGBA32F the tone map multiplies the picture by. Frame dumps: 0.0127 in a battle by day, 1 on the world map, 2521 in
+the Depths. DLSS was left to measure an exposure of its own (`useAutoExposure`). DLSS judges what is worth keeping
+of its history in the brightness it is told; in a picture that is nearly all black it took the scene for far darker than
+the game shows it, so the copies of a character that the turning camera uncovers stayed, and the game's exposure then
+made them plain. Now the bloom's first draw, where the scene ends and DLSS runs, also gives that texel: the motion pass
+copies it into a 1x1 R32F image (0, a negative number, infinity and NaN become 1), which goes to Streamline as
+`kBufferTypeExposure` with `useAutoExposure` off.
+
+An upscaling mode takes the tone-mapped picture, where the game's exposure is in already: there the exposure is 1. Its
+image is sRGB and the blit into RGBA16F decodes it, so DLSS gets linear values and has to be told so
+(`colorBuffersHDR`); called display colour, as up to 0.4.4, the dark was again too dark to count, and at 5120x1440
+*Quality* copies of the guards' spears, of plants and the outline of Zelda's head stayed, fainter than with DLAA. The
+exposure 1 alone changed nothing, with the linear flag the spears and plants are single. Checked in the same cave (the
+first mission's, save of 2026-11-23) while the camera circles her, every frame of three seconds. `HWAOI_DLSS_EXPOSURE=auto`
+is the way it was, in both modes, and brings the copies back; `=<number>` fixes the exposure (both are tests).
+
 ### Upscaling (`HWAOI_FSR_QUALITY`, restart)
 
 `quality`, `balanced` and `performance` render the scene at the output divided by 1.5, 1.7 or 2 per side

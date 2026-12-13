@@ -31,13 +31,16 @@ typedef struct {
 typedef struct {
     AodDlssImage color_in, color_out, depth, mvec;   // color_in, depth and mvec at the render size, color_out the output's
     AodDlssImage bias;           // optional (image 0: none): 1 where DLSS is to take this frame's colour over its history
+    // optional (image 0: DLSS finds its own): 1x1, what color_in is multiplied by before it is shown. DLSS judges its
+    // history in that brightness: with a much lower one, what is plain on the screen is too dark for it to matter.
+    AodDlssImage expo;
     double view_to_clip[16], clip_to_view[16], clip_to_prev[16], prev_to_clip[16];
     double cam_pos[3], cam_up[3], cam_right[3], cam_fwd[3];
     double cam_near, cam_far, cam_fov, cam_aspect;
     float jitter[2];             // sub-pixel offset of this frame's scene draws, render pixels (x right, y down)
     int reset;                   // the previous frame has no connection to this one
     int depth_inverted;          // reversed Z: near is 1
-    int hdr;                     // color_in is linear HDR (before the tone map), else display-referred
+    int hdr;                     // color_in is linear (colorBuffersHDR), else encoded for a display
     // The motion vectors: last frame's window position minus this frame's, in render pixels, the camera's motion
     // included and no jitter in them. 0: the image is all zeros and Streamline derives the camera's motion itself.
     int mvec_camera;
