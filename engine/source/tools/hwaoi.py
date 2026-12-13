@@ -144,6 +144,9 @@ def rate_profile(exefs):
                       0x11d3c04: ("hwaoi_ticks", 0x1a8b8129, 6),
                       0x11d3b50: ("hwaoi_ticks", 0x1b0da96a, 11), 0x1215660: ("hwaoi_ticks", 0x1b0ba58b, 11),
                       0x121659c: ("hwaoi_ticks", 0x1b0aa128, 11), 0x123f008: ("hwaoi_ticks", 0x138e0dce, 11),
+                      # the battle's clock, its own use of it, and the two questions asked once a second or more rarely
+                      0x11b1ed4: ("hwaoi_ticks", 0xb9002008, 15), 0x11b26e8: ("hwaoi_ticks", 0x4b0a0129, 6),
+                      0x124e4b8: ("hwaoi_ticks", 0x1b097d09, 11), 0x1213340: ("hwaoi_ticks", 0x1b09cd89, 11),
                       # the camera's follow: the length factors, the look-at's shares, the eye distance's (tools/camera_sites.py)
                       0x1eb0c34: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0d34: ("hwaoi_ticks", 0x1e210921, 11),
                       0x1eb0da8: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0e44: ("hwaoi_ticks", 0x4f809020, 24),

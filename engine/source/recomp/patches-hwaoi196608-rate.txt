@@ -60,6 +60,24 @@ site hwaoi_ticks main 011d3b50 1b0da96a 1b0da96a @page:x16 b9411610 5ac01210 530
 site hwaoi_ticks main 01215660 1b0ba58b 1b0ba58b @page:x13 b94115ad 5ac011ad 53057dad 2a0d196b
 site hwaoi_ticks main 0121659c 1b0aa128 1b0aa128 @page:x9 b9411529 5ac01129 53057d29 2a091908
 site hwaoi_ticks main 0123f008 138e0dce 138e0dce @page:x16 b9411610 5ac01210 53057e10 2a107dce
+# The battle's clock (main+11b1ea0, the last thing of a battle's update): +0x1c its ticks, +0x20 what they were before this
+# update. Everything else of the update runs before it and takes "+0x1c == +0x20" for "the battle stands still": the
+# timers of its event scripts then get 0 instead of the ticks (12b86b4, 1e737d4, 1e73838, 1e73868: who walks where, the
+# dialogue, what comes next, what the player may do), and a part of the players' update is left out (11c124c). With ticks
+# of 1, 0, 1, 0 (a steady 120) the clock has moved before the updates whose ticks are 0 and has not before those whose
+# tick is 1, so these timers never advanced for as long as that rhythm held, and at 90 half of the time (GitHub #68, #83,
+# #85). +0x20 is now kept in an update without a whole tick: the two are equal only when the clock was stopped, as at 60.
+# str w8,[x0,#0x20]: w8 = +0x114 ? w8 : [x0,#0x20], then the store
+site hwaoi_ticks main 011b1ed4 b9002008 b940200a @page:x11 b941156b 5ac0116b 53057d6b 4b0b03eb 4a08014a 0a0b014a 4a0a0108 b9002008
+# the clock's own use of the difference, a value that moves towards a goal: this update's ticks (w20), what it was at 60
+site hwaoi_ticks main 011b26e8 4b0a0129 2a1403e9
+# Tests of the clock for a multiple of 60 ticks, asked in every update: the last thing of an update moves the clock, so a
+# multiple is seen by an update without a whole tick first and by the next one again. Once a second a walking unit is
+# compared with where it was (124dae0): less than two ticks of its speed and its way is cancelled, which the second look
+# always found. And the choice of the units that attack next (1212840). Only with a whole tick, as above: w9 becomes one
+# that is no multiple (| 2 before the ror #2, | 1) when +0x114 is 0
+site hwaoi_ticks main 0124e4b8 1b097d09 1b097d09 @page:x11 b941156b 5ac0116b 53057d6b 2a0b0529
+site hwaoi_ticks main 01213340 1b09cd89 1b09cd89 @page:x12 b941158c 5ac0118c 53057d8c 2a0c0129
 # fraction / duration and its inverse, from integers: s1 = the fraction (x28 = the word); s1 = 1 / s1
 site hwaoi_ticks main 00eafaa8 1e230141 bd400781
 site hwaoi_ticks main 00eafab8 1e230101 1e2e1002 1e211841
