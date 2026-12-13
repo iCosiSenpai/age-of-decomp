@@ -61,10 +61,10 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Graphics
 - Radeon cards: 0.4.3 could stop with code 70 at the start, in the main menu or while a level loaded. It kept a whole
   copy of the game's 4.6 to 5.3 GB block of graphics data in video memory again, as up to 0.4.1, because I took the copy
-  made of small pages of 0.4.2 for the reason of an RX 6750 XT's choppy frames. That was wrong: in the player's logs the
-  driver gives the game much less video memory as soon as the whole copy is there, and in the end refuses every request,
-  even the smallest. Radeon cards have the small pages again, with which that card played 250,000 frames without one
-  refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
+  made of small pages of 0.4.2 for the reason of an RX 6750 XT's choppy frames. That was wrong: in the player's logs of
+  0.4.3 the driver gives the game much less video memory once the whole copy is there, and in three of seven it ends up
+  refusing every request, even the smallest. Radeon cards have the small pages again, with which that card played
+  300,000 frames without one refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
   driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). It needs the game built again by
   this version. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon here.
 - The stop of up to two seconds early in the first fight is gone, on every card that keeps that block in small pages
