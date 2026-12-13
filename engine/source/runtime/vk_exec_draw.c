@@ -2727,7 +2727,15 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         } else if (b->kind == GFX_RES_UBO) {
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
         } else if (b->kind == GFX_RES_SSBO) {
+            int census = (r->flags & 1) && vk_mem_write_census();
+            if (census) {
+                const uint8_t *ctl, *code;
+                uint32_t len;
+                int known = ex->prog && bound_stage(ex, st, &ctl, &code, &len);
+                vk_mem_writer = (VkMemWriter){known ? nvn2_origin(code) : 0, r->cbuf_slot & 0xff, r->handle};
+            }
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, r->flags & 1);
+            if (census) vk_mem_writer.cbuf = -1;
         } else if (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) {
             int img = b->kind == GFX_RES_IMG;
             if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {

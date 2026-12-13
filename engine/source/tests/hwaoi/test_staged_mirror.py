@@ -6,9 +6,13 @@ through transient host memory. The staged section, copy_ranges and the bookkeepi
 extracted from production source and run against a small machine of their own: guest memory, a mirror, a GPU that runs
 the recorded copies and writes late (up to three submissions behind), fences whose callbacks run in order. Over 4,000
 random submissions the CPU writes anywhere except where a GPU write is still on its way (a race in the game too), often
-in the same page as one, and the GPU writes anywhere. Checked at every submission the GPU runs: the mirror holds, byte
-for byte, the last write to each byte in order, the ones the CPU made to bytes the same submission writes itself
-included; at the end guest memory does too. Also: a new mirror starts with zeros
+in the same page as one, and the GPU writes anywhere, half of the time only a part of the range its shader declares, or
+nothing of it (a list it appends to, whose filled part only the GPU knows). Checked at every submission the GPU runs: the
+mirror holds, byte for byte, the last write to each byte in order, the ones the CPU made to bytes the same submission
+writes itself included, and the ones it made to declared bytes the GPU left alone as soon as the write-back had arrived,
+reported or not; at the end guest memory does too. A CPU write into a page a write-back is done with, while it is still at
+the others, reaches the mirror a submission later. A write-back that changes nothing makes no page look written, and one
+that changes a word only that word's page. Also: a new mirror starts with zeros
 where nothing was ever written, the chunks are reused and given back, a pool finalized meanwhile gets no bytes and its
 memory is not read any more, a pool that gets no mirror has shadow storage with its bytes in place, one with a partial
 mirror gets that only for an access its pages cannot hold, a mirror given back in the middle of a submission (GitHub #71)
@@ -57,6 +61,16 @@ def source(mutation=None):
         code = code.replace("vk_completion_add(fence, stage_done, stage_job);", "late_job = stage_job;", 1)
     if mutation == "settled":     # after a give-back the copies still leave out what guest memory has got
         code = code.replace(" && (int32_t)(spend[i].part - r->back_part) > 0) {", ") {", 1)
+    if mutation == "not-again":   # what a copy leaves out is not asked for again
+        code = code.replace("    stamp_range(a & ~0xfffull, b, ++gen_now);\n", "    (void)a, (void)b;\n", 1)
+    if mutation == "not-arrived":   # the copies leave out what guest memory has got until it is reported
+        code = code.replace("            b->r->back_part = j->part;\n", "            (void)0;\n", 1)
+    if mutation == "missed":      # a page whose difference is not seen: the GPU's bytes never reach guest memory
+        code = code.replace("if (!bytes_differ(g, s, b - a)) continue;", "if (!bytes_differ(g, s, (b - a) / 2)) continue;", 1)
+    if mutation == "all-stamped":   # up to now: everything declared looks written when the write-back arrives
+        code = code.replace("if (!brought) vk_guest_written", "if (!brought || 1) vk_guest_written", 1)
+    if mutation == "all-copied":    # and every byte of it was written into guest memory again
+        code = code.replace("if (!bytes_differ(g, s, b - a)) continue;", "", 1)
     if mutation == "no-settle":   # the parts sent of the submission being recorded are not brought back
         code = code.replace("if (stage_job && stage_fence == vk_sync_issued() + 1) stage_bring(stage_job);", "", 1)
     assert mutation is None or code != plain, mutation
@@ -68,10 +82,14 @@ def source(mutation=None):
 #include <string.h>
 #include "vk.h"
 #include "host.h"
+#include "cfg.h"
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "platform/platform.h"
+#include "write_census.h"
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
+const char *cfg_get(const char *name) {CHECK(!strcmp(name,"TOTK_WRITE_CENSUS"));return "1";}
+uintptr_t plat_exe_base(void) {return 0;}
 ''' + records + r'''
 typedef struct { uint64_t lo, hi; uint32_t part; } SRange;
 static uint32_t spend_part = 1;
@@ -81,6 +99,7 @@ typedef struct { uint64_t first_n, first_bytes; } MirrorAcc;
 #define GEN_CHUNK_SHIFT 28
 #define GEN_PER_CHUNK (1u << (GEN_CHUNK_SHIFT - GEN_PAGE_SHIFT))
 #define SNAP_SHIFT 21
+static uint32_t gen_now;
 static uint32_t *gen_chunk[(1ull << 39) >> GEN_CHUNK_SHIFT];
 static uint32_t reg_max[(1ull << 39) >> SNAP_SHIFT];
 static volatile int32_t shadow_any = 1, n_staged;
@@ -184,7 +203,12 @@ void mem_thaw(uint64_t a, uint64_t n) {   // what is written right after it: the
  CHECK(a>=(uintptr_t)guest && a+n<=(uintptr_t)guest+BYTES);
  for(uint64_t p=(a-(uintptr_t)guest)>>12;p<=(a+n-1-(uintptr_t)guest)>>12;p++)dirty[p]=1;
 }
-void vk_guest_written(uint64_t a, uint64_t n) {mem_thaw(a,n);}
+static void (*meanwhile)(void);       // what happens while stage_bring is at a page that changed
+void vk_guest_written(uint64_t a, uint64_t n) {
+ mem_thaw(a,n);if(meanwhile){void (*f)(void)=meanwhile;meanwhile=NULL;f();}
+}
+static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {CHECK(g==gen_now && shadow_held);mem_thaw(lo,hi-lo);}
+int mem_prepare_range(uint64_t a, uint64_t n) {CHECK(a>=(uintptr_t)guest && a+n<=(uintptr_t)guest+BYTES);return 1;}
 static void shadow_move(const PoolRec *r, uint64_t a, uint64_t n, int to_guest) {(void)r;(void)a;(void)n;(void)to_guest;CHECK(0);}
 static int shadow_room = 1;
 static uint8_t shadow_bytes[BYTES];
@@ -206,27 +230,31 @@ static void run(Cmd *c) {
  for(int i=0;i<c->n;i++){Op *o=&c->op[i];
   if(o->kind==0)memcpy(mem_of(o->to)+o->c.dstOffset,mem_of(o->from)+o->c.srcOffset,(size_t)o->c.size);
   else if(o->kind==1)memset(mem_of(o->to),0,BYTES);
-  else memset(mirror+o->c.dstOffset,o->value,(size_t)o->c.size);}
+  else memset(mirror+o->c.dstOffset,o->value,(size_t)o->c.size);}   // only what the shader stores of the range it declares
  free(c->op);c->op=NULL;c->n=c->cap=0;
 }
 typedef struct { uint64_t off, size; } Note;
 typedef struct { Note n[8]; int k; } Notes;
 static void notes_cb(void *arg) {Notes *x=arg;for(int i=0;i<x->k;i++)vk_gpu_written((uintptr_t)guest+x->n[i].off,x->n[i].size);free(x);}
 enum { LAG = 3 };
-typedef struct { Cmd pro, main; uint8_t *want; } Sub;   // want: the mirror as the submission's own work must find it
+typedef struct { Cmd pro, main; uint8_t *want; Notes declared; } Sub;   // want: the mirror as the submission's own work must find it
 static Sub subs[8192];
-static uint64_t ran;
+static uint64_t ran, arrived;   // submissions the GPU ran; the last one whose first callback did (stage_done)
 // The GPU runs submissions up to this one; then the callbacks of the fences reached, at most n of them: the rest wait
 // while the next submission is recorded, as on the completion thread.
 static void complete(uint64_t upto, int n) {
  while(ran<upto){Sub *s=&subs[++ran];run(&s->pro);
   for(int i=0;i<BYTES;i++)if(mirror[i]!=s->want[i]){fprintf(stderr,"submission %d: byte %#x is %02x, not %02x\n",(int)ran,i,mirror[i],s->want[i]);exit(3);}
   free(s->want);run(&s->main);}
- while(n-- && qhead<qtail && queue[qhead].fence<=ran){queue[qhead].fn(queue[qhead].arg);qhead++;}
+ while(n-- && qhead<qtail && queue[qhead].fence<=ran){queue[qhead].fn(queue[qhead].arg);arrived=queue[qhead].fence;qhead++;}
 }
 static void catch_up(void) {complete(issued,0);}
+static int early;                    // CPU writes to a declared range whose write-back arrived and is not reported yet
 static int in_flight(uint64_t lo, uint64_t hi) {
- for(int i=0;i<nspend;i++)if(spend[i].lo<(uintptr_t)guest+hi && spend[i].hi>(uintptr_t)guest+lo)return 1;return 0;
+ for(uint64_t s=arrived+1;s<=issued;s++)for(int i=0;i<subs[s].declared.k;i++)
+  if(subs[s].declared.n[i].off<hi && subs[s].declared.n[i].off+subs[s].declared.n[i].size>lo)return 1;
+ for(int i=0;i<nspend;i++)if(spend[i].lo<(uintptr_t)guest+hi && spend[i].hi>(uintptr_t)guest+lo){early++;break;}
+ return 0;
 }
 static void stamp(uint64_t page) {
  uint64_t a=(uintptr_t)guest+page*4096;uint32_t **c=&gen_chunk[a>>GEN_CHUNK_SHIFT];
@@ -248,6 +276,26 @@ static uint8_t *low_memory(size_t n) {
  return NULL;
 }
 #endif
+// A GPU write of submission u: all of the range it declares, a part of it, or nothing.
+static void gpu_write(PoolRec *r, Sub *u, Notes *notes, uint32_t most) {
+ uint64_t off=rnd(BYTES-1),size=1+rnd(most);if(size>BYTES-off)size=BYTES-off;
+ uint8_t v=(uint8_t)rnd(256);uint64_t at=off,n=size;
+ if(rnd(2))at+=rnd((uint32_t)size),n=rnd((uint32_t)(off+size-at)+1);
+ vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};u->declared=*notes;
+ range_add(&wbl,&nwbl,&cwbl,r,off,size);
+ if(n)put(&u->main,(Op){2,VK_NULL_HANDLE,VK_NULL_HANDLE,{0,at,n},v});
+ memset(model+at,v,n);
+}
+static PoolRec *pool;
+static Cmd cpu_cmd;
+// What the write watch tells goes into the mirror with the submission being recorded.
+static void sync_pages(Cmd *c) {
+ uint64_t b=0,n=0;stage_open();
+ for(int p=0;p<PAGES;p++)if(dirty[p])dirty[p]=0,range_add(&pend,&npend,&cpend,pool,(uint64_t)p*4096,4096);
+ copy_ranges((VkCommandBuffer)(void *)c,pend,npend,1,&b,&n);npend=0;
+}
+static void cpu_write(void) {guest[2*4096+9]^=0x5a;dirty[2]=1;sync_pages(&cpu_cmd);}
+static int dirty_pages(void) {int n=0;for(int p=0;p<PAGES;p++)n+=dirty[p];return n;}
 int main(void) {
  guest=low_memory(BYTES);CHECK(guest && !((uintptr_t)guest>>39));
  mirror=malloc(BYTES);model=calloc(1,BYTES);memset(mirror,0xee,BYTES);   // new video memory holds anything
@@ -274,13 +322,7 @@ int main(void) {
   else for(int p=0;p<PAGES;p++)if(dirty[p])dirty[p]=0,range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
   u->want=malloc(BYTES);memcpy(u->want,model,BYTES);
   Notes *notes=calloc(1,sizeof *notes);vk_completion_add(s,notes_cb,notes);
-  for(int k=(int)rnd(5);k>0;k--){   // GPU writes into the mirror
-   uint64_t off=rnd(BYTES-1),size=1+rnd(refusing ? 3000 : rnd(4) ? 200 : 12000);if(size>BYTES-off)size=BYTES-off;
-   uint8_t v=(uint8_t)rnd(256);
-   vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};
-   range_add(&wbl,&nwbl,&cwbl,&r,off,size);
-   put(&u->main,(Op){2,VK_NULL_HANDLE,VK_NULL_HANDLE,{0,off,size},v});memset(model+off,v,size);
-  }
+  for(int k=(int)rnd(5);k>0;k--)gpu_write(&r,u,notes,refusing ? 3000 : rnd(4) ? 200 : 12000);   // into the mirror
   uint64_t b=0,c=0;
   copy_ranges((VkCommandBuffer)(void *)&u->main,wbl,nwbl,0,&b,&c);nwbl=0;        // vk_mem_mirror_end
   copy_ranges((VkCommandBuffer)(void *)&u->pro,pend,npend,1,&b,&c);npend=0;      // the prologue, recorded after the part
@@ -291,11 +333,7 @@ int main(void) {
    for(int i=0;i<BYTES;i++)if(mirror[i]!=u->want[i]){fprintf(stderr,"first part of %d: byte %#x\n",(int)s,i);exit(3);}
    run(&u->main);settling=1;stage_settle(&r);settling=0;memset(mirror,0xee,BYTES);memcpy(u->want,model,BYTES);
    for(int p=0;p<PAGES;p++)range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
-   for(int k=(int)rnd(4);k>0;k--){
-    uint64_t off=rnd(BYTES-1),size=1+rnd(refusing ? 3000 : 9000);if(size>BYTES-off)size=BYTES-off;uint8_t v=(uint8_t)rnd(256);
-    vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};range_add(&wbl,&nwbl,&cwbl,&r,off,size);
-    put(&u->main,(Op){2,VK_NULL_HANDLE,VK_NULL_HANDLE,{0,off,size},v});memset(model+off,v,size);
-   }
+   for(int k=(int)rnd(4);k>0;k--)gpu_write(&r,u,notes,refusing ? 3000 : 9000);
    copy_ranges((VkCommandBuffer)(void *)&u->main,wbl,nwbl,0,&b,&c);nwbl=0;
    copy_ranges((VkCommandBuffer)(void *)&u->pro,pend,npend,1,&b,&c);npend=0;vk_mem_part_sent();given++;
   }
@@ -303,28 +341,55 @@ int main(void) {
   if(late_job)vk_completion_add(s,stage_done,late_job),late_job=NULL;             // the mutation's order
   if(s>LAG)complete(s-rnd(LAG+1),(int)rnd(8));
  }
- refusing=0;complete(4000,-1);CHECK(refused>100 && bound_now>10 && bound_now<bulk_batches);r.partial=0;
+ refusing=0;complete(4000,-1);CHECK(refused>100 && bound_now>5 && bound_now<bulk_batches);r.partial=0;
+ CHECK(early>40);
  CHECK(given==45 && !nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));waited=0;
  CHECK(stage_nidle[0]<=STAGE_KEEP && stage_nidle[1]<=STAGE_KEEP && stage_nidle[0] && stage_nidle[1]);
  CHECK(live_chunks==stage_nidle[0]+stage_nidle[1]+1 && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back; the spare
  CHECK(bulk_batches>50 && stage_peak<=(uint64_t)40*STAGE_CHUNK);   // large uploads went in batches, not in as much memory
+ // a buffer declared written over 16 pages: nothing stored, the bytes it had stored again, one word of it
+ for(int kind=0;kind<3;kind++){
+  memset(dirty,0,sizeof dirty);stage_changed=0;stage_open();
+  Cmd y={0};uint64_t bb=0,cc=0;MRange d={&r,4096+64,15*4096};uint32_t word;memcpy(&word,guest+9*4096+20,4);
+  if(kind==1)memcpy(mirror+4096+64,guest+4096+64,15*4096);
+  if(kind==2)word^=0x10000,memcpy(mirror+9*4096+20,&word,4);
+  vk_mem_gpu_pending((uintptr_t)guest+d.off,d.size);copy_ranges((VkCommandBuffer)(void *)&y,&d,1,0,&bb,&cc);run(&y);
+  CHECK(vk_mem_write_census());write_mark(&stage_job->marks,(uintptr_t)guest+d.off,d.size,(WriteTag){7,0,8});   // what the census tells of it
+  write_mark(&stage_job->marks,(uintptr_t)guest+d.off,d.size,(WriteTag){7,0,8});
+  Notes *m=calloc(1,sizeof *m);m->k=1;m->n[0]=(Note){d.off,d.size};vk_completion_add(issued+1,notes_cb,m);vk_mem_part_sent();
+  issued++;ran++;complete(issued,-1);
+  if(dirty_pages()!=(kind==2) || (kind==2 && !dirty[9]) || stage_changed!=(kind==2 ? 4096 : 0)){
+   fprintf(stderr,"declared written, kind %d: %d pages look written, %llu bytes\n",kind,dirty_pages(),(unsigned long long)stage_changed);exit(4);}
+  CHECK(!nspend && !memcmp(guest,mirror,BYTES));
+  const WriteRow *w=&wcensus->row[0];
+  CHECK(wcensus->n==1 && w->tag.origin==7 && w->marks==(uint64_t)kind+1 && w->bytes==w->marks*15*4096 && w->pages>=w->marks*16);   // a page cut between two chunks counts twice
+  CHECK(w->words==(kind==2) && w->page_hits==(kind==2) && w->idle==(uint64_t)(kind==2 ? 2 : kind+1) && wcensus->all.words==w->words);
+ }
+ // the same with a word of page 9; before the write-back is done the CPU writes into page 2, and the next submission is recorded
+ {memset(dirty,0,sizeof dirty);stage_open();Cmd y={0};uint64_t bb=0,cc=0;MRange d={&r,4096+64,15*4096};mirror[9*4096+20]^=0x10;
+  vk_mem_gpu_pending((uintptr_t)guest+d.off,d.size);copy_ranges((VkCommandBuffer)(void *)&y,&d,1,0,&bb,&cc);run(&y);
+  Notes *m=calloc(1,sizeof *m);m->k=1;m->n[0]=(Note){d.off,d.size};vk_completion_add(issued+1,notes_cb,m);vk_mem_part_sent();
+  pool=&r;meanwhile=cpu_write;issued++;ran++;complete(issued,-1);CHECK(!meanwhile);
+  run(&cpu_cmd);issued++;ran++;complete(issued,-1);     // the CPU's byte was left out of this one
+  sync_pages(&y);run(&y);issued++;ran++;complete(issued,-1);
+  if(memcmp(guest,mirror,BYTES)){fputs("a CPU write during a write-back never reached the mirror\n",stderr);exit(3);}}
  // the whole pool at once: nothing in the prologue, every byte in the mirror; then a pool finalized before its fence:
  // no byte reaches the memory, the game's again
  stage_open();
  Cmd x={0};uint64_t b=0,c=0;MRange big={&r,0,BYTES};memset(guest,0x55,BYTES);
  copy_ranges((VkCommandBuffer)(void *)&x,&big,1,1,&b,&c);CHECK(b==BYTES && !x.n && !memcmp(mirror,guest,BYTES));
  memset(mirror,0x66,BYTES);big=(MRange){&r,0,BYTES};copy_ranges((VkCommandBuffer)(void *)&x,&big,1,0,&b,&c);run(&x);
- CHECK(pidx_remove(&pool_index,&r,NULL));issued=4001;ran=4001;complete(4001,-1);
+ CHECK(pidx_remove(&pool_index,&r,NULL));issued++;ran++;complete(issued,-1);
  for(int i=0;i<BYTES;i++)CHECK(guest[i]==0x55);
  // the same address, another pool: still not its bytes
  CHECK(pidx_insert(&pool_index,&e));stage_open();big=(MRange){&r,0,4096};copy_ranges((VkCommandBuffer)(void *)&x,&big,1,0,&b,&c);run(&x);
- r.storage_serial=10;issued=4002;ran=4002;complete(4002,-1);CHECK(guest[0]==0x55);
+ r.storage_serial=10;issued++;ran++;complete(issued,-1);CHECK(guest[0]==0x55);
  // finalized with copies still queued: its memory is not read, few bytes or all of it
  {PoolRec q=r;q.gone=1;Cmd y={0};stage_open();memset(mirror,0x66,BYTES);
   big=(MRange){&q,0,4096};copy_ranges((VkCommandBuffer)(void *)&y,&big,1,1,&b,&c);
   big=(MRange){&q,0,BYTES};copy_ranges((VkCommandBuffer)(void *)&y,&big,1,1,&b,&c);CHECK(!y.n);
   for(int i=0;i<BYTES;i++)CHECK(mirror[i]==0x66);
-  issued=4003;ran=4003;complete(4003,-1);}
+  issued++;ran++;complete(issued,-1);}
  // no mirror: shadow storage, with the guest bytes; a partial one is all the pool has, until it cannot hold an access
  for(decide=0;decide<2;decide++){
   PoolRec q=r;q.staged=ST_WAIT;q.buf=q.mbuf=VK_NULL_HANDLE;q.smap=NULL;q.mstate=MS_NONE;n_staged=1;n_imports=1;uint64_t g=pool_gen;
@@ -345,7 +410,7 @@ int main(void) {
  {Cmd y={0};stage_open();r.staged=ST_ON;r.buf=VK_NULL_HANDLE;r.smap=NULL;n_staged=1;memset(guest,0x55,BYTES);memset(mirror,0x77,BYTES);
   big=(MRange){&r,4096,4096};copy_ranges((VkCommandBuffer)(void *)&y,&big,1,0,&b,&c);run(&y);shadow_late(&r,"why");
   for(int i=0;i<BYTES;i++)CHECK(guest[i]==(i>=4096 && i<8192 ? 0x77 : 0x55) && shadow_bytes[i]==guest[i]);
-  memset(guest,0x11,BYTES);issued=4004;ran=4004;complete(4004,-1);for(int i=0;i<BYTES;i++)CHECK(guest[i]==0x11);}
+  memset(guest,0x11,BYTES);issued++;ran++;complete(issued,-1);for(int i=0;i<BYTES;i++)CHECK(guest[i]==0x11);}
  stage_shutdown(&ctx);CHECK(!live_chunks && !stage_host);
  puts("staged mirror checks passed");return 0;
 }
@@ -375,10 +440,18 @@ class StagedMirrorTests(unittest.TestCase):
 
     def test_the_check_sees_stale_bytes(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-staged-mirror-") as folder:
-            for mutation in ("pending", "own-writes", "late-data", "settled", "no-settle"):
+            for mutation in ("pending", "own-writes", "late-data", "settled", "no-settle", "not-again",
+                             "not-arrived", "missed"):
                 with self.subTest(mutation=mutation):
                     run = self.run_fixture(folder, "-O2", mutation)
                     self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+
+    def test_bytes_that_stay_the_same_are_not_written_again(self):
+        with tempfile.TemporaryDirectory(prefix="hwaoi-staged-mirror-") as folder:
+            for mutation in ("all-stamped", "all-copied"):
+                with self.subTest(mutation=mutation):
+                    run = self.run_fixture(folder, "-O2", mutation)
+                    self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

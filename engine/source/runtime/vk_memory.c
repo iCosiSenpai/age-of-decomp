@@ -25,6 +25,7 @@
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "vk.h"
+#include "write_census.h"
 #include "vk_vertex_cache.h"
 #include "platform/platform.h"
 
@@ -105,7 +106,7 @@ typedef struct PoolRec {
     uint8_t blank;                     // replay: the staged mirror is new, zeros go in before its first copies
     uint8_t gone;                      // pool_lock: finalized, its guest memory is the game's again
     uint8_t no_shadow;                 // replay: there was no memory for its shadow storage, the partial mirror stays alone
-    uint32_t back_part;                // replay: guest memory has the GPU's writes up to this part (stage_settle)
+    uint32_t back_part;                // shadow_lock: guest memory has the GPU's writes up to this part (stage_bring)
     uint8_t held, orphan;              // pool_lock: vk_mem_give_back works on it; finalized meanwhile, it lets it go
 } PoolRec;
 
@@ -1678,10 +1679,12 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 void vk_mem_part_sent(void) { spend_part++; }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
+    int brought = 0;   // by a staged mirror: bring_changed has stamped the pages that changed
     if (__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE) && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
+        brought = r && r->staged == ST_ON && addr >= r->import_lo && addr + size <= r->import_hi;
         plat_mutex_lock(&shadow_lock);
         if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi) {
             mem_thaw(addr, size);
@@ -1695,7 +1698,7 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
     }
-    vk_guest_written(addr, size);
+    if (!brought) vk_guest_written(addr, size);
 }
 
 static void shadow_log(uint64_t frame) {
@@ -2026,7 +2029,7 @@ static void mbarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags
 //   prologue is recorded (staged_up), and the GPU copies them on into the mirror. As into a shadow, the bytes of GPU
 //   writes that have not come back yet (spend) are left out: the mirror has them, guest memory does not.
 // - GPU -> guest: the write-backs go into transient host memory (staged_down); the first callback of the submission's
-//   fence (stage_done) copies them into guest memory, before the ones that report them (vk_gpu_written).
+//   fence (stage_done) copies the bytes that differ into guest memory, before the ones that report them (vk_gpu_written).
 // A pool waits without any buffer (ST_WAIT) for its first GPU use, which decides: the mirror alone (ST_ON), or shadow
 // storage after all (shadow_late). With a partial mirror each page is copied from guest memory when it is bound, and one
 // is unbound only once its GPU writes are back there; an access its pages cannot hold makes the shadow storage then.
@@ -2044,7 +2047,13 @@ typedef struct StageChunk {
     uint64_t size, used;
 } StageChunk;
 typedef struct { PoolRec *r; uint64_t serial, addr, size; const uint8_t *src; } StageBack;   // GPU bytes for guest memory
-typedef struct { StageChunk *chunks[2]; StageBack *back; int n, cap; } StageJob;
+typedef struct {
+    StageChunk *chunks[2];
+    StageBack *back;
+    int n, cap;
+    uint32_t part;                     // the last part of the submission that has write-backs (spend_part)
+    WriteMarks marks;                  // TOTK_WRITE_CENSUS
+} StageJob;
 static StageJob *stage_job;            // replay: the transient memory of the submission of value stage_fence
 static uint64_t stage_fence;
 static StageChunk *stage_from;         // replay: the chunk stage_regions copy from or to
@@ -2055,6 +2064,20 @@ static PlatMutex stage_lock = PLAT_MUTEX_INIT;   // everything below
 static StageChunk *stage_idle[2];
 static int stage_nidle[2];
 static uint64_t stage_moved[2], stage_host, stage_peak;   // bytes since the last log; host memory of all chunks, now and at most
+static uint64_t stage_changed;         // since the last log: bytes of guest pages a write-back changed (bring_changed)
+
+static WriteMarks wmarks;              // replay: the writes of the submission being recorded (write_census.h)
+static WriteCensus *wcensus;           // stage_lock
+VkMemWriter vk_mem_writer = {.cbuf = -1};
+
+int vk_mem_write_census(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("TOTK_WRITE_CENSUS");
+        on = e && !strcmp(e, "1") && (wcensus = calloc(1, sizeof *wcensus));
+    }
+    return on;
+}
 
 static void stage_done(void *arg);
 
@@ -2148,20 +2171,100 @@ static void stage_give_back(StageChunk *k, int dir) {
     free(k);
 }
 
+// TOTK_WRITE_CENSUS: the write-backs of job j against guest memory, which does not have them yet.
+static void stage_census(StageJob *j) {
+    plat_mutex_lock_shared(&pool_lock);
+    plat_mutex_lock(&stage_lock);
+    int n = 0;
+    for (int i = 0; i < j->n; i++) {   // without the ones of a pool finalized meanwhile
+        const StageBack *b = &j->back[i];
+        const pidx_ent *e = pidx_find(&pool_index, b->addr, b->size);
+        if (!e || e->buf != b->r || b->r->storage_serial != b->serial) continue;
+        uint64_t words = 0, pages = 0, hits = 0;
+        write_diff(b->addr, b->addr + b->size, b->addr, b->src, &words, &pages, &hits);
+        write_row_add(&wcensus->all, b->size, words, pages, hits), n++;
+    }
+    for (int k = 0; n == j->n && k < j->marks.n; k++) {
+        const WriteMark *m = &j->marks.m[k];
+        uint64_t words = 0, pages = 0, hits = 0, bytes = 0, end = m->addr + m->size;
+        for (int i = 0; i < j->n; i++) {
+            const StageBack *b = &j->back[i];
+            uint64_t lo = m->addr > b->addr ? m->addr : b->addr, hi = end < b->addr + b->size ? end : b->addr + b->size;
+            if (lo < hi) write_diff(lo, hi, b->addr, b->src, &words, &pages, &hits), bytes += hi - lo;
+        }
+        if (bytes) write_row_add(write_row(wcensus, m->tag), bytes, words, pages, hits);
+    }
+    j->marks.n = 0;
+    plat_mutex_unlock(&stage_lock);
+    plat_mutex_unlock_shared(&pool_lock);
+}
+
+// Whether [a, a + n) and [b, b + n) differ. Every word is looked at: the loop has no way out, so the compiler vectorises
+// it, and 14 MiB of equal pages take 0.95 ms, as long as copying them (0.8 ms); Windows' memcmp takes 1.6 ms.
+static int bytes_differ(const uint8_t *a, const uint8_t *b, uint64_t n) {
+    uint64_t d = 0, i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t x, y;
+        memcpy(&x, a + i, 8), memcpy(&y, b + i, 8);
+        d |= x ^ y;
+    }
+    for (; i < n; i++) d |= a[i] ^ b[i];
+    return d != 0;
+}
+
+// Guest memory [addr, addr + n) gets the bytes of src that differ from its own, and only the pages they lie in are
+// stamped as written. A shader that may store anywhere in a buffer marks all of it (vk_mem_gpu_wrote): the game appends to
+// lists of 4 to 8 MiB whose filled part only the GPU knows, and in a battle over 99 % of the 6 to 19 MiB a frame that came
+// back so were the bytes guest memory had. Writing those again made every page look written, by the write watch and by
+// vk_gpu_written, and the next submission copied all of it into the mirror again. Returns the bytes of those pages.
+static uint64_t bring_changed(uint64_t addr, const uint8_t *src, uint64_t n) {
+    uint64_t changed = 0, end = addr + n;
+    mem_prepare_range(addr, n);
+    for (uint64_t a = addr, b; a < end; a = b) {
+        b = (a & ~0xfffull) + 4096 < end ? (a & ~0xfffull) + 4096 : end;
+        uint8_t *g = (uint8_t *)(uintptr_t)a;
+        const uint8_t *s = src + (a - addr);
+        if (!bytes_differ(g, s, b - a)) continue;
+        mem_thaw(a, b - a);
+        for (uint64_t i = 0; i < b - a; i += 64) {
+            uint64_t k = b - a - i < 64 ? b - a - i : 64;
+            if (bytes_differ(g + i, s + i, k)) memcpy(g + i, s + i, k);
+        }
+        vk_guest_written(a, b - a);
+        changed += b - a;
+    }
+    return changed;
+}
+
 // What the GPU wrote into staged mirrors goes into guest memory; the GPU is done with it.
 static void stage_bring(StageJob *j) {
     for (const StageChunk *k = j->chunks[STAGE_DOWN]; k; k = k->next)
         vmaInvalidateAllocation(vk_ctx()->vma, k->alloc, 0, k->used);   // a no-op on coherent memory
+    if (j->marks.n) stage_census(j);
+    uint64_t changed = 0;
     for (int i = 0; i < j->n; i++) {
         const StageBack *b = &j->back[i];
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, b->addr, b->size);
-        if (e && e->buf == b->r && b->r->storage_serial == b->serial) {   // else finalized: the memory is the game's again
-            mem_thaw(b->addr, b->size);
-            memcpy((void *)(uintptr_t)b->addr, b->src, b->size);
-        }
+        if (e && e->buf == b->r && b->r->storage_serial == b->serial)   // else finalized: the memory is the game's again
+            changed += bring_changed(b->addr, b->src, b->size);
         plat_mutex_unlock_shared(&pool_lock);
     }
+    if (!j->n) return;
+    // From here on guest memory holds these writes and the ones before them: no copy leaves them out any more (staged_copy).
+    plat_mutex_lock_shared(&pool_lock);
+    plat_mutex_lock(&shadow_lock);
+    for (int i = 0; i < j->n; i++) {
+        const StageBack *b = &j->back[i];
+        const pidx_ent *e = pidx_find(&pool_index, b->addr, b->size);
+        if (e && e->buf == b->r && b->r->storage_serial == b->serial && (int32_t)(j->part - b->r->back_part) > 0)
+            b->r->back_part = j->part;
+    }
+    plat_mutex_unlock(&shadow_lock);
+    plat_mutex_unlock_shared(&pool_lock);
+    plat_mutex_lock(&stage_lock);
+    stage_changed += changed;
+    plat_mutex_unlock(&stage_lock);
     j->n = 0;
 }
 
@@ -2171,6 +2274,7 @@ static void stage_done(void *arg) {   // completion thread, the submission's fir
     for (int dir = 0; dir < 2; dir++)
         for (StageChunk *k = j->chunks[dir], *next; k; k = next) next = k->next, stage_give_back(k, dir);
     free(j->back);
+    free(j->marks.m);
     free(j);
 }
 
@@ -2212,6 +2316,15 @@ static uint64_t stage_take(VkCommandBuffer cb, const PoolRec *r, int dir, uint64
     return n;
 }
 
+// shadow_lock held: the pages of guest [a, b), written by the CPU, were left out of a copy into the mirror. The next
+// submission asks for them again: what the CPU writes into a page that stage_bring is done with, while it still is at the
+// others, would never reach the mirror otherwise, for the write watch has told it already.
+static void stage_again(uint64_t a, uint64_t b) {
+    plat_mutex_lock(&gen_lock);
+    stamp_range(a & ~0xfffull, b, ++gen_now);
+    plat_mutex_unlock(&gen_lock);
+}
+
 // shadow_lock held: guest [a, b) on its way into the mirror, without the bytes of GPU writes not copied back yet (spend
 // from index i on).
 static void staged_copy(VkCommandBuffer cb, const PoolRec *r, uint64_t a, uint64_t b, int i, int *rec) {
@@ -2219,6 +2332,7 @@ static void staged_copy(VkCommandBuffer cb, const PoolRec *r, uint64_t a, uint64
         if (spend[i].lo < b && spend[i].hi > a && spend[i].part != spend_part && (int32_t)(spend[i].part - r->back_part) > 0) {
             if (spend[i].lo > a) staged_copy(cb, r, a, spend[i].lo, i + 1, rec);
             if (spend[i].hi < b) staged_copy(cb, r, spend[i].hi, b, i + 1, rec);
+            stage_again(spend[i].lo > a ? spend[i].lo : a, spend[i].hi < b ? spend[i].hi : b);
             return;
         }
     while (a < b) {
@@ -2326,6 +2440,7 @@ static int staged_down(VkCommandBuffer cb, PoolRec *r, const VkBufferCopy *a, in
             uint64_t at, len = stage_take(cb, r, STAGE_DOWN, end - off, &at, &rec);
             stage_regions[nstage_regions++] = (VkBufferCopy){off, at, len};
             StageJob *j = stage_job;
+            j->part = spend_part;
             if (j->n == j->cap) grow((void **)&j->back, &j->cap, sizeof *j->back);
             j->back[j->n++] = (StageBack){r, r->storage_serial, r->import_lo + off, len, stage_from->map + at};
             off += len;
@@ -2389,10 +2504,13 @@ static void staged_log(uint64_t frame) {
     if (!__atomic_load_n(&n_staged, __ATOMIC_RELAXED)) return;
     plat_mutex_lock(&stage_lock);
     rt_log("mem: staged mirrors at frame %llu: %d pools without a buffer in system memory; since the last: %.1f MiB in, "
-           "%.1f MiB back; transient host memory %.0f MiB (%.0f MiB at most)", (unsigned long long)frame, n_staged,
-           stage_moved[STAGE_UP] / 1048576.0, stage_moved[STAGE_DOWN] / 1048576.0, stage_host / 1048576.0,
-           stage_peak / 1048576.0);
-    stage_moved[STAGE_UP] = stage_moved[STAGE_DOWN] = 0;
+           "%.1f MiB back (%.1f MiB in pages they changed); transient host memory %.0f MiB (%.0f MiB at most)",
+           (unsigned long long)frame, n_staged, stage_moved[STAGE_UP] / 1048576.0, stage_moved[STAGE_DOWN] / 1048576.0,
+           stage_changed / 1048576.0, stage_host / 1048576.0, stage_peak / 1048576.0);
+    stage_moved[STAGE_UP] = stage_moved[STAGE_DOWN] = stage_changed = 0;
+    static uint64_t last;
+    if (wcensus) write_census_log(wcensus, frame, frame > last ? (double)(frame - last) : 1.0, plat_exe_base());
+    last = frame;
     plat_mutex_unlock(&stage_lock);
 }
 
@@ -3289,6 +3407,13 @@ static void mirror_write_diag(const PoolRec *r, const VkMemSpan *sp, uint64_t si
            (unsigned long long)(caller >= base ? caller - base : 0), count);
 }
 
+static void census_note(const PoolRec *r, uint64_t off, uint64_t size, uintptr_t caller) {   // TOTK_WRITE_CENSUS
+    if (!r->staged || !vk_mem_write_census()) return;
+    WriteTag t = {caller, -1, 0};
+    if (vk_mem_writer.cbuf >= 0) t = (WriteTag){vk_mem_writer.origin, vk_mem_writer.cbuf, vk_mem_writer.handle};
+    write_mark(&wmarks, r->import_lo + off, size, t);
+}
+
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     if (size) vk_vertex_cache_buffer_written(sp, size);
     PoolRec *r = sp->pool;
@@ -3297,6 +3422,7 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
     mirror_write_diag(r, sp, size, (uintptr_t)__builtin_return_address(0));
     range_add(&wbl, &nwbl, &cwbl, r, sp->offset, size);
+    census_note(r, sp->offset, size, (uintptr_t)__builtin_return_address(0));
 }
 
 void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
@@ -3526,6 +3652,11 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
         mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                  VK_ACCESS_2_TRANSFER_READ_BIT);
         for (int i = 0; i < nwbl; i++) wbl[i].r->wb_sub = msub;
+        if (wmarks.n) {   // stage_census reads them when these write-backs arrive
+            StageJob *j = stage_open();
+            if (!j->marks.n) free(j->marks.m), j->marks = wmarks, wmarks = (WriteMarks){0};
+            wmarks.n = 0;
+        }
         mrep.wb_ranges += (uint64_t)nwbl;
         rec += copy_ranges(cb, wbl, nwbl, 0, &mrep.wb_bytes, &mrep.wb_copies) + 2;
         mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,

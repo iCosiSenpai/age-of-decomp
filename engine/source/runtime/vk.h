@@ -301,6 +301,10 @@ static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_N
 void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess);
 #define VK_MEM_USE_UNSIZED(sp, guess) do { if (vk_mirror_on && (sp).pool) vk_mem_use_unsized(&(sp), (guess)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
+// TOTK_WRITE_CENSUS=1 (write_census.h): the storage binding the next vk_mem_gpu_wrote is for; cbuf -1: none.
+typedef struct { uint64_t origin; int32_t cbuf, handle; } VkMemWriter;
+extern VkMemWriter vk_mem_writer;
+int vk_mem_write_census(void);
 void vk_vertex_cache_written(void);       // potential GPU buffer writes invalidate read-only vertex snapshots
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
