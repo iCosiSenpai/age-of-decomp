@@ -244,6 +244,31 @@ battle's pause menu, the spoils too, are clean at 5120x1440. The materials of a 
 **Fades (set hwaoi_wide_fade).** Two layouts hold one 1920x1080 picture pane PIC_fade each. Seen on the way from the
 map into a mission at 5120x1440: before, the middle went black between two lit strips of the map; after, all of it.
 
+**The world map's frame (set hwaoi_wide_frame, 2026-12-13, GitHub #104).** The map itself fills a wider picture; its frame
+is a layout of its own, `02_00_worldmap_parts_frame`, the same one under nine screens, made for 1920 units: `NULL_frame_side`
+with ten parts at x -960 and 960 (the stones, their edges, glow and flare), `NULL_frame_updown` and `NULL_appline` with the
+bars above and below (1920 and 1904 wide), four `PIC_appline_*`, a scanning line and the blue glow (`WIN_glow_blue`, 1880). Beside it
+stand the corners of falling letters (`02_00_worldmap_parts_frame_eff`: `NULL_lt`, `NULL_rt`, `NULL_lb`, `NULL_rb`, and a light as large
+as the screen) and the strip with the map's layers (`02_00_worldmap_parts_map_tab_area`, x -960). Writing the parts' matrices
+in the running game first showed how it would look. The set does it where a pane's matrix is built: what stands at a
+side moves to the canvas's edge, what is as wide as the screen is drawn as wide as the canvas. Those bars are pictures of
+one strip each (2048 texels, clamped), so they are stretched: 2 times at 32:9, 1.34 at 21:9. The labels, the key
+guide and the cards stay in the 16:9 middle.
+
+**What counts as on the screen (set hwaoi_wide_onscreen, 2026-12-13, GitHub #104).** The first try lost the map's orange pointer to
+the mission on another layer, which stands beside the strip. It is a marker of its own layout, placed every frame by
+main+160f200; a hardware watch on its root pane's x led there. Before a marker is shown two functions compare its place with a
+1920x1080 screen and the marker's margins: main+160fd1c (places in a battle) and main+161056c (a place given from the
+screen's middle: the pointer's). Their bounds of x move out by half the canvas's extra width. Markers with an arrow,
+kept at the screen's edge by main+161072c, stay at the 16:9 edges.
+
+**The map behind a full-screen picture (set hwaoi_wide_cover, 2026-12-13, GitHub #104).** A shop (`PIC_ext_still_facilities_shop`) and
+the device dispenser (`02_80_znaidispenser_parts_animation`: `PIC_bg_minus` in the Depths, `PIC_bg_sky`, drawn 1.1 times their
+1920) are pictures over the map. A frame dump of the armoury at 5120x1440: both images are cleared, then one pass draws
+black, the map, its noise and shade, and the picture over them. So the map at the sides was no leftover of an earlier
+frame: the game draws it every frame and its 16:9 screen never shows it. While one of those three pictures is drawn at
+full opacity the map's `NULL_worldmap_size` gets no children to draw; the sides are black, as beside a movie.
+
 Cosmetic and left as it is: art that is drawn wider than 16:9 shows its extra width (the gallery's description frame,
 the light border right of the narration pages, 320 units), and the map stays visible beside the menus opened over it.
 

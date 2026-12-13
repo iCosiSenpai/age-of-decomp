@@ -23,7 +23,9 @@ camera_rate, set hwaoi_camera_speed), +0x400..0x6ff the button guides' label kin
 (runtime/ov_input.c guide_icons, set hwaoi_guide), +0x700..0x71f the battle HUD's shift to the screen's edges
 (runtime/resolution.c res_hud_live, set hwaoi_hud_edges), +0x740..0x74f the culling's factor on a wider picture
 (runtime/resolution.c wide_cull_page, set hwaoi_wide_cull), +0x750..0x77f the parked panes and the fade
-(wide_panes_page, sets hwaoi_wide_parked and hwaoi_wide_fade). A new set takes words outside these.
+(wide_panes_page, sets hwaoi_wide_parked and hwaoi_wide_fade), +0x780..0x7ef the world map's frame and the pictures that
+cover the map (wide_panes_page and res_frame, sets hwaoi_wide_frame, hwaoi_wide_cover and hwaoi_wide_onscreen). A new set takes words outside
+these.
 
 The replacement words are lifted at the site's address in place of the original instruction, and the generated C reads
 `if (rt_patch_on[<set>]) { replacement } else { original }`: one byte load and a branch per executed site. Replacement
