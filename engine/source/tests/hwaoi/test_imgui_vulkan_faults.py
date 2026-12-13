@@ -243,6 +243,37 @@ class ImGuiVulkanFaultTests(unittest.TestCase):
         code, out = self.run_fixture("frames")
         self.assertEqual(re.findall(r"failed (\d)", out), ["0"] * 6, out)
 
+    def test_buffers_asked_for_with_frames_in_flight_take_nothing_from_the_gpu(self):
+        # GitHub #71, 0.4.4 on an RX 6750 XT: two of four starts lost the device at the 120th picture ("read invalid").
+        # The frame rate overlay had drawn from the first picture, and the menu's set-up at the 120th made every frame's
+        # vertex and index buffers larger: it destroyed the ones the picture before was being drawn from.
+        code, out = self.run_fixture("reserve-late", "TRACE=1")
+        self.assert_clean(code, out, "reserve-late")
+        self.assertIn("reserve 0", out)   # two of the four frames' buffers are smaller than asked for, and they stay
+        draws = [int(n) for n in re.findall(r"frame \d+ draws (\d+)", out)]
+        self.assertEqual(len(draws), 6, out)
+        self.assertTrue(all(draws), out)
+
+    def test_buffers_made_before_the_first_frame_are_the_ones_every_frame_uses(self):
+        code, out = self.run_fixture("reserve", "TRACE=1")
+        self.assert_clean(code, out, "reserve")
+        self.assertIn("reserve 1", out)
+        made = re.findall(r"CALL vkCreateBuffer \d+ (\S+)$", out, re.M)
+        self.assertEqual(made.count("reserve"), 8, out)   # a vertex and an index buffer for each of the four frames
+        self.assertEqual(made.count("frames"), 0, out)
+        draws = [int(n) for n in re.findall(r"frame \d+ draws (\d+)", out)]
+        self.assertTrue(len(draws) == 6 and all(draws), out)
+
+    def test_a_reserve_without_memory_leaves_the_frames_to_make_their_own(self):
+        for fn in ("vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory"):
+            for n in (1, 2, 5, 8):
+                with self.subTest(call=f"{fn}#{n}"):
+                    code, out = self.run_fixture("reserve", fail(fn, n))
+                    self.assert_clean(code, out, f"{fn}#{n}")
+                    self.assertIn("reserve 0", out)
+                    draws = [int(d) for d in re.findall(r"frame \d+ draws (\d+)", out)]
+                    self.assertTrue(len(draws) == 6 and all(draws), out)
+
 
 if __name__ == "__main__":
     unittest.main()

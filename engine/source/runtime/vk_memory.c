@@ -51,10 +51,10 @@ typedef struct PoolRec {
     uint64_t import_lo, import_hi;     // POOL_IMPORT: the imported host range (aligned outwards)
     VkBuffer buf;
     VkDeviceMemory mem;                // POOL_IMPORT
-    // An import larger than the device's largest allocation is made in nx parts (import_parts, GitHub #94): part k is
+    // An import larger than the device's largest allocation is made in nx parts (import_pool, GitHub #94): part k is
     // [k * xstride, k * xstride + xlen) of the range (the last one shorter), each its own buffer and memory, and they
-    // overlap by half, so that an access of up to xlen - xstride bytes lies in one part (import_part). buf and mem are
-    // part 0's. nx is 0 for a pool imported whole.
+    // overlap, by half or by IMPORT_OVERLAP, so that an access of up to xlen - xstride bytes lies in one part
+    // (import_part). buf and mem are part 0's. nx is 0 for a pool imported whole.
     uint32_t nx;
     uint64_t xstride, xlen;
     VkBuffer *xbuf;
@@ -203,16 +203,67 @@ static uint64_t import_limit(VkCtx *c) {
 }
 
 // The parts of an import of n bytes larger than limit: each *xlen bytes (the last one shorter), the largest multiple of
-// 64 KiB and of the import alignment al within limit, one every *xstride bytes, half of that in the same steps, so that
-// every Vulkan offset alignment a pool's buffer had holds in each part too. The number of parts, 0 when the import fits
-// in one allocation (or limit is too small to split it: it is then imported whole, as before).
-static uint32_t import_layout(uint64_t n, uint64_t limit, uint64_t al, uint64_t *xlen, uint64_t *xstride) {
+// 64 KiB and of the import alignment al within limit, one every *xstride bytes in the same steps, so that every Vulkan
+// offset alignment a pool's buffer had holds in each part too. Two parts side by side have at least overlap bytes in
+// common, or half a part when that is less. The number of parts, 0 when the import fits in one allocation (or limit is
+// too small to split it: it is then imported whole, as before).
+static uint32_t import_layout(uint64_t n, uint64_t limit, uint64_t al, uint64_t overlap, uint64_t *xlen, uint64_t *xstride) {
     uint64_t g = al > 0x10000 ? al : 0x10000;
     if (n <= limit) return 0;
     uint64_t len = limit / g * g, stride = len / 2 / g * g;
     if (!stride) return 0;
+    if (overlap < len - stride) stride = (len - overlap) / g * g;
     *xlen = len, *xstride = stride;
     return (uint32_t)(1 + (n - len + stride - 1) / stride);
+}
+
+// The system memory those parts count for: what two of them share counts twice.
+static uint64_t import_total(uint64_t n, uint32_t nx, uint64_t xlen, uint64_t xstride) {
+    return nx ? (nx - 1) * xlen + (n - (nx - 1) * xstride) : n;
+}
+
+// A graphics card may use about half of the PC's memory, and every import counts in full. Parts that overlap by half make
+// 7,727 MiB of the game's 4,655 MiB pool where the largest allocation is 2 GiB (AMD's driver for Windows): on a PC with 16
+// GB (8,153 MiB for the card) an RX 9070 GRE's driver refused the last of them, and the pool got shadow storage, another
+// 4.7 GB of memory and 16 to 35 fps in battle (RecompLauncher, 171357). With IMPORT_OVERLAP in common they count for 5,167.
+// The half stays the first choice where it leaves IMPORT_LEAVES for what the card gets of the system memory after it: the
+// game's 350 MiB shader pool and the staging memory (160 MiB in the logs), and half as much again to spare.
+// IMPORT_OVERLAP: the longest access that is sure to lie in one part wherever it starts. The largest of the 21,000 buffers
+// the game made in a battle, and the largest access, had 17.65 MiB.
+#define IMPORT_OVERLAP (256ull << 20)
+#define IMPORT_LEAVES (768ull << 20)
+static volatile int64_t import_bytes;    // in all live imports
+
+// TOTK_HOST_BUDGET=<MiB> (a test switch): the card may use that much system memory, as on a PC with twice as much: an
+// import that would take all imports over it is refused, as AMD's driver refuses it.
+static uint64_t host_budget_test(void) {
+    const char *e = cfg_get("TOTK_HOST_BUDGET");
+    uint64_t mb = e && *e ? strtoull(e, NULL, 10) : 0;
+    return mb && mb < (UINT64_MAX >> 20) ? mb << 20 : UINT64_MAX;
+}
+
+// The bytes the heap that holds an import of the guest pages at lo still takes; UINT64_MAX when the driver does not say.
+static uint64_t import_room(VkCtx *c, uint64_t lo) {
+    uint64_t test = host_budget_test(), have = (uint64_t)import_bytes;
+    uint64_t room = test == UINT64_MAX ? UINT64_MAX : test > have ? test - have : 0;
+    VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (!c->has_memory_budget || !p_host_props ||
+        p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)lo, &hp) != VK_SUCCESS)
+        return room;
+    int type = memory_type(c, hp.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (type < 0) return room;
+    uint32_t heap = c->mem_props.memoryTypes[type].heapIndex;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b};
+    vkGetPhysicalDeviceMemoryProperties2(c->phys, &p2);
+    uint64_t left = b.heapBudget[heap] > b.heapUsage[heap] ? b.heapBudget[heap] - b.heapUsage[heap] : 0;
+    return left < room ? left : room;
+}
+
+static void import_free(VkCtx *c, VkBuffer buf, VkDeviceMemory mem, uint64_t n) {
+    vkDestroyBuffer(c->device, buf, NULL);
+    vkFreeMemory(c->device, mem, NULL);
+    plat_add64(&import_bytes, -(int64_t)n);
 }
 
 // One import: the guest pages [lo, lo + n) as the memory of a buffer of their own. 1, or -1 when the driver refused it
@@ -254,8 +305,9 @@ static int import_range(VkCtx *c, uint64_t addr, uint64_t size, uint64_t lo, uin
                                            .pHostPointer = (void *)(uintptr_t)lo};
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &im, .allocationSize = n,
                                .memoryTypeIndex = (uint32_t)type};
-    if ((res = vkAllocateMemory(c->device, &ai, NULL, mem)) != VK_SUCCESS ||
-        (res = vkBindBufferMemory(c->device, *buf, *mem, 0)) != VK_SUCCESS) {
+    uint64_t test = host_budget_test(), have = (uint64_t)import_bytes;
+    res = have > test || n > test - have ? VK_ERROR_INVALID_EXTERNAL_HANDLE : vkAllocateMemory(c->device, &ai, NULL, mem);
+    if (res != VK_SUCCESS || (res = vkBindBufferMemory(c->device, *buf, *mem, 0)) != VK_SUCCESS) {
         rt_log("vk: pool %#llx+%#llx: host memory import failed (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
         if (*mem) vkFreeMemory(c->device, *mem, NULL);
         vkDestroyBuffer(c->device, *buf, NULL);
@@ -263,6 +315,31 @@ static int import_range(VkCtx *c, uint64_t addr, uint64_t size, uint64_t lo, uin
         *mem = VK_NULL_HANDLE;
         return -1;
     }
+    plat_add64(&import_bytes, (int64_t)n);
+    return 1;
+}
+
+// The import of r's range in nx parts (import_layout). 1, or 0 when the driver refused one of them (logged): those made
+// before it are given back.
+static int import_parts(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, uint32_t nx, uint64_t xlen, uint64_t xstride) {
+    uint64_t n = r->import_hi - r->import_lo;
+    VkBuffer *xb = calloc(nx, sizeof *xb);
+    VkDeviceMemory *xm = calloc(nx, sizeof *xm);
+    if (!xb || !xm) rt_fatal("vk: out of memory for the parts of an import");
+    uint32_t k = 0;
+    for (; k < nx; k++) {
+        uint64_t at = (uint64_t)k * xstride, len = n - at < xlen ? n - at : xlen;
+        if (import_range(c, addr, size, r->import_lo + at, len, &xb[k], &xm[k]) < 0) break;
+    }
+    if (k < nx) {
+        rt_log("vk: pool %#llx+%#llx: part %u of %u of its import was refused (%.0f MiB of system memory in all, %.0f MiB in "
+               "other imports)", (unsigned long long)addr, (unsigned long long)size, k + 1, nx,
+               (double)import_total(n, nx, xlen, xstride) / 1048576.0, (double)(import_bytes - (int64_t)(k * xlen)) / 1048576.0);
+        while (k--) import_free(c, xb[k], xm[k], xlen);   // each a whole part: the last one was not made
+        free(xb), free(xm);
+        return 0;
+    }
+    r->nx = nx, r->xlen = xlen, r->xstride = xstride, r->xbuf = xb, r->xmem = xm, r->buf = xb[0], r->mem = xm[0];
     return 1;
 }
 
@@ -273,7 +350,8 @@ static int import_range(VkCtx *c, uint64_t addr, uint64_t size, uint64_t lo, uin
 // GTX 1070 Ti with driver 580.88 the game's 4.6 GiB pool, imported whole, lost the device at the first copy into its
 // mirror, and on a GTX 1060 (GitHub #26) the GPU wrote to an invalid address before its first draw; NVIDIA's Windows
 // driver has been seen to take a host import over 4 GiB and keep only its size modulo 4 GiB, and an Arc B580 and an
-// RX 6800 XT refused the whole one, GitHub #93). The parts overlap by half, so an access lies in one of them.
+// RX 6800 XT refused the whole one, GitHub #93). The parts overlap, so an access lies in one of them: by half, or by
+// IMPORT_OVERLAP where the halves take too much of the system memory the card may use, before the pool gets shadow storage.
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     if (shadow_on) return shadow_or_wait(c, r, addr, size);
     if (!p_host_props)
@@ -300,31 +378,27 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         return -1;
     }
     uint64_t limit = import_limit(c), xlen = 0, xstride = 0;
-    uint32_t nx = import_layout(n, limit, al, &xlen, &xstride);
+    uint32_t nx = import_layout(n, limit, al, UINT64_MAX, &xlen, &xstride);
     if (!nx) {
         if (import_range(c, addr, size, r->import_lo, n, &r->buf, &r->mem) < 0) return -1;
         plat_inc32(&n_imports);
         return 1;
     }
-    VkBuffer *xb = calloc(nx, sizeof *xb);
-    VkDeviceMemory *xm = calloc(nx, sizeof *xm);
-    if (!xb || !xm) rt_fatal("vk: out of memory for the parts of an import");
-    uint32_t k = 0;
-    for (; k < nx; k++) {
-        uint64_t at = (uint64_t)k * xstride, len = n - at < xlen ? n - at : xlen;
-        if (import_range(c, addr, size, r->import_lo + at, len, &xb[k], &xm[k]) < 0) break;
+    uint64_t slen = 0, sstride = 0, total = import_total(n, nx, xlen, xstride), room = import_room(c, r->import_lo);
+    uint32_t snx = import_layout(n, limit, al, IMPORT_OVERLAP, &slen, &sstride);
+    uint64_t stotal = import_total(n, snx, slen, sstride);
+    int small = stotal < total && (total > room || room - total < IMPORT_LEAVES);
+    if (small)
+        rt_log("vk: pool %#llx+%#llx: parts that overlap by half would count for %.0f MiB, and the card may use %.0f MiB more of "
+               "the system memory: they overlap by %.0f MiB", (unsigned long long)addr, (unsigned long long)size,
+               total / 1048576.0, room / 1048576.0, (slen - sstride) / 1048576.0);
+    if (small || !import_parts(c, r, addr, size, nx, xlen, xstride)) {
+        if (stotal >= total || !import_parts(c, r, addr, size, snx, slen, sstride)) return -1;
+        nx = snx, xlen = slen, xstride = sstride, total = stotal;
     }
-    if (k < nx) {
-        rt_log("vk: pool %#llx+%#llx: part %u of %u of its import was refused", (unsigned long long)addr,
-               (unsigned long long)size, k + 1, nx);
-        while (k--) vkDestroyBuffer(c->device, xb[k], NULL), vkFreeMemory(c->device, xm[k], NULL);
-        free(xb), free(xm);
-        return -1;
-    }
-    r->nx = nx, r->xlen = xlen, r->xstride = xstride, r->xbuf = xb, r->xmem = xm, r->buf = xb[0], r->mem = xm[0];
-    rt_log("vk: pool %#llx+%#llx: imported in %u parts of up to %.0f MiB, one every %.0f MiB: the device's largest "
-           "allocation is %.0f MiB", (unsigned long long)addr, (unsigned long long)size, nx, xlen / 1048576.0,
-           xstride / 1048576.0, limit / 1048576.0);
+    rt_log("vk: pool %#llx+%#llx: imported in %u parts of up to %.0f MiB, one every %.0f MiB (%.0f MiB in all): the device's "
+           "largest allocation is %.0f MiB", (unsigned long long)addr, (unsigned long long)size, nx, xlen / 1048576.0,
+           xstride / 1048576.0, total / 1048576.0, limit / 1048576.0);
     plat_inc32(&n_imports);
     return 1;
 }
@@ -400,14 +474,15 @@ static void destroy_rec(VkCtx *c, PoolRec *r) {
     if (r->partial) partial_free(c, r);
     else if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
-    for (uint32_t k = 1; k < r->nx; k++) vkDestroyBuffer(c->device, r->xbuf[k], NULL), vkFreeMemory(c->device, r->xmem[k], NULL);
+    for (uint32_t k = 1; k < r->nx; k++)
+        import_free(c, r->xbuf[k], r->xmem[k], import_part_end(r, k) - (uint64_t)k * r->xstride);
+    if (r->mem) import_free(c, r->buf, r->mem, import_part_end(r, 0)), r->buf = VK_NULL_HANDLE, r->mem = VK_NULL_HANDLE;
     free(r->xbuf);
     free(r->xmem);
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
     for (uint32_t k = 0; k < r->nschunk; k++) vmaFreeMemory(c->vma, r->schunk[k]);
     free(r->schunk);
     free(r->schunk_map);
-    if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
     if (r->alloc) vmaFreeMemory(c->vma, r->alloc);
     free(r->pt);
     free(r->flush);

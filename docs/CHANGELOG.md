@@ -10,6 +10,17 @@ logs to find and fix problems: please report what you see, with the newest `game
 ## 0.4.5 (unreleased)
 
 ### Graphics
+- With *Performance overlay* on, the game could stop with code 70 a few seconds after
+  its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn
+  from, sometimes while the graphics card was still reading it. An RX 6750 XT stopped there in two of four starts. That
+  memory is now made before the first picture and never taken away while it is in use. The mistake was in every version
+  since 0.4.0. Thanks to @ApArtGirlBrock, whose four logs showed it (#71). I checked it on an NVIDIA card; I have no
+  Radeon.
+- AMD Radeon cards on a PC with 16 GB of RAM: AMD's driver takes at most 2 GB of memory at a time, so the game shared its
+  4.6 GB of graphics data with the card in overlapping pieces, and the overlap made it count as 7.7 GB. A PC with 16 GB
+  lets the card use about 8 GB in all, so the driver refused the last piece and the game fell back to a slow way that
+  also took 4.7 GB more RAM: 16 to 35 FPS in battles on an RX 9070 GRE. The pieces now overlap much less when memory is
+  short and count as 5.2 GB. Thanks to a player on RecompLauncher for the log (2026-12-13). Not tried on a Radeon.
 - Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
   graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
   second copy is gone: the card gets the pages the game writes, about 5 MB a frame in a battle. With the memory laid

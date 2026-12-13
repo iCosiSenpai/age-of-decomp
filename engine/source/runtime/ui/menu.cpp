@@ -268,6 +268,7 @@ static int g_setup_failures;      // failed set-ups in a row
 static int g_draw_failures, g_draw_closes, g_overlay_undrawn;
 extern "C" void menu_overlay_not_drawn(void) { g_draw_failures++; }
 static int g_vk_ok;               // back end initialised for g_vk_fmt
+static bool g_vk_reserved;       // its frames' vertex and index buffers were made with it (vk_up)
 static theme::Fonts g_fonts;
 const theme::Fonts &theme::fonts() { return g_fonts; }
 static VkFormat g_vk_fmt;
@@ -427,6 +428,10 @@ static int vk_up(const MenuTarget *t) {
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk_fmt;
     if (!ImGui_ImplVulkan_Init(&ii)) return 0;
     g_vk_ok = 1;
+    // Every frame's vertex and index buffers, now: nothing was drawn with this back end yet. Asked for later, by the set-up
+    // at the 120th picture, they took the place of those the frame rate overlay's last picture was still being drawn from
+    // (up to 0.4.4; a lost device on an RX 6750 XT, GitHub #71).
+    g_vk_reserved = ImGui_ImplVulkan_ReserveFrameBuffers(1u << 20, 512u << 10);
     return 1;
 }
 
@@ -1971,10 +1976,9 @@ static void warm_up(uint64_t frame, const MenuTarget *t) {
     uint64_t t0 = plat_now_ns();
     if (!g_ctx_ok) make_context();
     int ok = vk_up(t) && (g_font_scale == scale || fonts_up(scale));
-    int buffers = ok && ImGui_ImplVulkan_ReserveFrameBuffers(1u << 20, 512u << 10);
     rt_log("menu: %s when the game started (%.0f ms)%s", ok ? "set up" : "could not set itself up",
            (double)(plat_now_ns() - t0) / 1e6,
-           !ok ? "; its first opening tries again" : buffers ? "; its frames' buffers reserved"
+           !ok ? "; its first opening tries again" : g_vk_reserved ? "; its frames' buffers reserved"
                                                              : "; its frames' buffers are made when it opens");
 }
 
