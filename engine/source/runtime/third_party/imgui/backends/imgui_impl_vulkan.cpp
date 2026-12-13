@@ -527,7 +527,11 @@ bool ImGui_ImplVulkan_RenderDrawDataFailed()
 // Age of Decomp: makes every frame's vertex and index buffers at least these sizes now, before anything was drawn
 // (round 7 of the 2026-12-03 audit: the menu sets itself up when the game starts, while video memory is not full yet,
 // so that opening it later needs no new memory for its frames; GitHub #71). False when one could not be made: the
-// frames then make theirs when they need them, as before. Not for buffers a frame in flight may still read.
+// frames then make theirs when they need them, as before.
+// Only buffers that do not exist yet are made. One that does may be what the GPU draws a frame in flight from, and only
+// its own frame's turn (RenderDrawData) says that it no longer is. Up to 0.4.4 a smaller one was destroyed here: with the
+// frame rate overlay on, the set-up at the game's 120th picture took the buffers of the picture before away from the GPU,
+// and an RX 6750 XT lost the device with an invalid read in two of four starts (GitHub #71).
 bool ImGui_ImplVulkan_ReserveFrameBuffers(size_t vertex_bytes, size_t index_bytes)
 {
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
@@ -543,15 +547,16 @@ bool ImGui_ImplVulkan_ReserveFrameBuffers(size_t vertex_bytes, size_t index_byte
         memset((void*)wrb->FrameRenderBuffers.Data, 0, wrb->FrameRenderBuffers.size_in_bytes());
     }
     bool ok = true;
+    VkDeviceSize vs = AlignBufferSize(vertex_bytes, bd->BufferMemoryAlignment);
+    VkDeviceSize is = AlignBufferSize(index_bytes, bd->BufferMemoryAlignment);
     for (uint32_t i = 0; i < wrb->Count; i++)
     {
         ImGui_ImplVulkan_FrameRenderBuffers* rb = &wrb->FrameRenderBuffers[i];
-        VkDeviceSize vs = AlignBufferSize(vertex_bytes, bd->BufferMemoryAlignment);
-        VkDeviceSize is = AlignBufferSize(index_bytes, bd->BufferMemoryAlignment);
-        if (rb->VertexBuffer == VK_NULL_HANDLE || rb->VertexBufferSize < vs)
-            ok = CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vs, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) && ok;
-        if (rb->IndexBuffer == VK_NULL_HANDLE || rb->IndexBufferSize < is)
-            ok = CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, is, VK_BUFFER_USAGE_INDEX_BUFFER_BIT) && ok;
+        if (rb->VertexBuffer == VK_NULL_HANDLE)
+            CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vs, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        if (rb->IndexBuffer == VK_NULL_HANDLE)
+            CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, is, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        ok = ok && rb->VertexBufferSize >= vs && rb->IndexBufferSize >= is;
     }
     return ok;
 }

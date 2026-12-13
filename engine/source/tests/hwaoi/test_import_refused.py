@@ -13,7 +13,13 @@ With mirrors on neither has shadow storage at once: the pool waits without any b
 test_staged_mirror.py), unless TOTK_STAGED_MIRROR=0.
 A pool larger than the device's largest allocation is imported in parts that overlap by half (GitHub #94), each part
 its own buffer and memory at most that size, at the right guest address; a part the driver refuses gives back the parts
-made before it and the pool gets shadow storage; TOTK_IMPORT_PART_MB=0 imports it whole.
+made before it; TOTK_IMPORT_PART_MB=0 imports it whole.
+Parts that overlap by half count for nearly twice the pool, more than the card may use of the memory of a PC with 16 GB
+(RecompLauncher 171357: an RX 9070 GRE's driver refused the last of four, and the pool fell back to shadow storage, 16 to
+35 fps). When one is refused, or when they would leave too little of that memory, the pool is imported in parts that
+overlap by little, and only when those are refused too does it get shadow storage. TOTK_HOST_BUDGET=<MiB> refuses the
+import that goes over it; a pool that goes away gives its share back. Where even the small overlap would leave too little
+for what the card gets after it (a PC with 12 GB), the driver is not asked at all.
 """
 from pathlib import Path
 import platform
@@ -40,7 +46,9 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "} PoolRec;")
     names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static uint64_t import_limit(",
-             "static uint32_t import_layout(", "static int import_range(", "static int import_pool(",
+             "static uint32_t import_layout(", "static uint64_t import_total(", "static uint64_t import_part_end(",
+             "static uint64_t host_budget_test(", "static uint64_t import_room(", "static void import_free(",
+             "static int import_range(", "static int import_parts(", "static int import_pool(", "static void destroy_rec(",
              "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
              "static int type_uncached(", "static void shadow_placement(",
              "static int shadow_single(", "static uint32_t shadow_room_types(", "static int shadow_chunked(",
@@ -67,6 +75,10 @@ def source():
 ''' + records + r'''
 typedef struct { uint64_t lo, hi; uint32_t part; } SRange;
 static uint32_t spend_part = 1;
+static volatile int64_t import_bytes;
+#define IMPORT_OVERLAP (128ull << 10)   // vk_memory.c's 256 and 768 MiB, at this fixture's size
+#define IMPORT_LEAVES (256ull << 10)
+static void partial_free(VkCtx *c, PoolRec *r) {(void)c;(void)r;CHECK(0);}
 static int shadow_on;
 static volatile int32_t shadow_any, n_staged;
 int vk_mirror_on;
@@ -86,8 +98,11 @@ static int shadow_or_wait(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void grow(void **arr, int *cap, size_t elem) {
  *cap = *cap ? *cap * 2 : 16; *arr = realloc(*arr, (size_t)*cap * elem); CHECK(*arr);
 }
-static char last_log[512];
-void rt_log(const char *fmt, ...) {va_list a;va_start(a,fmt);vsnprintf(last_log,sizeof last_log,fmt,a);va_end(a);}
+static char last_log[512], all_log[8192];   // all_log: since a case emptied it
+void rt_log(const char *fmt, ...) {
+ va_list a;va_start(a,fmt);vsnprintf(last_log,sizeof last_log,fmt,a);va_end(a);
+ size_t at=strlen(all_log);snprintf(all_log+at,sizeof all_log-at,"%s\n",last_log);
+}
 void rt_fatal(const char *fmt, ...) {va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);exit(2);}
 void plat_mutex_lock(PlatMutex *m) {(void)m;}
 void plat_mutex_unlock(PlatMutex *m) {(void)m;}
@@ -97,9 +112,11 @@ static const char *refuse_mb;
 static const char *shadow_type;
 static const char *part_mb;
 static const char *staged_mirror;
+static const char *host_mb;
 const char *cfg_get(const char *key) {   // TOTK_SHADOW_DEVICE unset
  return !strcmp(key, "TOTK_IMPORT_REFUSE_MB") ? refuse_mb : !strcmp(key, "TOTK_SHADOW_TYPE") ? shadow_type :
-        !strcmp(key, "TOTK_IMPORT_PART_MB") ? part_mb : !strcmp(key, "TOTK_STAGED_MIRROR") ? staged_mirror : NULL;
+        !strcmp(key, "TOTK_IMPORT_PART_MB") ? part_mb : !strcmp(key, "TOTK_STAGED_MIRROR") ? staged_mirror :
+        !strcmp(key, "TOTK_HOST_BUDGET") ? host_mb : NULL;
 }
 static int guest_ok = 1;
 int mem_prepare_range(uint64_t addr, uint64_t size) {(void)addr;(void)size;return guest_ok;}
@@ -113,6 +130,7 @@ static int alloc_physical(VkCtx *c, PoolRec *r) {(void)c;(void)r;CHECK(0);return
 // The driver: host pointers importable into type 0; vkAllocateMemory answers refuse (0: success).
 static VkResult refuse; static int allocs, mem_frees, buffers, buffer_frees;
 static int refuse_from = -1;   // the allocations from this count on are refused (a part of an import)
+static int refuse_one = -1;    // this one alone is
 static uint64_t import_at[16], import_n[16];   // each import's host pointer and size
 static VkResult VKAPI_CALL host_props(VkDevice d, VkExternalMemoryHandleTypeFlagBits t, const void *p,
                                        VkMemoryHostPointerPropertiesEXT *out) {
@@ -141,11 +159,12 @@ VkResult VKAPI_CALL vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai,
  const VkImportMemoryHostPointerInfoEXT *im=ai->pNext;
  import_at[allocs%16]=(uint64_t)(uintptr_t)im->pHostPointer;import_n[allocs%16]=ai->allocationSize;allocs++;
  if(refuse)return refuse;
- if(refuse_from>=0 && allocs>refuse_from)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ if((refuse_from>=0 && allocs>refuse_from) || allocs-1==refuse_one)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
  *m=(VkDeviceMemory)(uintptr_t)(0x900+allocs);return VK_SUCCESS;
 }
+static int bind_fails;   // the next bind fails
 VkResult VKAPI_CALL vkBindBufferMemory(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize o) {
- (void)d;(void)b;(void)m;(void)o;return VK_SUCCESS;
+ (void)d;(void)b;(void)m;(void)o;return bind_fails && bind_fails-- ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 void VKAPI_CALL vkFreeMemory(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a) {(void)d;(void)a;CHECK(m);mem_frees++;}
 // VMA: host-visible memory of type 2 (device-local too, as Resizable BAR) unless shadow_room is 0.
@@ -217,6 +236,13 @@ void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDev
  (void)p;VkPhysicalDeviceMaintenance3Properties *m3=p2->pNext;
  CHECK(m3 && m3->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES);m3->maxMemoryAllocationSize=1ull<<32;
 }
+// VK_EXT_memory_budget's answer for the heap imports go to (memory type 0)
+static uint64_t drv_usage, drv_budget;
+void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice p, VkPhysicalDeviceMemoryProperties2 *p2) {
+ (void)p;VkPhysicalDeviceMemoryBudgetPropertiesEXT *b=p2->pNext;
+ CHECK(b && b->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
+ b->heapUsage[0]=drv_usage;b->heapBudget[0]=drv_budget;b->heapUsage[1]=0;b->heapBudget[1]=0;
+}
 void vmaGetAllocationInfo(VmaAllocator v, VmaAllocation a, VmaAllocationInfo *info) {
  (void)v;CHECK(a);memset(info,0,sizeof *info);info->memoryType=last_shadow_type;
 }
@@ -250,6 +276,7 @@ int main(void) {
  // an import the driver takes: no shadow, no shadow bookkeeping
  pool_t a = pool(MB, 0x11);
  CHECK(vk_pool_init(&a)==1 && last->kind==POOL_IMPORT && last->buf && last->mem && !last->smap && !last->salloc);
+ CHECK(import_bytes==(int64_t)MB);
  CHECK(n_imports==1 && !shadow_any && allocs==1 && shadows==0);
  vk_mem_gpu_pending((uintptr_t)a.mem, 64);CHECK(nspend==0);
  // the driver refuses it (GitHub #93): the import's buffer goes, the pool gets shadow storage with the guest bytes
@@ -371,12 +398,61 @@ int main(void) {
  before=allocs;
  pool_t x2 = pool(2*MB + MB/4, 0x32);
  CHECK(vk_pool_init(&x2)==1 && last->nx==4 && import_n[(before+3)%16]==MB*3/4 && import_n[(before+2)%16]==MB);
- // the driver refuses the third part: the two made are given back, and the pool gets shadow storage
- before=allocs;frees=buffer_frees;int mfrees=mem_frees;refuse_from=allocs+2;
+ // the driver refuses the third part: the two made are given back, and the pool is imported in parts that overlap by
+ // 128 KiB, which count for 2.75 MiB instead of 4: no shadow storage
+ before=allocs;frees=buffer_frees;int mfrees=mem_frees;int64_t counted=import_bytes;int shadows0=shadows;
+ refuse_one=allocs+2;all_log[0]=0;
+ pool_t y = pool(PN, 0x36);
+ CHECK(vk_pool_init(&y)==1 && last->nx==3 && last->xlen==MB && last->xstride==MB-MB/8 && !last->smap && shadows==shadows0);
+ CHECK(allocs==before+6 && mem_frees==mfrees+2 && buffer_frees==frees+3 && import_bytes==counted+(int64_t)(MB*11/4));
+ for (int k = 0; k < 3; k++)
+  CHECK(import_at[(before+3+k)%16]==(uintptr_t)y.mem+(uint64_t)k*(MB-MB/8) && import_n[(before+3+k)%16]==(k<2 ? MB : MB*3/4));
+ CHECK(strstr(all_log,"part 3 of 4 of its import was refused (4 MiB of system memory in all"));
+ CHECK(strstr(last_log,"imported in 3 parts of up to 1 MiB"));
+ refuse_one=-1;PoolRec *yr=last;
+ // every import refused from the third part on: the second layout is tried as well, then the pool gets shadow storage
+ before=allocs;frees=buffer_frees;mfrees=mem_frees;refuse_from=allocs+2;counted=import_bytes;
  pool_t x3 = pool(PN, 0x33);
- CHECK(vk_pool_init(&x3)==1 && !last->nx && last->smap && last->salloc && allocs==before+3);
- CHECK(mem_frees==mfrees+2 && buffer_frees==frees+3 && !memcmp(last->smap, x3.mem, (size_t)PN));
+ CHECK(vk_pool_init(&x3)==1 && !last->nx && last->smap && last->salloc && allocs==before+4);
+ CHECK(mem_frees==mfrees+2 && buffer_frees==frees+4 && !memcmp(last->smap, x3.mem, (size_t)PN) && import_bytes==counted);
  refuse_from=-1;
+ // the memory the card may still use (VK_EXT_memory_budget): the halves' 4 MiB would leave less than IMPORT_LEAVES, so the
+ // small overlap is taken at once; with that much left, or where the driver does not say, the halves as before
+ ctx.has_memory_budget=1;drv_usage=100*MB;drv_budget=104*MB+MB/4-1;before=allocs;all_log[0]=0;
+ pool_t y2 = pool(PN, 0x37);CHECK(vk_pool_init(&y2)==1 && last->nx==3 && allocs==before+3);
+ CHECK(strstr(all_log,"parts that overlap by half would count for 4 MiB"));
+ drv_budget++;before=allocs;
+ pool_t y3 = pool(PN, 0x38);CHECK(vk_pool_init(&y3)==1 && last->nx==4 && allocs==before+4);
+ // room for the small overlap's 2.75 MiB and IMPORT_LEAVES, then one byte less, then none (more in use than the budget):
+ // the last two have no import and the driver is not asked; the pool gets shadow storage, as after a refusal
+ drv_budget=drv_usage+3*MB;before=allocs;
+ pool_t y4 = pool(PN, 0x39);CHECK(vk_pool_init(&y4)==1 && last->nx==3 && allocs==before+3);
+ for (int t = 0; t < 2; t++) {
+  drv_budget=t ? drv_usage-1 : drv_usage+3*MB-1;before=allocs;counted=import_bytes;all_log[0]=0;
+  pool_t y8 = pool(PN, (unsigned char)(0x3d+t));
+  CHECK(vk_pool_init(&y8)==1 && !last->nx && last->smap && allocs==before && import_bytes==counted);
+  CHECK(strstr(all_log,"not imported: its parts would count for 3 MiB at least"));
+ }
+ ctx.has_memory_budget=0;
+ // TOTK_HOST_BUDGET: 3 MiB more than the live imports count for is room for the small overlap alone, 1 MiB for neither; a
+ // pool within the largest allocation is refused as the driver would
+ char budget[32];
+ #define HOST_MB(more) (snprintf(budget,sizeof budget,"%llu",(unsigned long long)((uint64_t)import_bytes+(more)*MB+MB-1)/MB),host_mb=budget)
+ HOST_MB(3);before=allocs;   // up to 4 MiB: the live imports' bytes are rounded up
+ pool_t y5 = pool(PN, 0x3a);CHECK(vk_pool_init(&y5)==1 && last->nx==3 && allocs==before+3 && !last->smap);
+ counted=import_bytes;HOST_MB(1);before=allocs;
+ pool_t y6 = pool(PN, 0x3b);CHECK(vk_pool_init(&y6)==1 && !last->nx && last->smap && import_bytes==counted && allocs==before);
+ part_mb=NULL;host_mb="1";before=allocs;
+ pool_t y7 = pool(MB, 0x3c);CHECK(vk_pool_init(&y7)==1 && last->smap && allocs==before);
+ part_mb="1";host_mb=NULL;
+ // a bind that fails: that part's memory goes too, and nothing of it is counted
+ before=allocs;mfrees=mem_frees;counted=import_bytes;bind_fails=1;
+ pool_t y9 = pool(PN, 0x3f);
+ CHECK(vk_pool_init(&y9)==1 && last->nx==3 && allocs==before+4 && mem_frees==mfrees+1 && import_bytes==counted+(int64_t)(MB*11/4));
+ // a pool that goes away: every part's buffer and memory go, and what they counted for
+ counted=import_bytes;mfrees=mem_frees;frees=buffer_frees;
+ destroy_rec(&ctx,yr);
+ CHECK(import_bytes==counted-(int64_t)(MB*11/4) && mem_frees==mfrees+3 && buffer_frees==frees+3);
  // within the limit, or TOTK_IMPORT_PART_MB=0: one import, as before
  part_mb="3";before=allocs;
  pool_t x4 = pool(PN, 0x34);CHECK(vk_pool_init(&x4)==1 && !last->nx && last->mem && allocs==before+1 && import_n[before%16]==PN);
