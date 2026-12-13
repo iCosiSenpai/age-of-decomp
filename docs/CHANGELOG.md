@@ -53,11 +53,6 @@ logs to find and fix problems: please report what you see, with the newest `game
   version. Not tried on such a laptop: checked here with an RTX 5070 Ti, an Intel chip and a software card that cannot
   run the game.
 
-### Still being worked on
-- At 90 and 120 FPS, which are experimental, a battle can get stuck, the first one above all: X and Y stop answering
-  or the battle does not go on. Choose 60 FPS until it is fixed: one of the players who reported it on RecompLauncher
-  wrote that the same battle goes on there.
-
 ## 0.4.3 (2026-12-12)
 
 ### Game
