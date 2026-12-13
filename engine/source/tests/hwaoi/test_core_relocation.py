@@ -38,6 +38,7 @@ HEAD = r'''
 #define RT_TRACE_SCHED 1
 #define AP_FIRST_NS 100
 #define AP_GAP_NS 100
+#define AP_RESCUE_NS 100000000ull
 #define AP_LOG_N 10
 enum { S_RUN, S_CORE, DG_GAME, DG_HOST, AP_NONE, AP_RETRY, AP_SENT };
 typedef struct Cpu { uint64_t pc, x[31]; } Cpu;
@@ -46,7 +47,7 @@ struct DgRel { uint64_t kick, host_end, pc, lr; int host, pre, prio; uint32_t h;
 struct RtThread {
     int preempt, host_depth, prio, effective, core, cur_core;
     uint32_t handle, tid;
-    uint64_t mask, cseq, pre_since, npre, grant_at, lg_ns, lg_n, lg_max;
+    uint64_t mask, cseq, csince, pre_since, npre, grant_at, lg_ns, lg_n, lg_max;
     uint64_t dg_since, dg_kick, dg_host_end, dg_pc, dg_lr;
     int dg_host_kick, dg_cls, cv;
     struct DgRel dg_rel;
@@ -59,9 +60,9 @@ struct RtThread {
 };
 static RtThread *g_core_owner[NCORE], *g_core_wait, *tcur;
 static struct DgRel g_dg_rel;
-static int g_held_max, g_diag, rt_trace, g_ap = 1, g_ap_int, G;
+static int g_held_max, g_diag, rt_trace, g_ap = 1, g_ap_int, g_ap_can, G;
 static uint64_t g_wseq, g_pre_n, g_pre_ns, g_pre_max, g_pre_req, g_pre_stale;
-static uint64_t g_ap_spin_ok, g_ap_host, g_ap_deferred, g_ap_fail, g_ap_pc, g_ap_sent, g_ap_taken;
+static uint64_t g_ap_spin_ok, g_ap_host, g_ap_deferred, g_ap_fail, g_ap_pc, g_ap_sent, g_ap_taken, g_ap_lost;
 static int g_ap_log;
 static uint64_t g_gen_lo = 0x1000, g_gen_hi = 0x2000;
 static uint64_t now = 100000, stop_rip = 0x1500;
@@ -81,7 +82,15 @@ static int cores_enabled(void) { return 1; }
 static void acct(RtThread *t, int st) { (void)t; (void)st; }
 static void plat_cond_signal(int *cv) { (*cv)++; signals++; }
 static void plat_cond_wait(int *cv, int *mutex) { (void)cv; (void)mutex; CHECK(0 && "unexpected scheduler block"); }
-static void plat_cond_wait_ms(int *cv, int *mutex, uint32_t ms) { (void)ms; plat_cond_wait(cv, mutex); }
+static int timed_waits, timed_ms[8];
+static void (*timed_wait)(void);   // what happens while the waiter sleeps ms; unset: no timed wait is expected
+static void plat_cond_wait_ms(int *cv, int *mutex, uint32_t ms) {
+    if (!timed_wait) { plat_cond_wait(cv, mutex); return; }
+    CHECK(timed_waits < 8);
+    timed_ms[timed_waits++] = (int)ms;
+    now += ms * 1000000ull;
+    timed_wait();
+}
 static void plat_pause(void) { }
 static int dg_class0(RtThread *t) { (void)t; return 0; }
 static void dg_done(RtThread *t) { (void)t; }
@@ -115,12 +124,19 @@ static void reset(void) {
     owner.cseq = 0; waiter.cseq = 1; third.cseq = 2;
     g_core_owner[0] = &owner; g_core_wait = &waiter; tcur = &owner;
     g_diag = rt_trace = g_ap_int = lock_depth = signals = stop_calls = resume_calls = 0;
-    g_ap = stop_result = resume_result = 1; resume_to = 0; host_transition = NULL;
+    g_ap = stop_result = resume_result = 1; g_ap_can = 0; resume_to = 0; host_transition = NULL;
     g_pre_n = g_pre_ns = g_pre_max = g_pre_req = g_pre_stale = 0;
-    g_ap_deferred = g_ap_host = g_ap_fail = g_ap_pc = g_ap_sent = g_ap_taken = 0;
+    g_ap_deferred = g_ap_host = g_ap_fail = g_ap_pc = g_ap_sent = g_ap_taken = g_ap_lost = 0;
     stop_rip = 0x1500;
 }
 static void request(void) { lock(); core_kick(); unlock(); }
+// The owner during a timed sleep of the waiter (which drops G): it polls in lifted code, and gives its core up only in
+// kern_ap_stub, where ap_try sent it.
+static void poll_owner(void) {
+    if (!owner.ap_pending) return;
+    RtThread *self = tcur;
+    unlock(); tcur = &owner; kern_ap_yield(); tcur = self; lock();
+}
 static void full(void) {
     for (int c = 1; c < NCORE; c++) { other[c].prio = other[c].effective = 44; other[c].mask = 1ull << c; other[c].cur_core = c; g_core_owner[c] = &other[c]; }
 }
@@ -201,7 +217,38 @@ int main(void) {
     kern_ap_yield(); CHECK(!owner.ap_pending && owner.cur_core == 1 && waiter.cur_core == 0 && g_ap_taken == 1);
     reset(); request(); CHECK(ap_try(&waiter) == AP_SENT); full(); kern_ap_yield();
     CHECK(owner.cur_core == 0 && waiter.cur_core == -1 && !owner.ap_pending && !g_ap_taken);
+    // Sent to the stub and on its way through it (host code): left alone, however long it takes.
+    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_rip == 0x1500);
+    for (int i = 0; i < 3; i++) {
+        now += AP_GAP_NS; stop_rip = 0x3000;
+        CHECK(ap_try(&waiter) == AP_RETRY && resume_to == 0 && owner.ap_rip == 0x1500 && owner.ap_pending);
+    }
+    // In lifted code again without having been there: the redirection was lost, and the next one goes out. Before, an
+    // owner whose redirection was lost was never interrupted again and its core never came back.
+    now += AP_GAP_NS; stop_rip = 0x1600;
+    CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 1 && g_ap_sent == 2 && resume_to != 0 && owner.ap_rip == 0x1600);
+    now += AP_GAP_NS; stop_rip = 0x1700; CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 2 && owner.ap_rip == 0x1700);
+    kern_ap_yield(); CHECK(!owner.ap_pending && owner.cur_core == 1 && waiter.cur_core == 0 && g_ap_taken == 1);
+    CHECK(g_ap_lost == 2);
+    // An owner that gives its core up by itself with the flag still set was never in the stub: counted, and reachable
+    // again the next time it owns a core.
+    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_pending);
+    lock(); core_put(&owner); unlock();
+    CHECK(!owner.ap_pending && g_ap_lost == 1 && owner.cur_core == -1 && waiter.cur_core == 0);
     CHECK(g_ap_spin_ok == 0);
+    // Without asynchronous preemption (TOTK_ASYNC_PREEMPT=0 and 2) an owner that only polls is left alone for
+    // AP_RESCUE_NS and then interrupted all the same: the wait always ends.
+    reset(); g_ap = 0; g_ap_can = 1; g_core_wait = NULL; timed_wait = poll_owner; timed_waits = 0;
+    waiter.prio = waiter.effective = 43; tcur = &waiter;
+    lock(); core_take(&waiter); unlock();
+    CHECK(waiter.cur_core == 0 && owner.cur_core == 1 && stop_calls == 1 && g_ap_sent == 1 && g_ap_taken == 1);
+    CHECK(timed_waits == 2 && timed_ms[0] == 100 && timed_ms[1] == 1);
+    // With it the first interruption comes at once.
+    reset(); g_ap_int = g_ap_can = 1; g_core_wait = NULL; timed_waits = 0;
+    waiter.prio = waiter.effective = 43; tcur = &waiter;
+    lock(); core_take(&waiter); unlock();
+    CHECK(waiter.cur_core == 0 && owner.cur_core == 1 && timed_waits == 1 && timed_ms[0] == 1);
+    timed_wait = NULL;
     printf("core relocation: %d checks passed\n", checks);
     return 0;
 }
