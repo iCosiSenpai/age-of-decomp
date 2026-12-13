@@ -10,6 +10,13 @@ logs to find and fix problems: please report what you see, with the newest `game
 ## 0.4.5 (unreleased)
 
 ### Graphics
+- With DLSS, a turning camera no longer leaves copies of Zelda, of the people around her and of plants behind in dark
+  places. In a dark cave the game brightens its picture about 2,500 times before it shows it, and nothing told DLSS
+  so: to DLSS the scene was too dark for those copies to matter, and it kept them. It now gets the brightness the game
+  itself uses. With *Quality*, *Balanced* and *Performance* the copies were fainter (doubled spears and plants, an outline
+  around a head): there DLSS took the picture's colours for another kind than they are. In the cave of the first mission
+  at 5120x1440, DLAA and *Quality* showed them before and show none now; FSR had none there. Thanks to @lustrousdragon,
+  whose video showed it (#128).
 - Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
   graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
   second copy is gone: the card gets the pages the game writes, about 5 MB a frame in a battle. With the memory laid
@@ -22,6 +29,15 @@ logs to find and fix problems: please report what you see, with the newest `game
   with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
   have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
   (#92). Not tried on a Steam Deck.
+
+### Ultrawide (21:9 and 32:9)
+- The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that
+  changes the map's layer; the green bars above and below are as wide as the screen. It stayed around the 16:9 middle
+  while the map filled the picture. The names, the cards and the button guide stay in the middle.
+- The map no longer shows at both sides of a shop or of the device dispenser: the sides are black, as beside a movie.
+  The game draws the map behind those pictures, where a 16:9 screen never shows it. Seen here in the armoury; my save
+  does not reach the dispenser yet, whose picture is handled in the same way.
+- Both need the game to be built again. Thanks to @lustrousdragon for the two screenshots (#104).
 
 ## 0.4.4 (2026-12-13)
 

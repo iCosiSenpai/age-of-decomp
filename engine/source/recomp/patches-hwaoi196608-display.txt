@@ -354,6 +354,54 @@ site hwaoi_wide_parked main 00affe84 1e2e1004 @page:x11 911d416b f9400269 f94009
 set hwaoi_wide_fade TOTK_WIDE_FADE 1
 site hwaoi_wide_fade main 00affc9c 2d5ed666 2d5ed666 @page:x11 911dc16b b940c26c b940016d 4a0d018c 7941e26d b940056e 4a0e01ad 2a0d018c 5ac0118c 53057d8c 9100216b bc6c7976 1e3608c6
 
+# The world map's frame at the picture's edges (set hwaoi_wide_frame; Age of Decomp, GitHub #104). On a canvas wider than
+# 16:9 the map fills the picture, but the frame around it (the layout 02_00_worldmap_parts_frame: the stones, their glow
+# and the green bars above and below) and the strip with the map's layers stayed around the 16:9 middle. Two sites in the
+# function that builds a pane's matrix (main+affbc0, x19 the pane):
+# - main+affe8c, where v3 holds what the pane's anchor adds to its own translation (its matrix at [+0xe8], +0x30): the ten
+#   parts under NULL_frame_side, the four corners of letters (NULL_lt, NULL_rt, NULL_lb, NULL_rb of
+#   02_00_worldmap_parts_frame_eff) and the strip (02_00_worldmap_parts_map_tab_area) move by dx to the side they are on
+#   (the sign of both together); all of them stand at x = -960 or 960, and what a part contains follows its matrix. x9 is
+#   written there by the original instruction; x11..x15, v16 and v17 are free.
+# - main+affca0, right after the pane's own scale is read (x in s6; set hwaoi_wide_fade's site is the instruction
+#   before): the parts as wide as the screen (under NULL_frame_updown and NULL_appline, the four PIC_appline_*, the
+#   scanning line, the letters' light and the blue glow) get the canvas's width. x11..x14 and v22..v26 are free there. A
+#   root pane has no parent: it stands in for its own.
+# A pane is known by its name hash (+0xc0), compared four at a time. Page +0x780: {dx = (canvas width - 1920) / 2, canvas
+# width / 1920}, +0x790 the corners, +0x7a0 and +0x7b0 the wide parts, +0x7c0 the wide parts' parents, +0x7e0 the strip
+# and NULL_frame_side. Flag-free.
+set hwaoi_wide_frame TOTK_WIDE_FRAME 1
+site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
+site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 b9003d09
+
+# What counts as on the screen for a marker (set hwaoi_wide_onscreen; Age of Decomp, GitHub #104). The game places its
+# markers (the map's pointer to a mission on another layer, the markers of a battle) in a screen of 1920x1080 whose x
+# starts at the 16:9 screen's left edge, and leaves one out that lies further out than its margins (+0x78 and +0x7c of
+# the marker): x below -margin, or above 1920 + margin. Two functions ask: main+160fd1c, which finds the place of
+# something in a battle, and main+161056c for a place given from the screen's middle. So the pointer beside the strip of
+# layers went out when the strip moved to the canvas's edge (seen; found with a hardware watch on its pane). In both the
+# bounds of x move out by dx (page +0x780). What is kept at the screen's edges by main+161072c (markers with an arrow)
+# still is at those of 16:9. Flag-free; the registers they use are free there (written before they are read).
+set hwaoi_wide_onscreen TOTK_WIDE_ONSCREEN 1
+site hwaoi_wide_onscreen main 016103f8 1e203843 @page:x9 1e203843 bd478124 1e243863
+site hwaoi_wide_onscreen main 01610690 1e203822 @page:x9 1e203822 bd478123 1e233842
+site hwaoi_wide_onscreen main 016106d0 1e232800 @page:x10 bd478144 1e242863 1e232800
+site hwaoi_wide_onscreen main 01610448 1e242800 @page:x10 bd478145 1e252884 1e242800
+
+# The map behind a full-screen picture (set hwaoi_wide_cover; Age of Decomp, GitHub #104). A shop and the device dispenser
+# are drawn over the world map as a picture of the 16:9 screen (PIC_ext_still_facilities_shop; PIC_bg_minus and PIC_bg_sky
+# of 02_80_znaidispenser_parts_animation), and the game goes on drawing the map behind it (a frame dump of a shop: the
+# map, then the picture), so on a wider canvas the map showed at both sides. While such a picture is drawn at full
+# opacity, the map under it is left out, and the sides are black as beside a movie:
+# - main+b04548, where a picture pane that is about to be drawn gets its "drawn" flag (x0 the pane): one of the pictures
+#   with its alpha (+0x113) at 255 writes the frame number at page +0x788 to page +0x78c. x10..x13, v16 and v17 are free.
+# - main+afe400, where a pane without a picture of its own loads its number of children before it draws them (x21 the
+#   pane): the map's NULL_worldmap_size has none while page +0x78c is at most 3 frames old. x9..x12 are free.
+# The runtime counts the presents at page +0x788 (res_frame). Page +0x7d0: the pictures' name hashes, +0x7e8 the map's.
+set hwaoi_wide_cover TOTK_WIDE_COVER 1
+site hwaoi_wide_cover main 00b04548 b9010408 @page:x10 b9010408 911e014a b940c00b 4e040d70 3dc01551 6eb18e10 6eb0aa10 1e26020b 39444c0c 1100058c 53087d8c 4b0c03ec 0a0c016b 2941354c 4a0d018c 0a0b018c 4a0d018c b9000d4c
+site hwaoi_wide_cover main 00afe400 b9403ab6 @page:x9 b9403ab6 911e0129 b940c2aa b940692b 4a0b014a 5ac0114a 53057d4a 2941312b 4b0c016b 53027d6b 5ac0116b 53057d6b 0a0b014a 5100054a 0a0a02d6
+
 # Cheats (GitHub #65), each off unless its setting is on.
 # Infinite rupees (set aod_cheat_rupees, CHEAT_RUPEES): the rupees are a u32 at +8 of the player's data record, which
 # every change reaches through the same chain (a table of records, +0x10, two loads) and clamps to 9,999,999

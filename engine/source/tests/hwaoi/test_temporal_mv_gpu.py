@@ -98,7 +98,8 @@ static void barrier(VkCommandBuffer cb, VkPipelineStageFlags from, VkAccessFlags
 
 MAIN = r'''
 int main(int argc, char **argv) {
-    REQUIRE(argc == 2 && (!strcmp(argv[1], "dlss") || !strcmp(argv[1], "fsr")));
+    REQUIRE(argc == 4 && (!strcmp(argv[1], "dlss") || !strcmp(argv[1], "fsr")));
+    float game_exposure = !strcmp(argv[2], "nan") ? NAN : (float)atof(argv[2]);   // what the game's texture holds
     int dlss = !strcmp(argv[1], "dlss");
     VkApplicationInfo ai = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
     VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai};
@@ -147,11 +148,16 @@ int main(int argc, char **argv) {
     Img zin = image(VK_FORMAT_R32_SFLOAT, in), ph = image(VK_FORMAT_R32_SFLOAT, in), st = image(VK_FORMAT_R8_UINT, in);
     Img mv = image(VK_FORMAT_R16G16_SFLOAT, out), mvsr = image(VK_FORMAT_R16G16_SFLOAT, out);
     Img zout = image(VK_FORMAT_R32_SFLOAT, out), hout = image(VK_FORMAT_R32_SFLOAT, out), bias = image(VK_FORMAT_R8_UNORM, out);
-    Img all[8] = {zin, ph, st, mv, mvsr, zout, hout, bias};
-    Buf up = buffer(W * H * 9, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), down = buffer(W * H * 9, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    Img ein = image(VK_FORMAT_R32_SFLOAT, in), eout = image(VK_FORMAT_R32_SFLOAT, out | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    Img all[10] = {zin, ph, st, mv, mvsr, zout, hout, bias, ein, eout};
+    Buf up = buffer(W * H * 17, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), down = buffer(W * H * 13, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     memcpy(up.map, depth, sizeof depth);
     memcpy(up.map + W * H * 4, prev, sizeof prev);
     memcpy(up.map + W * H * 8, sten, sizeof sten);
+    float expo[W * H], before[W * H];   // the game's texture: the exposure, then other numbers; the last scene's exposure
+    for (int i = 0; i < W * H; i++) expo[i] = i ? 0.25f : game_exposure, before[i] = 7.0f;
+    memcpy(up.map + W * H * 9, expo, sizeof expo);
+    memcpy(up.map + W * H * 13, before, sizeof before);
 
     VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
         .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
@@ -159,24 +165,25 @@ int main(int argc, char **argv) {
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
     VkSampler samp;
     VK(vkCreateSampler(dev, &sci, NULL, &samp));
-    VkDescriptorType types[8] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VkDescriptorType types[10] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    VkImageView views[8] = {zin.view, mv.view, zout.view, ph.view, bias.view, st.view, hout.view, mvsr.view};
-    VkDescriptorSetLayoutBinding lb[8];
-    VkDescriptorImageInfo ii[8];
-    VkWriteDescriptorSet wr[8];
-    for (int i = 0; i < 8; i++) {
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    VkImageView views[10] = {zin.view, mv.view, zout.view, ph.view, bias.view, st.view, hout.view, mvsr.view, ein.view, eout.view};
+    VkDescriptorSetLayoutBinding lb[10];
+    VkDescriptorImageInfo ii[10];
+    VkWriteDescriptorSet wr[10];
+    for (int i = 0; i < 10; i++) {
         int sampled = types[i] == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         lb[i] = (VkDescriptorSetLayoutBinding){.binding = (uint32_t)i, .descriptorType = types[i], .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
         ii[i] = (VkDescriptorImageInfo){sampled ? samp : VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL};
     }
     VkDescriptorSetLayoutCreateInfo slci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 8, .pBindings = lb};
+        .bindingCount = 10, .pBindings = lb};
     VkDescriptorSetLayout sl;
     VK(vkCreateDescriptorSetLayout(dev, &slci, NULL, &sl));
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5}};
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6}};
     VkDescriptorPoolCreateInfo dpci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
         .poolSizeCount = 2, .pPoolSizes = sizes};
     VkDescriptorPool dp;
@@ -185,16 +192,16 @@ int main(int argc, char **argv) {
         .descriptorSetCount = 1, .pSetLayouts = &sl};
     VkDescriptorSet ds;
     VK(vkAllocateDescriptorSets(dev, &dsai, &ds));
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 10; i++)
         wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds,
             .dstBinding = (uint32_t)i, .descriptorCount = 1, .descriptorType = types[i], .pImageInfo = &ii[i]};
-    vkUpdateDescriptorSets(dev, 8, wr, 0, NULL);
+    vkUpdateDescriptorSets(dev, 10, wr, 0, NULL);
     // vk_temporal.c mv_pass's own push constants, filled as it fills them
     PC_STRUCT
     for (int i = 0; i < 16; i++) pc.r[i] = (float)(i % 5 == 0);   // the camera did not move
     pc.size[0] = W, pc.size[1] = H, pc.jitter[0] = pc.jitter[1] = 0, pc.pjitter[0] = pc.pjitter[1] = 0;
     pc.history = 1, pc.tolerance = BIAS_TOLERANCE, pc.chars = 1;
-    pc.drop = (uint32_t)temporal_drop_default(dlss);
+    pc.drop = (uint32_t)temporal_drop_default(dlss), pc.expo = (uint32_t)atoi(argv[3]);
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc};
     VkPipelineLayoutCreateInfo plci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &sl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
@@ -218,20 +225,22 @@ int main(int argc, char **argv) {
     VK(vkAllocateCommandBuffers(dev, &cai, &cb));
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     VK(vkBeginCommandBuffer(cb, &bi));
-    VkImageMemoryBarrier ib[8];
-    for (int i = 0; i < 8; i++)
+    VkImageMemoryBarrier ib[10];
+    for (int i = 0; i < 10; i++)
         ib[i] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask =
             VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = all[i].img,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 8, ib);
+                         VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 10, ib);
     copy(cb, up.buf, 0, zin.img, 1);
     copy(cb, up.buf, W * H * 4, ph.img, 1);
     copy(cb, up.buf, W * H * 8, st.img, 1);
+    copy(cb, up.buf, W * H * 9, ein.img, 1);
+    copy(cb, up.buf, W * H * 13, eout.img, 1);
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT);
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
     vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
@@ -241,6 +250,7 @@ int main(int argc, char **argv) {
     copy(cb, down.buf, 0, mv.img, 0);
     copy(cb, down.buf, W * H * 4, mvsr.img, 0);
     copy(cb, down.buf, W * H * 8, bias.img, 0);
+    copy(cb, down.buf, W * H * 9, eout.img, 0);
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     VK(vkEndCommandBuffer(cb));
     VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
@@ -272,6 +282,9 @@ int main(int argc, char **argv) {
         }
     printf("temporal mv %s: drop %u, %d pixels in the history mask, %d upscaler motions outside the picture, %d problems\n",
            argv[1], pc.drop, marked, outside, bad);
+    float exposure[2];
+    memcpy(exposure, down.map + W * H * 9, sizeof exposure);
+    printf("exposure %g, beside it %g\n", exposure[0], exposure[1]);
     vkDestroyPipeline(dev, pipe, NULL);
     vkDestroyShaderModule(dev, sm, NULL);
     vkDestroyPipelineLayout(dev, pl, NULL);
@@ -279,7 +292,7 @@ int main(int argc, char **argv) {
     vkDestroyDescriptorSetLayout(dev, sl, NULL);
     vkDestroySampler(dev, samp, NULL);
     vkDestroyCommandPool(dev, pool, NULL);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 10; i++) {
         vkDestroyImageView(dev, all[i].view, NULL);
         vkDestroyImage(dev, all[i].img, NULL);
         vkFreeMemory(dev, all[i].mem, NULL);
@@ -296,7 +309,7 @@ int main(int argc, char **argv) {
 def source(mutate=None):
     """The fixture, with vk_temporal.c's own push constants, tolerance and drop choice (mutate: text -> text)."""
     temporal = (ROOT / "runtime/vk_temporal.c").read_text(encoding="utf-8")
-    pc = re.search(r"struct \{ float r\[16\], size\[2\][^;]*; uint32_t chars, drop; \} pc;", temporal)
+    pc = re.search(r"struct \{ float r\[16\], size\[2\][^;]*; uint32_t chars, drop, expo; \} pc;", temporal)
     tolerance = re.search(r"#define BIAS_TOLERANCE [0-9.]+f", temporal)
     if not pc or not tolerance:
         raise AssertionError("vk_temporal.c's push constants or tolerance moved: update this test")
@@ -322,8 +335,8 @@ class TemporalMotionGpuTests(unittest.TestCase):
         p = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
-    def fixture(self, folder, backend):
-        p = subprocess.run([str(folder / EXE), backend], cwd=folder, capture_output=True, text=True, timeout=60)
+    def fixture(self, folder, backend, exposure="2521.39", bound="1"):
+        p = subprocess.run([str(folder / EXE), backend, exposure, bound], cwd=folder, capture_output=True, text=True, timeout=60)
         aod_toolchain.skip_without_vulkan(self, p)
         return p
 
@@ -342,6 +355,36 @@ class TemporalMotionGpuTests(unittest.TestCase):
             p = self.fixture(folder, "dlss")
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
             self.assertIn("DLSS's motion outside the picture", p.stderr)
+
+
+    def test_dlss_gets_the_games_exposure(self):
+        """GitHub #128: DLSS judges its history in the brightness it is told. In a dark cave the game's exposure is about
+        2,500 and DLSS's own measure was far below it, so it kept the copies a turning camera leaves there."""
+        with tempfile.TemporaryDirectory(prefix="hwaoi-temporal-expo-") as tmp:
+            folder = Path(tmp)
+            self.build(folder, source())
+            for held, bound, expect in (("2521.39", "1", "2521.39"), ("0.0126915", "1", "0.0126915"), ("0", "1", "1"),
+                                        ("nan", "1", "1"), ("-3", "1", "1"), ("1e30", "1", "1"), ("2521.39", "0", "7"),
+                                        ("2521.39", "2", "1")):
+                # bound 0: the scene had none, the last one's stays; 2: the tone-mapped picture, whose exposure is 1
+                p = self.fixture(folder, "dlss", held, bound)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(f"exposure {expect}, beside it 7\n", p.stdout, (held, bound))
+
+    def test_the_exposure_goes_from_the_bloom_to_dlss(self):
+        temporal = (ROOT / "runtime/vk_temporal.c").read_text(encoding="utf-8")
+        self.assertIn("t->format == VK_FORMAT_R32_SFLOAT && t->width == 4 && t->height == 1", temporal)
+        self.assertIn("const VkTexImage *e = hdr && exposure_told() ? game_exposure(ex) : NULL;", temporal)
+        # an upscaling mode: the tone-mapped picture, decoded from sRGB by the blit into T.cin, with the exposure 1
+        self.assertIn("int decoded = copy && cf == VK_FORMAT_R8G8B8A8_SRGB && exposure_told();", temporal)
+        self.assertIn(".expo = {decoded || (!copy && T.expo_ok) ? T.expo.img : VK_NULL_HANDLE,", temporal)
+        self.assertIn(".hdr = !copy || decoded,", temporal)
+        self.assertIn("pc.expo = ev ? 1 : one ? 2 : 0;", temporal)
+        self.assertIn("mv_pass(ex, zv, sv, ev, !hdr, w, h, T.ux, T.uy);", temporal)
+        dlss = (ROOT / "runtime/aod_dlss.cpp").read_text(encoding="utf-8")
+        self.assertIn("o.useAutoExposure = expo ? sl::Boolean::eFalse : sl::Boolean::eTrue;", dlss)
+        self.assertIn("sl::kBufferTypeExposure", dlss)
+        self.assertIn("|| expo != own_expo) {", dlss)   # the options follow when the texture comes or goes
 
 
 if __name__ == "__main__":

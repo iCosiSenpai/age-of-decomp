@@ -779,7 +779,9 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
     sl::Result r;
     // w, h: the output; rw, rh: the render size the scene, the depth and the motion vectors have
     uint32_t w = f->color_out.width, h = f->color_out.height, rw = f->color_in.width, rh = f->color_in.height;
-    if (w != g_out_w || h != g_out_h || rw != g_in_w || rh != g_in_h || f->hdr != g_hdr) {
+    static int own_expo = -1;   // the options' exposure: the frame's texture (1) or DLSS's own measure (0)
+    int expo = f->expo.image != VK_NULL_HANDLE;
+    if (w != g_out_w || h != g_out_h || rw != g_in_w || rh != g_in_h || f->hdr != g_hdr || expo != own_expo) {
         // The mode whose ratio is nearest: 1 DLAA, 1.5 quality, 1.72 balanced, 2 performance, 3 ultra performance.
         double ratio = rw ? (double)w / rw : 1.0;
         sl::DLSSMode mode = ratio < 1.2 ? sl::DLSSMode::eDLAA : ratio < 1.6 ? sl::DLSSMode::eMaxQuality
@@ -791,13 +793,17 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
         o.mode = mode;
         o.outputWidth = w, o.outputHeight = h;
         o.colorBuffersHDR = f->hdr ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-        o.useAutoExposure = sl::Boolean::eTrue;
+        o.useAutoExposure = expo ? sl::Boolean::eFalse : sl::Boolean::eTrue;
+        // TOTK_DLSS_EXPOSURE=<factor>, a test: a fixed exposure in place of DLSS's own (vk_temporal.c gives none then)
+        if (const char *e = cfg_get("TOTK_DLSS_EXPOSURE"); e && atof(e) > 0)
+            o.useAutoExposure = sl::Boolean::eFalse, o.exposureScale = (float)atof(e);
         if ((r = dlss_options(g_view_sr, o)) != sl::Result::eOk) {
             if (fails++ < 5) rt_log("dlss: slDLSSSetOptions %ux%u -> %ux%u: %s (%d)", rw, rh, w, h, result_name(r), (int)r);
             return 0;
         }
-        g_out_w = w, g_out_h = h, g_in_w = rw, g_in_h = rh, g_hdr = f->hdr;
-        rt_log("dlss: %s, %ux%u -> %ux%u, %s colour", names[(uint32_t)mode], rw, rh, w, h, f->hdr ? "HDR" : "display");
+        g_out_w = w, g_out_h = h, g_in_w = rw, g_in_h = rh, g_hdr = f->hdr, own_expo = expo;
+        rt_log("dlss: %s, %ux%u -> %ux%u, %s colour%s", names[(uint32_t)mode], rw, rh, w, h, f->hdr ? "linear" : "display",
+               expo ? " with its exposure" : "");
         if (!(token = token_of(index))) return 0;
     }
     // The camera for DLSS's own viewport, every frame (frame generation's is set by aod_fg_scene)
@@ -851,6 +857,14 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
         (r = sl_tag(*token, g_view_sr, &bias_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
         static int bias_fails;
         if (bias_fails++ < 3) rt_log("dlss: the history mask was not taken: %s (%d)", result_name(r), (int)r);
+    }
+    sl::Resource exposure(sl::ResourceType::eTex2d, (void *)f->expo.image, nullptr, (void *)f->expo.view, general);
+    if (expo) resource(exposure, f->expo);
+    sl::Extent one{0, 0, 1, 1};
+    sl::ResourceTag expo_tag(&exposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate, &one);
+    if (expo && (r = sl_tag(*token, g_view_sr, &expo_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
+        if (fails++ < 5) rt_log("dlss: the exposure was not taken: %s (%d)", result_name(r), (int)r);
+        return 0;
     }
     const sl::BaseStructure *inputs[] = {&g_view_sr};
     r = sl_evaluate(sl::kFeatureDLSS, *token, inputs, 1, (sl::CommandBuffer *)cb);
