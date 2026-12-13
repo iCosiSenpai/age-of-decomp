@@ -1,7 +1,7 @@
 """The battle's clock at 90 and 120 (recomp/patches-hwaoi196608-rate.txt, set hwaoi_ticks: GitHub #68, #83, #85): the lifted sites
 run in a battle's order of things, update after update, with the whole ticks the latch gives. The timers that ask "has the clock
-moved?" must count every tick at any rate and stand still in a pause; a walking unit must not be taken for one that is stuck. With
-the four sites as the game has them both go wrong as soon as an update has no whole tick."""
+moved?" must count every tick at any rate and stand still in a pause; a walking unit must not be taken for one that is stuck, and
+one that a wall holds must be. With the sites as the game has them all of it goes wrong as soon as an update has no whole tick."""
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +18,7 @@ import patches
 from lifter import Lifter
 
 BASE = 0x7000000000
-CLOCK, GLIDE, STUCK, CHOICE = SITES = (0x11B1ED4, 0x11B26E8, 0x124E4B8, 0x1213340)
+CLOCK, GLIDE, STUCK, CHOICE, WHOLE, LENGTH = SITES = (0x11B1ED4, 0x11B26E8, 0x124E4B8, 0x1213340, 0x1248FA4, 0x1248FC4)
 # the timers' own question (main+12b86ac): cmp w2,w1; ldr w3,[x12]; csel w1,wzr,w3,eq
 TIMER, TIMER_WORDS = 0x12B86AC, (0x6B01005F, 0xB9400183, 0x1A8303E1)
 
@@ -35,11 +35,12 @@ static uint8_t *const page=(uint8_t*)(uintptr_t)0x70029a0000ull;
 static uint32_t whole;   // the ticks of this update: main+2896720, and the patch page's copy
 static void ticks(uint32_t w){whole=w;memcpy(page+0x114,&w,4);}
 static Cpu fresh(void){Cpu c;memset(&c,0xa5,sizeof c);c.nzcv=0x60000000;c.fpcr=0;c.fpsr=0;return c;}
-// only the registers in xs may change (and the flags where a site may: none here)
-static void kept(const Cpu *c,const Cpu *b,unsigned xs){
- for(unsigned i=0;i<32;i++){if(!(xs>>i&1))assert(c->x[i]==b->x[i]);assert(c->v[i]==b->v[i]);}
+// only the registers in xs and the vector ones in vs may change
+static void kept_v(const Cpu *c,const Cpu *b,unsigned xs,unsigned vs){
+ for(unsigned i=0;i<32;i++){if(!(xs>>i&1))assert(c->x[i]==b->x[i]);if(!(vs>>i&1))assert(c->v[i]==b->v[i]);}
  assert(c->sp==b->sp&&c->pc==b->pc&&c->fpcr==b->fpcr&&c->nzcv==b->nzcv);
 }
+static void kept(const Cpu *c,const Cpu *b,unsigned xs){kept_v(c,b,xs,0);}
 typedef struct{uint32_t pad[7],now,before;}Battle;   // +0x1c, +0x20
 static void clock_start(Battle *t){   // main+11b1ec4 and the site after it
  Cpu c=fresh(),b;c.x[0]=(uintptr_t)t;c.x[8]=t->now;b=c;f_70011b1ed4(&c);kept(&c,&b,1u<<8|1u<<10|1u<<11);
@@ -54,6 +55,25 @@ static int second_passed(uint32_t walked){   // main+124e4a8..e4c8: walked % 60 
 }
 static int choose(uint32_t now,uint32_t n){   // main+121333c..3344: now % (60 n) == 0
  Cpu c=fresh(),b;c.x[9]=n*60;c.x[12]=now/(n*60);c.x[19]=now;b=c;f_7001213340(&c);kept(&c,&b,1u<<9|1u<<12);return(uint32_t)c.x[9]==0;
+}
+
+static u128 lane(float f){uint32_t u;memcpy(&u,&f,4);return u;}
+static float flt(u128 v){uint32_t u=(uint32_t)v;float f;memcpy(&f,&u,4);return f;}
+// main+1248fa0..8fe8: is a unit that moved `moved` in this update blocked? part: the update's ticks (main+2896724), pace: its own factor
+static int blocked(float moved,float speed,float part,float pace){
+ memcpy((uint8_t*)(uintptr_t)0x7002896724ull,&part,4);
+ Cpu c=fresh(),b;c.v[0]=lane(1.0f*part*pace);b=c;f_7001248fa4(&c);kept_v(&c,&b,1u<<8|1u<<9,1u|1u<<16);
+ const float length=speed*(float)(uint32_t)((uint32_t)c.x[8]*2);   // main+1246954
+ c=fresh();c.v[0]=lane(length);b=c;f_7001248fc4(&c);kept_v(&c,&b,1u<<9,1u|1u<<2);
+ return moved*moved<flt(c.v[0]);
+}
+static void blocked_units(int fixed){
+ static const float part[]={1,2,.5f,2.f/3,.6f,.5022f,1.25f};
+ for(unsigned i=0;i<7;i++)for(int pace=1;pace<3;pace++){
+  const float t=part[i],v=7;   // v a tick: held by a wall, pushed back, as fast as it can, thrown
+  if(fixed||t==1||t==2){assert(blocked(0.01f,v,t,(float)pace)&&blocked(v*t*(float)pace*.9f,v,t,(float)pace)&&!blocked(v*t*(float)pace*2.2f,v,t,(float)pace));}
+  else if(t<1&&pace==1)assert(!blocked(0.01f,v,t,1));   // as the game has it: never blocked
+ }
 }
 
 typedef struct{uint32_t updates,ticks,timer,cancels,seconds,choices,glided;}Run;
@@ -92,6 +112,8 @@ static void rate(const char *name,const uint32_t *s,unsigned n,float part,int fi
 }
 int main(void){setvbuf(stdout,0,_IONBF,0);
  assert(VirtualAlloc(page,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==page);
+ uint8_t *const room=(uint8_t*)(uintptr_t)0x7002890000ull;assert(VirtualAlloc(room,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==room);   // main+2896724
+ blocked_units(1);
  rate("60",S60,1,1,1);rate("30",S30,1,2,1);rate("120",S120,2,.5f,1);rate("120, other phase",S120b,2,.5f,1);
  rate("90",S90,3,2.f/3,1);rate("100",S100,5,.6f,1);rate("uneven",SLOW,11,7.f/11,1);
  // a pause: the timers stop with the clock, whichever update it begins in
@@ -100,7 +122,7 @@ int main(void){setvbuf(stdout,0,_IONBF,0);
   Run r=play(st,n,3000,.5f,p0,p0+1200);assert(abs((int)r.timer-(int)r.ticks)<=2);
  }
  // as the game has it: right at 60 and at 30, the timers dead at a steady 120, half as fast at 90, every walk cancelled
- rt_patch_on[2]=0;
+ rt_patch_on[2]=0;blocked_units(0);
  rate("60 without",S60,1,1,1);rate("30 without",S30,1,2,1);rate("120 without",S120,2,.5f,0);rate("90 without",S90,3,2.f/3,0);
  {Run r=play(S120,2,12000,.5f,~0u,0);assert(r.timer<=1);}   // the one the battle starts with
  puts("battle clock passed");return 0;

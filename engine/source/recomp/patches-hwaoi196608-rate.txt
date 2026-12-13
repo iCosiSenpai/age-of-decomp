@@ -78,6 +78,12 @@ site hwaoi_ticks main 011b26e8 4b0a0129 2a1403e9
 # that is no multiple (| 2 before the ror #2, | 1) when +0x114 is 0
 site hwaoi_ticks main 0124e4b8 1b097d09 1b097d09 @page:x11 b941156b 5ac0116b 53057d6b 2a0b0529
 site hwaoi_ticks main 01213340 1b09cd89 1b09cd89 @page:x12 b941158c 5ac0118c 53057d8c 2a0c0129
+# The other test for a walking unit that is stuck (1246ee0): what it moved in this update against two ticks of its speed.
+# It makes a whole number of the ticks first (fcvtzu w8,s0; w8 * 2 goes to 1246954), so with half a tick the length was 0
+# and no unit was ever found to be blocked. The whole number is now that of a full tick (the ticks divided out), and the
+# length is multiplied by the ticks afterwards (main+2896724: 1 at 60, where both give what the game computes)
+site hwaoi_ticks main 01248fa4 1e390008 d000b269 bd472530 1e301800 1e390008
+site hwaoi_ticks main 01248fc4 1e200800 d000b269 bd472522 1e220800 1e200800
 # fraction / duration and its inverse, from integers: s1 = the fraction (x28 = the word); s1 = 1 / s1
 site hwaoi_ticks main 00eafaa8 1e230141 bd400781
 site hwaoi_ticks main 00eafab8 1e230101 1e2e1002 1e211841
