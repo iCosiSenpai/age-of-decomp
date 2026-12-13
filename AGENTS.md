@@ -168,7 +168,8 @@ game (`runtime/color_presets.h`, with OLED); the menu's Restart (exit code from 
 `TOTK_MENU_TEST_SET=<frame>:RESTART=1` in tests); `RENDER_SCALE=game` = the game's own 1600x900 path; NVIDIA DLSS and
 DLAA through Streamline on the temporal path (`TEMPORAL=dlss`, `DLSS_QUALITY`; `runtime/vk_dlss.c`, `aod_dlss.cpp`, MIT
 headers in `runtime/third_party/streamline/`; the signed Streamline DLLs in `<exe>/streamline`, the player's
-`nvngx_dlss.dll` there, in `<exe>/ngx` or at `TOTK_DLSS_NGX`; never ship nvngx); NVIDIA DLSS frame generation up to
+`nvngx_dlss.dll` there, in `<exe>/ngx` or at `TOTK_DLSS_NGX`; never ship nvngx; on the linear picture DLSS gets the game's
+own exposure, GitHub #128: `vk_temporal.c game_exposure`, `TOTK_DLSS_EXPOSURE=auto` without); NVIDIA DLSS frame generation up to
 6x with Reflex through the same Streamline (`FRAME_GEN=off|2..6`, with or without an upscaler; the swapchain and the
 present are Streamline's then, each game frame has a number for its token, depth and motion vectors come from the
 temporal path, the player's `nvngx_dlssg.dll` is found like the DLSS file or at `TOTK_FRAME_GEN_NGX`; frames are
@@ -221,7 +222,11 @@ what the game culls with on a wider picture (set `hwaoi_wide_cull`, GitHub #103 
 aspect, so the six calls that build its frustum through main+952c44 get the view's matrix with clip x times page +0x740),
 the menus' render-target panes parked left of a 16:9 screen moved out of the wider one (`hwaoi_wide_parked`, GitHub #104:
 class vtable main+2762370, at main+affe84, page +0x750) and the fade's pane as wide as the canvas (`hwaoi_wide_fade`,
-main+affc9c, page +0x770), all three off at 16:9 (`docs/hwaoi/ui-canvas-notes.md`); the field
+main+affc9c, page +0x770), the world map's frame at the wider picture's edges (`hwaoi_wide_frame`, GitHub #104: panes known
+by their name hashes, moved at main+affe8c and widened at main+affca0, page +0x780) and the map left out while a shop's
+or the dispenser's full-screen picture covers it (`hwaoi_wide_cover`: main+b04548 marks the frame, main+afe400 gives the
+map's pane no children, the frame count from `res_frame`), and the bounds between which a marker counts as on the screen
+(`hwaoi_wide_onscreen`, main+160fd1c and main+161056c), all six off at 16:9 (`docs/hwaoi/ui-canvas-notes.md`); the field
 of view (set `fov`, GitHub #21: the factor at page +0x3c times the angle where the frustum reads it, main+2cf234, and in
 the FOV setter, main+2cf474; the camera update's copy for the projection, main+2e74bc, is scaled only for the cameras
 the battle view main+1e98f9c updates (the return address of the update's caller's frame in main+1e99bcc..1e9a330,

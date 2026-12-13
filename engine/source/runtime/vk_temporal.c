@@ -92,6 +92,8 @@ static struct {
     Img zprev, bias, hist, nost;
     Img mvsr;   // the upscalers' motion vectors: mv, or far outside the picture where the history is dropped
     Img mark;   // TEMPORAL_EDGE_MARK (a test): a picture of the colour input's format, all magenta
+    Img expo;   // 1x1: the game's exposure, for DLSS on the linear picture (GitHub #128)
+    int expo_ok, expo_told;           // expo holds the exposure of a scene of this size; what was said of it in the log
     VkFormat mark_fmt;
     int zprev_ok, bias_ok;
     float pjx, pjy;
@@ -313,7 +315,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
         T.ctx = NULL;
         free_img(&T.mv), free_img(&T.zcopy), free_img(&T.out), free_img(&T.cin);
         free_img(&T.zprev), free_img(&T.bias), free_img(&T.hist), free_img(&T.nost), free_img(&T.mvsr);
-        free_img(&T.mark);
+        free_img(&T.mark), free_img(&T.expo);
     }
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -323,13 +325,14 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
         (upscaler && !hdr && !image2d(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, u, &T.cin)) ||
         !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.zprev) || !image2d(w, h, VK_FORMAT_R8_UNORM, u, &T.bias) ||
         !image2d(w, h, VK_FORMAT_R32_SFLOAT, u, &T.hist) || !image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u, &T.mvsr) ||
-        !image2d(1, 1, VK_FORMAT_R8_UINT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &T.nost))
+        !image2d(1, 1, VK_FORMAT_R8_UINT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &T.nost) ||
+        !image2d(1, 1, VK_FORMAT_R32_SFLOAT, u, &T.expo))
         return 0;
-    T.zprev_ok = T.bias_ok = 0;
-    VkImageMemoryBarrier2 ib[9];
-    VkImage im[9] = {T.mv.img, T.zcopy.img, T.zprev.img, T.bias.img, T.hist.img, T.nost.img, T.mvsr.img, T.out.img,
-                     T.cin.img};
-    uint32_t nim = !upscaler ? 7 : T.cin.img ? 9 : 8;
+    T.zprev_ok = T.bias_ok = T.expo_ok = 0;
+    VkImageMemoryBarrier2 ib[10];
+    VkImage im[10] = {T.mv.img, T.zcopy.img, T.zprev.img, T.bias.img, T.hist.img, T.nost.img, T.mvsr.img, T.expo.img,
+                      T.out.img, T.cin.img};
+    uint32_t nim = !upscaler ? 8 : T.cin.img ? 10 : 9;
     for (uint32_t i = 0; i < nim; i++)
         ib[i] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                         .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -352,7 +355,7 @@ static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uin
 static int mv_init(void) {
     if (T.pipe) return 1;
     const VkCtx *c = vk_ctx();
-    VkDescriptorSetLayoutBinding b[8] = {
+    VkDescriptorSetLayoutBinding b[10] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -360,11 +363,13 @@ static int mv_init(void) {
         {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 8, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
+                                           .bindingCount = 10, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 116};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
                               .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -431,10 +436,38 @@ static int inv4(const double m[16], double o[16]) {
 // (a check of the choice and of the shader, not of DLSS).
 static int temporal_drop_default(int dlss) { return !dlss; }
 
+// Age of Decomp (GitHub #128): the game's exposure, for DLSS on the linear picture (DLAA). The game measures its picture
+// and multiplies it by an exposure before the tone map: about 0.013 in daylight, 1 in the menus and 2,500 in a dark
+// cave. DLSS estimated one of its own (useAutoExposure) and in the cave it was far too low: the copies of Zelda that a
+// turning camera leaves in the history were nothing to it and it kept them, and the game's exposure then made them
+// plain. The bloom's first draw, where the scene ends, samples that exposure: a 4x1 R32F texture that holds it in its
+// first texel (docs/hwaoi/temporal-recon.md). NULL: not bound there.
+// An upscaling mode takes the picture after the tone map, whose exposure is 1. Its sRGB values are decoded on the way
+// into T.cin, so DLSS is told that the colour is linear (the same flag): as display colour the dark was again too dark
+// to count, and faint copies of plants, people and outlines stayed behind the turning camera.
+// TOTK_DLSS_EXPOSURE (a test): auto is how it was before, a number a fixed exposure (aod_dlss.cpp).
+static int exposure_told(void) {
+    const char *e = cfg_get("TOTK_DLSS_EXPOSURE");
+    return backend() == BACKEND_DLSS && !(e && *e);
+}
+static const VkTexImage *game_exposure(VkExec *ex) {
+    for (int slot = 0; slot < 8; slot++) {
+        uint64_t h = ex->tex[1][slot];
+        view_t v;
+        int hv = 0;
+        const VkTexImage *t = h ? vk_texture_by_id(&ex->tex_pool, NVN_HANDLE_TEX(h), &v, &hv) : NULL;
+        if (t && t->format == VK_FORMAT_R32_SFLOAT && t->width == 4 && t->height == 1 && t->depth == 1) return t;
+    }
+    return NULL;
+}
+
 // sv: the scene depth's stencil (VK_NULL_HANDLE: the target has none, and characters get the camera's motion).
 // TEMPORAL_CHARS: the stencil bits of a character (HWAoI's G-buffer writes 1 for characters, 2 for the rest of the
 // scene; seen in a frame dump on 2026-11-23); 0 gives every pixel the camera's motion, as before.
-static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint32_t h, float jx, float jy) {
+// ev: the game's exposure texture (VK_NULL_HANDLE: T.expo keeps what it holds).
+// one: no such texture is meant, the exposure is 1 (the tone-mapped picture).
+static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, VkImageView ev, int one, uint32_t w, uint32_t h, float jx,
+                   float jy) {
     VkCommandBuffer cb = ex->cb;
     double r[16], ci[16];
     int moving = T.cam_ok && T.prev_ok && knob("TEMPORAL_MV", 1) && inv4(T.cam, ci);
@@ -465,12 +498,12 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint3
     int want = backend() == BACKEND_DLSS && mode != 0 && on, all = mode == 3;
     int history = all ? 2 : moving && T.zprev_ok && !T.reset;
     T.bias_ok = want || all;
-    struct { float r[16], size[2], jitter[2], pjitter[2], history, tolerance; uint32_t chars, drop; } pc;
+    struct { float r[16], size[2], jitter[2], pjitter[2], history, tolerance; uint32_t chars, drop, expo; } pc;
     for (int i = 0; i < 16; i++) pc.r[i] = (float)r[i];
     pc.size[0] = (float)w, pc.size[1] = (float)h, pc.jitter[0] = jx, pc.jitter[1] = jy;
     pc.pjitter[0] = T.pjx, pc.pjitter[1] = T.pjy, pc.history = (float)history, pc.tolerance = BIAS_TOLERANCE;
     pc.chars = sv && on ? (uint32_t)chars : 0;
-    pc.drop = (uint32_t)drop;
+    pc.drop = (uint32_t)drop, pc.expo = ev ? 1 : one ? 2 : 0;
     VkDescriptorImageInfo zi = {T.samp, zv, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo mi = {VK_NULL_HANDLE, T.mv.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo di = {VK_NULL_HANDLE, T.zcopy.view, VK_IMAGE_LAYOUT_GENERAL};
@@ -479,7 +512,9 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint3
     VkDescriptorImageInfo si = {T.samp, sv ? sv : T.nost.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo hi = {VK_NULL_HANDLE, T.hist.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo ri = {VK_NULL_HANDLE, T.mvsr.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet wr[8] = {
+    VkDescriptorImageInfo ei = {T.samp, ev ? ev : T.zprev.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo xi = {VK_NULL_HANDLE, T.expo.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr[10] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
@@ -495,9 +530,13 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, uint32_t w, uint3
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 6, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &hi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 7, .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ri}};
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ri},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 8, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ei},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 9, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &xi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.pipe);
-    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.layout, 0, 8, wr);
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.layout, 0, 10, wr);
     vkCmdPushConstants(cb, T.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
     full_barrier(cb);
@@ -536,7 +575,17 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
                          ? vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_STENCIL_BIT,
                                                z->level, z->base_layer, 1, 0)
                          : VK_NULL_HANDLE;
-    T.dlss_moving = mv_pass(ex, zv, sv, w, h, T.ux, T.uy);
+    // DLSS takes the game's own exposure (game_exposure); a scene without the texture keeps the last one's.
+    const VkTexImage *e = hdr && exposure_told() ? game_exposure(ex) : NULL;
+    VkImageView ev = e ? vk_exec_target_view(e, e->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0)
+                       : VK_NULL_HANDLE;
+    if (ev) T.expo_ok = 1;
+    if (hdr && backend() == BACKEND_DLSS && T.expo_told != 1 + T.expo_ok) {
+        T.expo_told = 1 + T.expo_ok;
+        rt_log("temporal: the picture's exposure for DLSS: %s", T.expo_ok ? "the game's own"
+               : exposure_told() ? "DLSS's own (the bloom samples no exposure texture)" : "DLSS's own (DLSS_EXPOSURE)");
+    }
+    T.dlss_moving = mv_pass(ex, zv, sv, ev, !hdr, w, h, T.ux, T.uy);
     if (!T.dlss_moving) {
         if (!T.cam_ok) T.nocam++;
         if (!T.cam_ok || !T.prev_ok) T.reset = 1;   // TEMPORAL_MV=0 (a test) keeps the history
@@ -679,6 +728,7 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
         VkImageView cv = copy ? T.cin.view
                               : vk_exec_target_view(T.color.img, T.color.format, VK_IMAGE_VIEW_TYPE_2D,
                                                     VK_IMAGE_ASPECT_COLOR_BIT, T.color.level, T.color.base_layer, 1, 0);
+        int decoded = copy && cf == VK_FORMAT_R8G8B8A8_SRGB && exposure_told();   // T.cin: the tone-mapped picture, linear
         VkDlssDispatch dd = {
             .color = {d.color.image, cv, d.color.format, w, h,
                       copy ? work : T.color.img->usage},
@@ -686,8 +736,10 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
             .mv = {T.mvsr.img, T.mvsr.view, VK_FORMAT_R16G16_SFLOAT, w, h, work},
             .out = {T.out.img, T.out.view, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh, work},
             .bias = {T.bias_ok ? T.bias.img : VK_NULL_HANDLE, T.bias.view, VK_FORMAT_R8_UNORM, w, h, work},
+            .expo = {decoded || (!copy && T.expo_ok) ? T.expo.img : VK_NULL_HANDLE, T.expo.view, VK_FORMAT_R32_SFLOAT, 1, 1,
+                     work},
             .jx = T.ux, .jy = T.uy, .vp = T.dlss_cam_ok ? T.dlss_cam : NULL, .prev_vp = T.dlss_prev_ok ? T.dlss_prev : NULL,
-            .reset = T.reset, .hdr = !copy, .moving = T.dlss_moving};
+            .reset = T.reset, .hdr = !copy || decoded, .moving = T.dlss_moving};
         if (!cv || !vk_dlss_dispatch(cb, &dd)) return fail("DLSS evaluation");
     } else if (!vk_ffx_dispatch(T.ctx, cb, &d)) {
         return fail("FSR dispatch");

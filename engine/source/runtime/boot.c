@@ -365,6 +365,7 @@ void rt_frame_presented(const tex_t *t, const int crop[4], uint64_t n) {
     // Preserve bounded diagnostic snapshots even when a later initialization
     // failure prevents reaching the requested render-probe stopping present.
     series_shot(t, crop, n);
+    res_frame(n);
     // Interactive diagnostic runs need a timestamped heartbeat even after the
     // automatic capture range ends. Counter values are observations, not an
     // assertion of graphical correctness or playability.

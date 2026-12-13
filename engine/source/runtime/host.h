@@ -273,6 +273,7 @@ int res_wants_wide_overlay(const unsigned out[2]);         // not 16:9 on a game
 void res_wanted(unsigned out[2]);                          // the output size TOTK_OUTPUT_RES asks for
 void rt_hang_watch_start(void);                            // main.c: reports where the threads are when frames stop
 void res_auto_size(unsigned out[2]);                       // HWAoI: what OUTPUT_RES=auto gives on this PC
+void res_frame(uint64_t present);                         // the frame number for the code patches; at every present
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
