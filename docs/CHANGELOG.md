@@ -16,8 +16,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   interrupted again. When it later waited in a loop for the thread that shows the frames, while that one waited for its
   core, both waited for ever. An interruption is no longer sent in the middle of a fault, and one that gets lost is sent
   again. With *Thread hand-over* at Off or Light nothing interrupted such a loop at all: now a thread that has waited a
-  tenth of a second does. A test now runs those two threads: with 0.4.3's code they stop within a minute every time, in
-  the state two players' logs show (an RTX 3070 Laptop and an RX 9070 GRE), and with this version they never do. The
+  tenth of a second does. A test now runs those two threads: with 0.4.3's code they stopped within seconds each time, in
+  the state two players' logs show (an RTX 3070 Laptop and an RX 9070 GRE), and with this version they go on. The
   game itself was not seen to stop here: if yours still does, please send the new log. Thanks to those two players on
   RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a long shader build showed the same
   loop ending as it should (#71).
