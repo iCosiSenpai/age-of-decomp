@@ -537,25 +537,63 @@ int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name,
 
 // ---- virtual memory: VirtualAlloc reservations, MEM_WRITE_WATCH for the watched ones.
 
+// The state of every page of the ranges reserved here, one byte a page, as linux.c keeps it. VirtualQuery answers for
+// the whole run of pages in one state, however long it is, and walks it page by page to find its end: 11 ms on average,
+// up to 50, for one page of the game's heap. Every first write into a frozen region asked it, under the lock the other
+// writers wait for, and so did every system call of the game that checks an address (a picture lost each time). All
+// commits, decommits and protection changes in these ranges go through the functions below.
+enum { PS_RESERVED, PS_NONE, PS_READ, PS_RW };   // PS_NONE.. are committed: PLAT_PROT_* + PS_NONE
+typedef struct { uint64_t lo, hi; uint8_t *page; } Reserved;
+static Reserved reserved[32];
+static volatile LONG nreserved;   // only grows; an entry is complete before it counts
+
+static const Reserved *reserved_at(uint64_t addr) {
+    LONG n = __atomic_load_n(&nreserved, __ATOMIC_ACQUIRE);
+    for (LONG i = 0; i < n; i++)
+        if (addr - reserved[i].lo < reserved[i].hi - reserved[i].lo) return &reserved[i];
+    return NULL;
+}
+
+static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
+    const Reserved *r = reserved_at(addr);
+    if (!r || !n) return;   // plat_mem_alloc's memory
+    uint64_t first = (addr - r->lo) >> 12, last = ((addr + n < r->hi ? addr + n : r->hi) - 1 - r->lo) >> 12;
+    memset(r->page + first, v, (size_t)(last - first + 1));
+}
+
 int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
+    static PlatMutex order = PLAT_MUTEX_INIT;
     void *p = VirtualAlloc((void *)(uintptr_t)addr, n, MEM_RESERVE | (watch ? MEM_WRITE_WATCH : 0), PAGE_NOACCESS);
     if (p && p != (void *)(uintptr_t)addr) {
         VirtualFree(p, 0, MEM_RELEASE);
         p = NULL;
     }
-    return p != NULL;
+    if (!p) return 0;
+    plat_mutex_lock(&order);
+    LONG k = nreserved;
+    uint8_t *page = k < (LONG)(sizeof reserved / sizeof *reserved)
+                        ? VirtualAlloc(NULL, (SIZE_T)((n + 0xfff) >> 12), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+    if (page) {   // zero: PS_RESERVED. Without a table VirtualQuery answers for this range, as before.
+        reserved[k] = (Reserved){addr, addr + n, page};
+        __atomic_store_n(&nreserved, k + 1, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&order);
+    return 1;
 }
 
 void *plat_mem_alloc(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
 void plat_mem_free(void *p, size_t n) { (void)n; if (p) VirtualFree(p, 0, MEM_RELEASE); }
 
 int plat_mem_commit(uint64_t addr, size_t n) {
-    return VirtualAlloc((void *)(uintptr_t)addr, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    if (!VirtualAlloc((void *)(uintptr_t)addr, n, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    ps_set(addr, n, PS_RW);   // pages that were committed with another protection are read-write now too
+    return 1;
 }
 
 // Decommitted pages come back zeroed when committed again.
 int plat_mem_decommit(uint64_t addr, uint64_t n) {
     int ok = VirtualFree((void *)(uintptr_t)addr, n, MEM_DECOMMIT) != 0;
+    if (ok) ps_set(addr, n, PS_RESERVED);
     if (ok && demand_forget) demand_forget(addr, n);
     return ok;
 }
@@ -563,7 +601,9 @@ int plat_mem_decommit(uint64_t addr, uint64_t n) {
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
     DWORD old;
     DWORD p = prot == PLAT_PROT_RW ? PAGE_READWRITE : prot == PLAT_PROT_READ ? PAGE_READONLY : PAGE_NOACCESS;
-    return VirtualProtect((void *)(uintptr_t)addr, n, p, &old) != 0;
+    if (!VirtualProtect((void *)(uintptr_t)addr, n, p, &old)) return 0;
+    ps_set(addr, n, (uint8_t)(PS_NONE + prot));
+    return 1;
 }
 
 uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
@@ -581,6 +621,15 @@ uint64_t plat_mem_writable(uint64_t addr, uint64_t n) {
 }
 
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
+    const Reserved *r = reserved_at(addr);
+    if (r) {
+        uint64_t lim = limit < r->hi ? limit : r->hi, i = (addr - r->lo) >> 12, last = lim > addr ? (lim - 1 - r->lo) >> 12 : i;
+        uint8_t v = __atomic_load_n(&r->page[i], __ATOMIC_RELAXED);
+        while (i < last && __atomic_load_n(&r->page[i + 1], __ATOMIC_RELAXED) == v) i++;
+        uint64_t e = r->lo + ((i + 1) << 12);
+        *end = e < limit ? e : limit;
+        return v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
+    }
     MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery((void *)(uintptr_t)addr, &mbi, sizeof mbi)) {
         *end = limit;
@@ -834,6 +883,12 @@ int plat_mem_readable(uint64_t addr, uint64_t n) {
     if (demand_prepare && !demand_prepare(addr, n)) return 0;
     for (uint64_t a = addr, end = addr + n; a < end || a == addr;) {
         MEMORY_BASIC_INFORMATION mbi;
+        if (reserved_at(a)) {   // the game's memory: from the table, only the pages asked for
+            uint64_t next;
+            if (plat_mem_state(a, end > a ? end : a + 1, &next) < PLAT_PROT_READ) return 0;
+            if ((a = next) >= end) return 1;
+            continue;
+        }
         if (!VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return 0;
         if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return 0;
         a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
