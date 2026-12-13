@@ -282,6 +282,8 @@ static int frame_of(AodDlssFrame *f, const VkDlssDispatch *d) {
                              VK_IMAGE_ASPECT_COLOR_BIT};
     f->bias = (AodDlssImage){d->bias.image, d->bias.view, d->bias.format, d->bias.width, d->bias.height,
                              d->bias.usage, VK_IMAGE_ASPECT_COLOR_BIT};
+    f->expo = (AodDlssImage){d->expo.image, d->expo.view, d->expo.format, d->expo.width, d->expo.height,
+                             d->expo.usage, VK_IMAGE_ASPECT_COLOR_BIT};
     return cam;
 }
 

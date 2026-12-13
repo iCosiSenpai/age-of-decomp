@@ -44,10 +44,11 @@ typedef struct {   // an image in VK_IMAGE_LAYOUT_GENERAL, level 0 and layer 0 o
 typedef struct {
     VkDlssImage color, depth, mv, out;   // depth: the R32F copy of the scene depth (reversed Z); mv: R16G16F
     VkDlssImage bias;                    // R8, 1 where the history is another surface's; no image: no mask
+    VkDlssImage expo;                    // 1x1 R32F, the exposure of the linear picture; no image: DLSS finds its own
     float jx, jy;                        // this frame's jitter, render pixels (window x right, y down)
     const double *vp, *prev_vp;          // view-projections (row major, row vectors); NULL when unknown
     int reset;                           // a new history
-    int hdr;                             // color is linear HDR, else the tone-mapped picture
+    int hdr;                             // color is linear (colorBuffersHDR), else encoded for a display
     int moving;                          // mv holds the camera's motion (else zeros)
 } VkDlssDispatch;
 

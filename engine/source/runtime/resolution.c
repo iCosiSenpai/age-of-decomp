@@ -281,18 +281,44 @@ static void wide_cull_page(uint8_t *page, const unsigned out[2]) {
     else if (rt_patch_enabled(set)) rt_log("resolution: the game's view widened %.3f times for what it draws", 1.0f / s);
 }
 
+#define MAP_FRAMES 4   // a picture counts as drawn for this many frames (main+afe400: frame - covered < 4)
+
 // The 2D layer on a canvas wider than 16:9. Set hwaoi_wide_parked (GitHub #104), page +0x750: the render-target panes
 // the menus keep past the edges of a 16:9 screen move out by half the canvas's extra width. Set hwaoi_wide_fade (GitHub
-// #103), page +0x770: the pane the game fades to black with gets the canvas's width. Both are off at 16:9.
+// #103), page +0x770: the pane the game fades to black with gets the canvas's width. Set hwaoi_wide_frame (GitHub #104),
+// page +0x780: the world map's frame stands at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
+// map is left out behind a full-screen picture. A pane is known by its name hash. Set hwaoi_wide_onscreen (GitHub
+// #104) takes dx from there: what lies that far past the 16:9 screen counts as on the screen. All are off at 16:9.
 static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
     struct { float dx, edge, steep, unused; uint64_t target_class, unused2; uint32_t fade, width; float same, wide; }
         block = {((float)canvas_w - 1920.0f) * 0.5f, 959.0f, 10000.0f, 0.0f, 0x7002762370ull, 0,
                  0xd19a5ef1u, 1920, 1.0f, (float)canvas_w / 1920.0f};   // "PIC_fade"
     memcpy(page + 0x750, &block, sizeof block);
+    struct { float dx, wide; uint32_t frame, covered, corner[4], part[8], parent[4], cover[4], strip, side, map, unused; }
+        map = {((float)canvas_w - 1920.0f) * 0.5f, (float)canvas_w / 1920.0f,
+               MAP_FRAMES, 0,   // res_frame's count, and the last one a picture covered the map in: none yet
+               {0x09988680u, 0x46fdea06u, 0xbbc35ed2u, 0xf928c258u},   // NULL_lt, NULL_rt, NULL_lb, NULL_rb
+               {0xc173c2cau, 0xc1b95f3bu, 0x119f262au, 0xb6576819u,    // PIC_appline_u, _d, _sh_u, _sh_d
+                0x14010fb3u, 0xd8cabc49u, 0x00d73117u, 0x00d73117u},   // PIC_scanning_line, PIC_main_parts_eff_sheikahblue, WIN_glow_blue
+               {0x774f2699u, 0x8aef819du, 0x774f2699u, 0x8aef819du},   // NULL_frame_updown, NULL_appline
+               {0x900306d6u, 0x785aacabu, 0x974f56dcu, 0x900306d6u},   // PIC_ext_still_facilities_shop, PIC_bg_minus, PIC_bg_sky
+               0x731798d4u, 0xa7e08fbfu,   // 02_00_worldmap_parts_map_tab_area, NULL_frame_side
+               0x9290be5eu, 0};            // NULL_worldmap_size
+    memcpy(page + 0x780, &map, sizeof map);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_fade"));
+        rt_patch_disable(rt_patch_set("hwaoi_wide_frame"));
+        rt_patch_disable(rt_patch_set("hwaoi_wide_cover"));
+        rt_patch_disable(rt_patch_set("hwaoi_wide_onscreen"));
     }
+}
+
+// The number of the frame now made, for set hwaoi_wide_cover (page +0x788): called at every present. It starts past
+// MAP_FRAMES, so that no picture covers the map before one was drawn.
+void res_frame(uint64_t present) {
+    uint8_t *page = RT_TARGET_HWAOI ? rt_patch_page() : NULL;
+    if (page) __atomic_store_n((uint32_t *)(void *)(page + 0x788), (uint32_t)present + MAP_FRAMES, __ATOMIC_RELAXED);
 }
 
 void res_init(void) {

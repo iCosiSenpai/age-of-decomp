@@ -31,6 +31,93 @@ def compiler():
     return shutil.which("clang")
 
 
+class A64:
+    """Runs a patch site's replacement words (capstone's text of them) on a little guest memory, so that a test sees
+    what they do and not only what they are. Only the instructions the sites below use; anything else fails the test."""
+    def __init__(self, memory, x=None, v=None):
+        self.mem = memory                                  # {address: bytearray}
+        self.x = dict(x or {})                             # general registers, 64 bits
+        self.v = {n: bytes(q) for n, q in (v or {}).items()}   # vector registers, 16 bytes
+
+    def at(self, address, size):
+        for base, block in self.mem.items():
+            if base <= address and address + size <= base + len(block):
+                return block, address - base
+        raise AssertionError(f"access outside the test's memory at {address:#x}")
+
+    def reg(self, name):
+        if name in ("wzr", "xzr"):
+            return 0
+        value = self.x[int(name[1:])]
+        return value & (0xffffffff if name[0] == "w" else (1 << 64) - 1)
+
+    def put(self, name, value):
+        self.x[int(name[1:])] = value & (0xffffffff if name[0] == "w" else (1 << 64) - 1)
+
+    def lanes(self, name):
+        return list(struct.unpack("<4I", self.v[int(name.split(".")[0][1:])]))
+
+    def putv(self, name, lanes):
+        self.v[int(name.split(".")[0][1:])] = struct.pack("<4I", *lanes)
+
+    def run(self, text):
+        import re
+        for line in text:
+            op, _, rest = line.partition(" ")
+            memory = re.search(r"\[(\w+)(?:, #(-?\w+))?\]", rest)
+            args = [a.strip() for a in re.sub(r"\[.*", "", rest).split(",") if a.strip()]
+            imm = int(args[-1][1:], 0) if args[-1].startswith("#") and "." not in args[-1] else None
+            size = {"w": 4, "x": 8, "s": 4, "q": 16}
+            if memory:
+                address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
+                for a in args:
+                    width = 1 if op.endswith("b") else size[a[0]]
+                    block, off = self.at(address, width)
+                    if op.startswith("ld"):
+                        data = bytes(block[off:off + width])
+                        if a[0] in "sq":
+                            self.v[int(a[1:])] = data.ljust(16, b"\0")
+                        else:
+                            self.put(a, int.from_bytes(data, "little"))
+                    else:
+                        assert op == "str" and a[0] in "wx", line
+                        block[off:off + width] = self.reg(a).to_bytes(width, "little")
+                    address += width
+            elif op == "dup":
+                self.putv(args[0], [self.reg(args[1])] * 4)
+            elif op == "cmeq":
+                self.putv(args[0], [0xffffffff * (a == b) for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))])
+            elif op == "umaxv":
+                self.putv(args[0], [max(self.lanes(args[1])), 0, 0, 0])
+            elif op == "fadd" and args[0].endswith(".4s"):
+                a, b = (struct.unpack("<4f", self.v[int(n.split(".")[0][1:])]) for n in args[1:])
+                self.v[int(args[0].split(".")[0][1:])] = struct.pack("<4f", *(p + q for p, q in zip(a, b)))
+            elif op in ("fmul", "fadd", "fsub") and args[0][0] == "s":
+                a, b = (struct.unpack("<f", self.v[int(n[1:])][:4])[0] for n in args[1:])
+                self.v[int(args[0][1:])] = struct.pack("<f", {"fmul": a * b, "fadd": a + b, "fsub": a - b}[op]).ljust(16, b"\0")
+            elif op == "bsl":   # 8 bytes: the mask's bits choose the second register's, the others the third's
+                mask, a, b = (int.from_bytes(self.v[int(n.split(".")[0][1:])][:8], "little") for n in args)
+                self.v[int(args[0].split(".")[0][1:])] = (mask & a | ~mask & b).to_bytes(8, "little").ljust(16, b"\0")
+            elif op == "orr" and args[0][0] == "v":
+                self.putv(args[0], [a | b for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))])
+            elif op == "fmov" and args[1].startswith("#"):
+                self.v[int(args[0][1:])] = struct.pack("<f", float(args[1][1:])).ljust(16, b"\0")
+            elif op == "fmov" and args[0][0] == "w":
+                self.put(args[0], int.from_bytes(self.v[int(args[1][1:])][:4], "little"))
+            elif op == "fmov" and args[1][0] == "w":
+                self.v[int(args[0][1:])] = self.reg(args[1]).to_bytes(4, "little").ljust(16, b"\0")
+            elif op == "clz":
+                self.put(args[0], (32 if args[1][0] == "w" else 64) - self.reg(args[1]).bit_length())
+            elif op == "neg":
+                self.put(args[0], -self.reg(args[1]))
+            elif op in ("add", "sub", "and", "orr", "eor", "lsr"):
+                a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
+                self.put(args[0], {"add": a + b, "sub": a - b, "and": a & b, "orr": a | b, "eor": a ^ b,
+                                   "lsr": a >> b}[op])
+            else:
+                raise AssertionError(f"the test's interpreter does not know: {line}")
+
+
 class DisplaySettingsTests(unittest.TestCase):
     def table(self):
         return patches.load(ROOT / "recomp/patches-hwaoi196608-display.txt",
@@ -107,7 +194,8 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertIn(("hwaoi_ui_shapes", "TOTK_UI_SHAPES"), [(name, env) for name, env, _ in table.sets])
         patches_c = (Path(__file__).resolve().parents[2] / "runtime/patches.c").read_text(encoding="utf-8")
         self.assertIn('canvas_parts[] = {"hwaoi_ui_quads", "hwaoi_ui_shapes", "hwaoi_ui_text",', patches_c)
-        self.assertIn('"hwaoi_wide_parked", "hwaoi_wide_fade"};', patches_c)
+        self.assertIn('"hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame",', patches_c)
+        self.assertIn('"hwaoi_wide_cover", "hwaoi_wide_onscreen"};', patches_c)
         self.assertIn('if (canvas >= 0 && part >= 0 && !rt_patch_on[canvas]) rt_patch_on[part] = 0;', patches_c)
         def adrp_target(pc, word):
             self.assertEqual(word & 0x9f000000, 0x90000000)
@@ -647,6 +735,170 @@ class DisplaySettingsTests(unittest.TestCase):
             "eor w12, w12, w13", "ldrh w13, [x19, #0xf0]", "ldr w14, [x11, #4]", "eor w13, w13, w14", "orr w12, w12, w13",
             "clz w12, w12", "lsr w12, w12, #5", "add x11, x11, #8", "ldr s22, [x11, x12, lsl #2]", "fmul s6, s6, s22"])
         self.assertEqual(self.wide_block()[3:], [0xd19a5ef1, 1920])
+
+    PAGE, PANE, PARENT, MATRIX, CONTEXT = 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
+
+    def map_page(self, canvas_w):
+        """The patch page with runtime/resolution.c wide_panes_page's block at +0x780 for a canvas width."""
+        import re
+        source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        body = source[source.index("static void wide_panes_page("):]
+        body = body[:body.index("\n}\n")]
+        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame", "hwaoi_wide_cover", "hwaoi_wide_onscreen"):
+            self.assertIn(f'rt_patch_disable(rt_patch_set("{name}"));', body)   # at 16:9 the game's own code runs
+        self.assertIn("struct { float dx, wide; uint32_t frame, covered, corner[4], part[8], parent[4], cover[4], "
+                      "strip, side, map, unused; }", body)
+        self.assertIn("memcpy(page + 0x780, &map, sizeof map);", body)
+        block = re.sub(r"//.*", "", body[body.index(" map = {"):body.index("memcpy(page + 0x780")])
+        hashes = [int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", block)]
+        self.assertEqual(len(hashes), 4 + 8 + 4 + 4 + 3)
+        frames = int(re.search(r"#define MAP_FRAMES (\d+)", source).group(1))
+        page = bytearray(0x1000)
+        struct.pack_into("<2f2I23II", page, 0x780, (canvas_w - 1920) / 2, canvas_w / 1920, frames, 0, *hashes, 0)
+        return page, frames
+
+    def pane(self, name_hash, parent=None, alpha=255, children=0):
+        pane = bytearray(0x210)
+        struct.pack_into("<I", pane, 0x38, children)
+        struct.pack_into("<I", pane, 0xc0, name_hash)
+        struct.pack_into("<Q", pane, 0xd0, parent or 0)
+        pane[0x113] = alpha
+        return pane
+
+    # name hashes read in the running game
+    MAP = {"NULL_lt": 0x09988680, "NULL_rt": 0x46fdea06, "NULL_lb": 0xbbc35ed2, "NULL_rb": 0xf928c258,
+           "strip": 0x731798d4, "NULL_frame_side": 0xa7e08fbf, "NULL_frame_updown": 0x774f2699,
+           "NULL_appline": 0x8aef819d, "PIC_appline_u": 0xc173c2ca, "PIC_appline_sh_d": 0xb6576819,
+           "PIC_scanning_line": 0x14010fb3, "PIC_main_parts_eff_sheikahblue": 0xd8cabc49, "WIN_glow_blue": 0x00d73117,
+           "shop": 0x900306d6, "PIC_bg_minus": 0x785aacab, "PIC_bg_sky": 0x974f56dc, "NULL_worldmap_size": 0x9290be5e,
+           "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26}
+
+    def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
+        """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
+        the layers' strip move to the canvas's edges, the parts as wide as the screen get the canvas's width."""
+        _, move = self.wide_set("hwaoi_wide_frame", "TOTK_WIDE_FRAME", 0xaffe8c, 0xf9407149)
+        _, scale = self.wide_set("hwaoi_wide_frame", "TOTK_WIDE_FRAME", 0xaffca0, 0xb9003d09)
+        self.assertEqual(move[-1], "ldr x9, [x10, #0xe0]")        # the original instructions stay
+        self.assertEqual(scale[-1], "str w9, [x8, #0x3c]")
+
+        def place(name, parent, x, canvas, anchor=0.0):
+            """Where a pane lands that stands at x: its own matrix says x - anchor, its anchor adds the rest (v3)."""
+            parent_pane, pane = self.pane(self.MAP.get(parent, 0x11896829)), self.pane(self.MAP.get(name, 0x12345678),
+                                                                                       self.PARENT)   # NULL_all
+            struct.pack_into("<Q", parent_pane, 0xe0, 0x1234)
+            struct.pack_into("<Q", pane, 0xe8, self.MATRIX)
+            own = bytearray(0x40)
+            struct.pack_into("<f", own, 0x30, x - anchor)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: parent_pane, self.PANE: pane, self.MATRIX: own},
+                      {11: self.PAGE, 10: self.PARENT, 19: self.PANE}, {3: struct.pack("<4f", anchor, 7.0, 0.0, 1.0)})
+            cpu.run(move)
+            self.assertEqual(cpu.x[9], 0x1234)
+            moved = struct.unpack("<4f", cpu.v[3])
+            self.assertEqual(moved[1:], (7.0, 0.0, 1.0))
+            return x - anchor + moved[0]
+
+        def width(name, parent, canvas):
+            root = parent is None
+            matrix = bytearray(0x40)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x11896829)),
+                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), None if root else self.PARENT),
+                       self.MATRIX: matrix},
+                      {8: self.MATRIX, 9: 0x3f800000, 11: self.PAGE, 19: self.PANE},
+                      {6: struct.pack("<f", 1.0).ljust(16, b"\0")})
+            cpu.run(scale)
+            self.assertEqual((cpu.x[8], matrix[0x3c:0x40]), (self.MATRIX, struct.pack("<f", 1.0)))
+            return struct.unpack("<f", cpu.v[6][:4])[0]
+
+        for canvas in (2560, 2580, 2592, 3840):
+            dx = (canvas - 1920) / 2
+            for x in (-960.0, 960.0):
+                edge = -canvas / 2 if x < 0 else canvas / 2
+                self.assertEqual(place("a stone", "NULL_frame_side", x, canvas), edge)
+                self.assertEqual(place("a stone", "NULL_frame_side", x, canvas, anchor=x), edge)   # at the parent's side
+            for name, x in (("NULL_lt", -960.0), ("NULL_lb", -960.0), ("NULL_rt", 960.0), ("NULL_rb", 960.0),
+                            ("strip", -960.0)):
+                self.assertEqual(place(name, "NULL_all", x, canvas), x + (dx if x > 0 else -dx))
+            for name, parent in (("another", "NULL_all"), ("PIC_fade", "NULL_root"), ("NULL_frame_side", "NULL_all"),
+                                 ("another", "strip"), ("PIC_appline_u", "NULL_all")):
+                self.assertEqual(place(name, parent, -960.0, canvas), -960.0)
+            for name, parent in (("a bar", "NULL_frame_updown"), ("a ripple", "NULL_appline"), ("PIC_appline_u", "NULL_all"),
+                                 ("PIC_appline_sh_d", "NULL_all"), ("PIC_scanning_line", "NULL_all"),
+                                 ("PIC_main_parts_eff_sheikahblue", "NULL_all"), ("WIN_glow_blue", "NULL_all")):
+                self.assertAlmostEqual(width(name, parent, canvas), canvas / 1920, places=6)
+            for name, parent in (("a stone", "NULL_frame_side"), ("NULL_frame_updown", "NULL_all"), ("another", None),
+                                 ("PIC_fade", "NULL_root")):
+                self.assertEqual(width(name, parent, canvas), 1.0)
+        self.assertEqual((place("NULL_lt", "NULL_all", -960.0, 1920), width("PIC_appline_u", "NULL_all", 1920)),
+                         (-960.0, 1.0))
+
+    def test_a_marker_counts_as_on_the_screen_up_to_the_canvass_edges(self):
+        """hwaoi_wide_onscreen (GitHub #104): the two bounds of x a marker's place is compared with move out by half the
+        canvas's extra width, so the map's pointer beside the strip of layers shows where the strip stands."""
+        site = lambda address, original: self.wide_set("hwaoi_wide_onscreen", "TOTK_WIDE_ONSCREEN", address, original)[1]
+        # main+160fd1c: the left bound is made of v2 (0) into v3, the right one of v4 (1920, main+1610444) into v0; in
+        # main+161056c of v1 into v2, and of v3 (main+16106cc) into v0. The marker's margin is in v0 before both.
+        tests = [(site(0x16103f8, 0x1e203843), 2, 3, site(0x1610448, 0x1e242800), 4),
+                 (site(0x1610690, 0x1e203822), 1, 2, site(0x16106d0, 0x1e232800), 3)]
+        f = lambda x: struct.pack("<f", x).ljust(16, b"\0")
+
+        def bounds(canvas, margin):
+            found = set()
+            for left, zero, low, right, width in tests:
+                cpu = A64({self.PAGE: self.map_page(canvas)[0]}, {9: self.PAGE, 10: self.PAGE},
+                          {0: f(margin), zero: f(0.0)})
+                cpu.run(left)
+                bound = struct.unpack("<f", cpu.v[low][:4])[0]
+                cpu.v[width] = f(1920.0)
+                cpu.run(right)
+                found.add((bound, struct.unpack("<f", cpu.v[0][:4])[0]))
+            self.assertEqual(len(found), 1)     # both functions ask the same
+            return found.pop()
+        self.assertEqual(bounds(1920, 40.0), (-40.0, 1960.0))     # the game's own
+        for canvas in (2560, 2580, 2592, 3840):
+            dx = (canvas - 1920) / 2
+            self.assertEqual(bounds(canvas, 40.0), (-40.0 - dx, 1960.0 + dx))
+            pointer = 960 - 707 - dx        # beside the strip, read in the game at 16:9's x -707 from the middle
+            self.assertTrue(bounds(canvas, 0.0)[0] <= pointer <= bounds(canvas, 0.0)[1])
+
+    def test_the_map_is_left_out_behind_a_full_screen_picture(self):
+        """hwaoi_wide_cover (GitHub #104): while a shop's or the dispenser's picture is drawn at full opacity, the world
+        map's pane has no children to draw, and a few frames after the last one it has them again."""
+        _, mark = self.wide_set("hwaoi_wide_cover", "TOTK_WIDE_COVER", 0xb04548, 0xb9010408)
+        _, children = self.wide_set("hwaoi_wide_cover", "TOTK_WIDE_COVER", 0xafe400, 0xb9403ab6)
+        self.assertEqual(mark[0], "str w8, [x0, #0x104]")         # the original instructions stay
+        self.assertEqual(children[0], "ldr w22, [x21, #0x38]")
+        source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        self.assertIn("(uint32_t *)(void *)(page + 0x788), (uint32_t)present + MAP_FRAMES, __ATOMIC_RELAXED);", source)
+        self.assertIn("    res_frame(n);\n", (ROOT / "runtime/boot.c").read_text(encoding="utf-8"))
+        page, frames = self.map_page(3840)
+        self.assertEqual(frames, 4)
+
+        def draw(name, present, alpha=255):
+            struct.pack_into("<I", page, 0x788, present + frames)
+            pane = self.pane(self.MAP.get(name, 0x12345678), alpha=alpha)
+            cpu = A64({self.PAGE: page, self.PANE: pane}, {0: self.PANE, 8: 0x1b1ad, 9: 0x1b18d, 10: self.PAGE})
+            cpu.run(mark)
+            self.assertEqual(struct.unpack_from("<I", pane, 0x104)[0], 0x1b1ad)
+            self.assertEqual((cpu.x[0], cpu.x[8], cpu.x[9]), (self.PANE, 0x1b1ad, 0x1b18d))
+
+        def count(name, present, n=1):
+            struct.pack_into("<I", page, 0x788, present + frames)
+            cpu = A64({self.PAGE: page, self.PANE: self.pane(self.MAP.get(name, 0x12345678), children=n)},
+                      {9: self.PAGE, 21: self.PANE})
+            cpu.run(children)
+            return cpu.x[22]
+
+        for present in range(6):                                  # no picture yet, from the first frame on
+            self.assertEqual(count("NULL_worldmap_size", present), 1)
+        for picture in ("shop", "PIC_bg_minus", "PIC_bg_sky"):
+            page[:] = self.map_page(3840)[0]
+            draw("PIC_fade", 100), draw("another", 100), draw(picture, 100, alpha=254), draw(picture, 100, alpha=0)
+            self.assertEqual(count("NULL_worldmap_size", 100), 1)   # another picture, or this one still fading in
+            for present in range(100, 130):
+                draw(picture, present)
+                self.assertEqual(count("NULL_worldmap_size", present + 1), 0)
+                self.assertEqual(count("another", present + 1, 28), 28)
+            self.assertEqual([count("NULL_worldmap_size", 129 + k) for k in range(1, 6)], [0, 0, 0, 1, 1])
 
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
