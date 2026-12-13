@@ -93,7 +93,9 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
    graphics drivers' and SDKs' own sources, documentation and issue trackers. Read them within hard rule 4 (behaviour
    only for AGPL and proprietary code, credit what is ported). A setting to change or a feature to turn off may be
    offered to a player until the fix lands, never instead of it, and the problem stays open in `TASKS.md` until it is
-   fixed.
+   fixed. A version's notes offer none (the maintainer, 2026-12-13, of a "choose 60 FPS until it is fixed" in 0.4.4's:
+   "non voglio compromessi"): before writing one, look whether a session has the fix nearly done, and let the version
+   wait for it.
 11. **No release while an issue persists** (the maintainer's rule since 2026-12-12: "se la issue persiste è un problema!
    non possiamo fare uscire una release se la issue non è risolta. Dobbiamo trovare una nuova implementazione, dei
    test nuovi"). Every open issue counts, also one that waits for a player's log (his answer of the same day: "Sì,
