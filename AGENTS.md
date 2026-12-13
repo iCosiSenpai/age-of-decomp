@@ -213,7 +213,12 @@ texture the menus share is laid out at the canvas's own scale (set `hwaoi_ui_tex
 matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) and the minimap's frames by side, dx at page
 +0x700 from `resolution.c res_hud_live`, GitHub #44; the presented window's three textures,
 3840x2160 in the game, are as wide as a wider output, `hwaoi_display_window` at page +0x90, read where the graphics
-system's descriptor gets its largest window, main+6fd25c, 6fd974 and 19eb054); the field
+system's descriptor gets its largest window, main+6fd25c, 6fd974 and 19eb054);
+what the game culls with on a wider picture (set `hwaoi_wide_cull`, GitHub #103 and #85: its scene view has a constant 16:9
+aspect, so the six calls that build its frustum through main+952c44 get the view's matrix with clip x times page +0x740),
+the menus' render-target panes parked left of a 16:9 screen moved out of the wider one (`hwaoi_wide_parked`, GitHub #104:
+class vtable main+2762370, at main+affe84, page +0x750) and the fade's pane as wide as the canvas (`hwaoi_wide_fade`,
+main+affc9c, page +0x770), all three off at 16:9 (`docs/hwaoi/ui-canvas-notes.md`); the field
 of view (set `fov`, GitHub #21: the factor at page +0x3c times the angle where the frustum reads it, main+2cf234, and in
 the FOV setter, main+2cf474; the camera update's copy for the projection, main+2e74bc, is scaled only for the cameras
 the battle view main+1e98f9c updates (the return address of the update's caller's frame in main+1e99bcc..1e9a330,
