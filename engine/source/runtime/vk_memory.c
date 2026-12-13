@@ -227,7 +227,9 @@ static uint64_t import_total(uint64_t n, uint32_t nx, uint64_t xlen, uint64_t xs
 // GB (8,153 MiB for the card) an RX 9070 GRE's driver refused the last of them, and the pool got shadow storage, another
 // 4.7 GB of memory and 16 to 35 fps in battle (RecompLauncher, 171357). With IMPORT_OVERLAP in common they count for 5,167.
 // The half stays the first choice where it leaves IMPORT_LEAVES for what the card gets of the system memory after it: the
-// game's 350 MiB shader pool and the staging memory (160 MiB in the logs), and half as much again to spare.
+// game's 350 MiB shader pool and the staging memory (160 MiB in the logs), and half as much again to spare. Where not even
+// the small overlap leaves that much (a PC with 12 GB), nothing is imported: an import that just fits would take the
+// memory from those, and a staging buffer that is refused ends the game.
 // IMPORT_OVERLAP: the longest access that is sure to lie in one part wherever it starts. The largest of the 21,000 buffers
 // the game made in a battle, and the largest access, had 17.65 MiB.
 #define IMPORT_OVERLAP (256ull << 20)
@@ -387,7 +389,13 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     uint64_t slen = 0, sstride = 0, total = import_total(n, nx, xlen, xstride), room = import_room(c, r->import_lo);
     uint32_t snx = import_layout(n, limit, al, IMPORT_OVERLAP, &slen, &sstride);
     uint64_t stotal = import_total(n, snx, slen, sstride);
-    int small = stotal < total && (total > room || room - total < IMPORT_LEAVES);
+    if (room < IMPORT_LEAVES || stotal > room - IMPORT_LEAVES) {
+        rt_log("vk: pool %#llx+%#llx: not imported: its parts would count for %.0f MiB at least, and the card may use %.0f MiB "
+               "more of the system memory", (unsigned long long)addr, (unsigned long long)size, stotal / 1048576.0,
+               room / 1048576.0);
+        return -1;
+    }
+    int small = total > room - IMPORT_LEAVES;
     if (small)
         rt_log("vk: pool %#llx+%#llx: parts that overlap by half would count for %.0f MiB, and the card may use %.0f MiB more of "
                "the system memory: they overlap by %.0f MiB", (unsigned long long)addr, (unsigned long long)size,
@@ -841,8 +849,8 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->avail = to - off;
         if (r->smap && !r->stouched) shadow_touch(r);
         ok = 1;
-        // A pool imported in parts: an access its part cannot hold (more than half the device's largest allocation)
-        // has no buffer, as an unbacked address (GitHub #94).
+        // A pool imported in parts: an access its part cannot hold (longer than what two parts share: IMPORT_OVERLAP, or
+        // half the device's largest allocation) has no buffer, as an unbacked address (GitHub #94).
         if (out->avail < size) {
             static volatile int32_t told;
             if (plat_inc32(&told) <= 4)

@@ -33,7 +33,7 @@ def source():
     names = ("static uint32_t import_layout(", "static uint64_t import_total(", "static uint32_t import_part(", "static uint64_t import_part_end(",
              "static int import_span(", "static void on_mirror(", "static int copy_parts(")
     code = "\n".join(function(m, n) for n in names)
-    code = next(line for line in m.splitlines() if line.startswith("#define IMPORT_OVERLAP ")) + "\n" + code
+    code = "\n".join(line for line in m.splitlines() if line.startswith(("#define IMPORT_OVERLAP ", "#define IMPORT_LEAVES "))) + "\n" + code
     return r'''
 #include <stdint.h>
 #include <stdio.h>
@@ -110,6 +110,11 @@ int main(void) {
     overlap=IMPORT_OVERLAP;
     CHECK(layout(&r,4655*MB,2048*MB,4096,bufs)==3 && import_total(4655*MB,3,r.xlen,r.xstride)==5167*MB && r.xstride==1792*MB);
     CHECK(layout(&r,5306*MB,2048*MB,4096,bufs)==3 && import_total(5306*MB,3,r.xlen,r.xstride)==5818*MB);
+    // what an import has to leave: the shader pool that comes after it (350 MiB) and the staging memory (160). With 32 GB of
+    // RAM (an RX 6750 XT's log: 15,579 MiB, 45 in the pool before) the larger pool keeps its halves; with 16 GB (8,153) both
+    // pools fit with the small overlap and neither in halves; with 12 GB (6,100) the larger one does not fit at all
+    CHECK(IMPORT_LEAVES>=510*MB && 9402*MB+IMPORT_LEAVES<=(15579-45)*MB);
+    CHECK(5818*MB+IMPORT_LEAVES<=(8153-45)*MB && 7727*MB+IMPORT_LEAVES>(8153-45)*MB && 5818*MB+IMPORT_LEAVES>(6100-45)*MB);
     // a GTX 10 card's limit (GitHub #94): 4,911 MiB where the halves count for 6,702; a pool within it stays whole
     CHECK(layout(&r,4655*MB,nv,4096,bufs)==2 && import_total(4655*MB,2,r.xlen,r.xstride)==4911*MB);
     CHECK(layout(&r,4094*MB,nv,4096,bufs)==0);
