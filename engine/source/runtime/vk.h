@@ -332,6 +332,7 @@ uint64_t vk_mem_test_limit(const char *name);     // a test switch "<MiB>@<frame
 // its result to vk_mem_refused, which returns it: a refused one asks for the whole mirrors' memory.
 VkResult vk_mem_refused(VkResult r);
 int vk_mem_refused_here(void);           // 1 when an allocation of this thread was refused since the last call
+int vk_mem_refused_yet(void);            // the same without forgetting it
 int vk_mem_back_wanted(void);            // one was refused and there is a whole mirror to give back
 void vk_mem_give_back(const char *why);  // no recorded command may name a mirror, and the GPU must be done with all that did
 int vk_mem_make_room(void);              // not for the thread that records: 1 when the allocation may be tried again

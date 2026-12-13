@@ -174,8 +174,9 @@ static int import_span(const PoolRec *r, const VkMemSpan *sp, uint64_t *off) {
 // AMD's drivers say 2 GiB on Windows, and the same holds for them. 0.4.3 took no limit there, so that a Radeon imported
 // and mirrored the game's pool whole again as up to 0.4.1, and an RX 6750 XT stopped with every allocation refused
 // (GitHub #71). In each of the player's eight logs with the whole mirror (0.4.1 and 0.4.3) the driver's budget for the
-// game falls from 11,474 MiB to about 6,000, in seven of them to what the game has in use; in the four with the parts and
-// the partial mirror (0.4.2, 250,000 frames) it stays at 11,474.
+// game falls from 11,474 MiB to about 6,000, in seven of them to what the game has in use. With the parts and the partial
+// mirror (0.4.2, seven logs, 300,000 frames) it fell in three, twice as 1 to 2 GB of pages were bound at once (the length
+// guess of op_draw_idx_ind, gone since 0.4.4), and nothing was ever refused.
 static uint64_t import_limit(VkCtx *c) {
     const char *e = cfg_get("TOTK_IMPORT_PART_MB");
     if (e && *e) {
@@ -2564,6 +2565,8 @@ int vk_mem_refused_here(void) {
     refused_here = 0;
     return was;
 }
+
+int vk_mem_refused_yet(void) { return refused_here; }
 
 int vk_mem_back_wanted(void) { return __atomic_load_n(&back_wanted, __ATOMIC_ACQUIRE); }
 

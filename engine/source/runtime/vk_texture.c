@@ -648,14 +648,15 @@ static void astc_check(const Tex *e, const uint8_t *raw, const VkAstcRegion *ar,
                (unsigned long long)n_texels, (unsigned long long)n_diff_tex);
 }
 
-// Copies the whole storage into the image (every level and layer the image has). Where there is no staging memory for it
-// and the replay can get some (vk_exec.c give_back), it is left as it is and the next use uploads it.
-static void upload(Tex *e) {
+// Copies the whole storage into the image (every level and layer the image has). 0 where there is no staging memory for
+// it and the replay gets some before it runs the command again (vk_exec.c give_back): the image is left as it is, and the
+// caller must not take the texture for a checked one.
+static int upload(Tex *e) {
     static volatile int32_t n_bad, n_undecoded;
     const tex_t *t = &e->t;
     const nvn_texdesc *d = &t->d;
     int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
-    if (!bpb || !t->mem) return;
+    if (!bpb || !t->mem) return 1;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
     int linear = nvn_tex_is_linear(d), is3d = d->target == NVN_TEXTURE_TARGET_3D, one_d = e->pub.type == VK_IMAGE_TYPE_1D;
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear ? 1 : e->pub.layers;
@@ -678,13 +679,14 @@ static void upload(Tex *e) {
     VkCommandBuffer cb = vk_upload_begin();
     VkBuffer sb, rbuf = VK_NULL_HANDLE;
     VmaAllocation ralloc = NULL;
-    uint8_t *stg = vk_exec_recording_fence() ? vk_staging_try(total, &sb, NULL) : NULL;
-    if (!stg && vk_exec_recording_fence() && vk_mem_back_wanted()) {
+    uint8_t *stg = vk_exec_runs_again() ? vk_staging_try(total, &sb, NULL) : NULL;
+    if (!stg && vk_exec_runs_again() && vk_mem_back_wanted()) {
         vk_upload_end();
         free(ar);
         free(rg);
         e->wgen = 0;   // uploaded before: every page counts as written since
-        return;
+        tex_gen_bump(e->key.addr);   // what a draw now remembers of this slot and its check holds no longer than the draw
+        return 0;
     }
     if (!stg) stg = vk_staging(total, &sb, NULL);
     uint8_t *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
@@ -769,6 +771,7 @@ static void upload(Tex *e) {
     e->uploaded = 1;
     e->n_up++;
     perf_end(PERF_TEX, p0);
+    return 1;
 }
 
 // Whether e's storage fills no 4 KiB page of its own, so the write tracking can only see writes to pages it shares.
@@ -803,34 +806,34 @@ static int storage_rewritten(const Tex *e, uint32_t since, uint32_t *now) {
 // The button-picture atlas is uploaded again when the pictures to show changed (another device, another binding).
 static int prompts_stale(const Tex *e) { return e->prompts && e->prompts_gen != hud_prompts_gen(); }
 
-// A mirrored texture is uploaded on first use and again when its storage pages carry a newer write generation.
-static void make_fresh(Tex *e) {
-    if (!e->pub.mirrored || e->pub.gpu_owned) return;
+// A mirrored texture is uploaded on first use and again when its storage pages carry a newer write generation. 0 when
+// the upload was put off (upload).
+static int make_fresh(Tex *e) {
+    if (!e->pub.mirrored || e->pub.gpu_owned) return 1;
     uint64_t size = e->t.L.size;
     if (!e->uploaded) {
         vk_mem_changed(e->pub.addr, size, 0, &e->wgen);   // resets the write bits before the storage is read
-        upload(e);
-        return;
+        return upload(e);
     }
     uint32_t now;
     int ch = vk_mem_changed(e->pub.addr, size, e->wgen, &now);
     e->wgen = now;
     e->last_ch = ch;
-    if (ch || prompts_stale(e)) upload(e);   // 1 written, -1 not tracked: both upload again
+    return ch || prompts_stale(e) ? upload(e) : 1;   // 1 written, -1 not tracked: both upload again
 }
 
 // make_fresh for draw bindings: the page check answers from this submission's write-watch snapshot (vk_memory.c
 // vk_mem_changed_snap) instead of a system call per texture. A write the snapshot of the texture's region missed (made
 // after it, during this replay) keeps its write-watch bit and is caught by the next submission's snapshot.
-static void make_fresh_snap(Tex *e) {
-    if (!e->pub.mirrored || e->pub.gpu_owned) return;
+static int make_fresh_snap(Tex *e) {
+    if (!e->pub.mirrored || e->pub.gpu_owned) return 1;
     uint32_t now;
     n_checks++;
     int ch = vk_mem_changed_snap(e->pub.addr, e->t.L.size, e->uploaded ? e->wgen : 0, submit_epoch, &now);
     e->wgen = now;
-    if (!e->uploaded) { upload(e); return; }
+    if (!e->uploaded) return upload(e);
     e->last_ch = ch;
-    if (ch || prompts_stale(e)) upload(e);
+    return ch || prompts_stale(e) ? upload(e) : 1;
 }
 
 // ---------------------------------------------------------------- aliases (TOTK_TEX_ALIAS)
@@ -1008,7 +1011,12 @@ void vk_texture_gpu_written(const tex_t *t) {
     lock();
     Tex *e = entry_of(t);
     if (e) {
-        make_fresh(e);   // a partial render keeps what the storage held before
+        // A partial render keeps what the storage held before. Where that upload was put off the command runs again: the
+        // texture is not the GPU's yet, or its storage would never be read.
+        if (!make_fresh(e) && !e->uploaded) {
+            unlock();
+            return;
+        }
         e->pub.gpu_owned = 1;
         uint64_t f = vk_exec_recording_fence();
         if (f > e->wr_fence) e->wr_fence = f;
@@ -1205,13 +1213,15 @@ const VkTexImage *vk_texture_by_id_locked(const dpool_ref *pool, int id, view_t 
     Tex *e = s->ce;
     // Bindings of one submit share one check, answered from the submit's write-watch snapshot (guest writes during a
     // replay race the GPU read on hardware too). After one check an entry is either uploaded or never uploads (not
-    // mirrored, GPU-owned or no CPU layout), so a slot that checked its entry in this submit has nothing left to do.
+    // mirrored, GPU-owned or no CPU layout), so a slot that checked its entry in this submit has nothing left to do. A
+    // check whose upload was put off is none: the command's second run, in this same submit, makes it.
     if (e && s->cepoch != submit_epoch) {
+        int done = 1;
         if (!e->uploaded || e->checked != submit_epoch) {
-            make_fresh_snap(e);
-            e->checked = submit_epoch;
+            done = make_fresh_snap(e);
+            if (done) e->checked = submit_epoch;
         }
-        s->cepoch = submit_epoch;
+        if (done) s->cepoch = submit_epoch;
     }
     if (view) *view = has_view ? s->cview : s->v;
     if (has_view) *has_view = view ? s->chas_view : s->has_view;

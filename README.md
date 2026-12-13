@@ -51,13 +51,19 @@
 > (NCM 196608)**. The game is built **on your PC**; the result is for your own use and must not be shared.
 
 > [!TIP]
-> **Help make it better.** Age of Decomp is early, and two things help most:
+> **Help make it better.** Age of Decomp is early, and three things help most:
 > - **Share anonymous diagnostics** when the launcher asks at its first start (or in *System → Anonymous
 >   diagnostics*). It sends only counts: the version, the system family, the kind of crash or build failure and the
 >   frame rate rounded to 5. They go only to the developer, to find what to fix. Your logs, files, names and addresses
 >   stay on your PC ([what is sent](docs/DIAGNOSTICS.md)).
 > - **Send the log with your report.** On RecompLauncher, leave the log attached when you write a report. On GitHub,
 >   attach the newest `game-*.log` from the game folder's `logs`.
+> - **Send me a save from far into the story.** I finished the game on my Switch 2 last year and have no way to bring
+>   that save to the PC, so I cannot reach the later battles to test them. If your save in Age of Decomp is far ahead, or
+>   the story is finished, close the game, open *System → Folders → Saves* in the launcher (`work/saves/hwaoi196608` in
+>   the game folder), zip that folder and send it to me on Discord:
+>   **[icosisenpai](https://discord.com/users/562952705379926026)**. Please don't attach it to a public issue. I only use
+>   it for tests and never share it.
 
 ## What it is
 
