@@ -9,6 +9,13 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.4 (2026-12-13)
 
+### Can you send me a save from far into the story?
+- I finished the game on my Switch 2 last year and have no way to bring that save to the PC, so I cannot reach the
+  later battles to test them. If your save in Age of Decomp is far ahead, or the story is finished, close the game, open
+  **System → Folders → Saves** in the launcher (`work/saves/hwaoi196608` in the game folder), zip that folder and send
+  it to me on Discord: [icosisenpai](https://discord.com/users/562952705379926026). Please don't attach it to a public
+  issue. I only use it for tests and never share it. Thank you!
+
 ### Ultrawide (21:9 and 32:9)
 - Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
   is in view with a 16:9 view of its own, whatever the shape of the picture, so what stood past its 16:9 middle was
