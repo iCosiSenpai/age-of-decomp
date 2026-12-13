@@ -49,10 +49,6 @@ static const uint32_t (*c0_push)[NVN2_ROOT_WORDS];
 #define CHUNK_BYTES (4u << 20)
 #define ZERO_BYTES 65536u
 #define SUPPORT_BYTES 1408u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...
-#define NVN_STAGE_VS 0
-#define NVN_STAGE_FS 1
-#define NVN_STAGE_GS 2
-#define NVN_STAGE_CS 5
 static uint8_t geometry_input;                              // normalized actual draw primitive; zero outside opt-in GS
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
@@ -977,6 +973,16 @@ static int program_stage_info(const NVNshaderData *sd, uint32_t *stage, uint32_t
     return *stage < 6;
 }
 
+int vk_exec_program_stage(const prog_t *p, int stage, const uint8_t **control, const uint8_t **code) {
+    for (uint32_t i = 0; i < p->nstage && i < 6; i++) {
+        uint32_t st, len;
+        if (!program_stage_info(&p->sd[i], &st, &len) || (int)st != stage) continue;
+        *control = p->sd[i].control, *code = (const uint8_t *)(uintptr_t)p->sd[i].data;
+        return 1;
+    }
+    return 0;
+}
+
 static int program_stage_lookup(const prog_t *p, unsigned stage, NVNshaderData *out) {
     if (p->magic != NVN_PROG_MAGIC || p->nstage > 6) return -1;
     int found = 0;
@@ -1006,6 +1012,7 @@ void vk_exec_program_registered(const prog_t *p) {
     static volatile int64_t queued;
     if (on < 0) on = strcmp(cfg_value("TOTK_XLATE_PREFETCH"), "0") != 0;
     if (!on || !p || !vk_pipeline_async_on()) return;
+    gfx_shader_ready_start();
     for (uint32_t i = 0; i < p->nstage && i < 6; i++) {
         uint32_t st, len;
         if (!program_stage_info(&p->sd[i], &st, &len) || st != NVN_STAGE_CS) continue;
@@ -1183,11 +1190,8 @@ static void slot_mask_learn(uint64_t serial, int st, const GfxShader *s) {
     slotm[slotm_idx(serial, st)] = (typeof(slotm[0])){serial, st, gfx_shader_slot_mask(s)};
 }
 
-static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock held
-    view_t v;
-    int hv;
-    const VkTexImage *img = h ? vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv) : NULL;
-    if (img) return (uint8_t)gfx_type_of(img, &v, hv);
+// The type of a buffer texture's handle, 0 for any other. Texture lock held.
+static uint8_t buffer_type(const dpool_ref *pool, uint64_t h) {
     // A buffer texture has no image: answering 0 translated its texel fetches as 2D reads of a dummy image. An integer
     // format is answered as such (GFX_TEX_BUFFER_UINT / _SINT): the translator then declares the texture with that
     // sampled type, as Vulkan asks of a fetch from an integer view (VUID-vkCmdDraw-format-07753), and passes its texels
@@ -1196,10 +1200,29 @@ static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock 
     uint64_t addr;
     int format;
     uint32_t elements;
-    if (!h || !vk_texture_slot_buffer_locked(&ex->tex_pool, (int)(h & 0xfffff), &addr, &format, &elements)) return 0;
+    if (!h || !vk_texture_slot_buffer_locked(pool, (int)(h & 0xfffff), &addr, &format, &elements)) return 0;
     TexVkFormat tf;
     int t = tex_vk_format(format, &tf) ? vk_pipeline_format_type(tf.vk) : GFX_TYPE_FLOAT;
     return t == GFX_TYPE_UINT ? GFX_TEX_BUFFER_UINT : t == GFX_TYPE_SINT ? GFX_TEX_BUFFER_SINT : GFX_TEX_BUFFER;
+}
+
+static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock held
+    view_t v;
+    int hv;
+    const VkTexImage *img = h ? vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv) : NULL;
+    return img ? (uint8_t)gfx_type_of(img, &v, hv) : buffer_type(&ex->tex_pool, h);
+}
+
+void vk_exec_handle_types(const dpool_ref *pool, const uint64_t h[32], uint8_t type[32]) {
+    memset(type, 0, 32);
+    if (!pool->addr) return;
+    vk_texture_lock();
+    for (int i = 0; i < 32; i++)
+        if (h[i] && !(type[i] = buffer_type(pool, h[i]))) {
+            int target = vk_texture_slot_target_locked(pool, (int)(h[i] & 0xfffff));
+            if (target >= 0 && target != NVN_TEXTURE_TARGET_BUFFER) type[i] = (uint8_t)vk_pipeline_tex_type(target);
+        }
+    vk_texture_unlock();
 }
 
 // The answers of stage st for the slots in mask; the types of other slots stay zero.
@@ -3261,7 +3284,8 @@ static void dispatch_crumb(VkExec *ex, const int32_t *groups) {
     rec_crumb(ex->cb, VK_CRUMB_DISPATCH, vk_crumbs_draw(&n));
 }
 
-// A one-shot pass that looks like a camera view: a colour and a depth target of 640x360 or more. The Sync Strike's
+// A one-shot pass that looks like a camera view: a colour and a depth target of 640x360 or a quarter of the scene's size
+// or more (vk_oneshot.h). The Sync Strike's
 // cut-in draws into a new 1600x900 colour + depth pair, and on its first frame each of its draws waited in turn for its
 // shaders and pipeline: 20 new pipelines stopped the game for 3 s (2026-11-22, RTX 5070 Ti). Such waits share
 // TOTK_ONESHOT_SCENE_MS (250) per presented frame; once that is spent, the pass's draws are skipped while they build,
@@ -3269,7 +3293,7 @@ static void dispatch_crumb(VkExec *ex, const int32_t *groups) {
 // second frame on). 0: no budget, every one-shot draw waits as before. Volumes, LUTs and shadow layers (no colour or no
 // depth target, or smaller) wait as before: skipped, they would stay empty for the session.
 static int oneshot_scene(const VkExec *ex) {
-    if (!ex->depth.image || ex->pass_w < 640 || ex->pass_h < 360) return 0;
+    if (!ex->depth.image || !vk_exec_scene_view(ex->pass_w, ex->pass_h)) return 0;
     for (int i = 0; i < 8; i++)
         if (ex->color[i].image) return 1;
     return 0;

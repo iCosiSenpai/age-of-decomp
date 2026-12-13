@@ -565,7 +565,7 @@
     {
       "key": "xlate_prefetch", "section": "performance", "group": "performance", "kind": "toggle", "restart": true,
       "label": "Translate effect shaders early", "default": "1",
-      "help": "Translates compute shaders as the game registers them, before an effect first needs them."
+      "help": "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them."
     },
     {
       "key": "replay_async", "section": "performance", "group": "performance", "kind": "toggle", "restart": true,

@@ -494,6 +494,10 @@ void vk_texture_slot_why(const dpool_ref *pool, int id, char *out, size_t cap); 
 // A buffer texture (NVN_TEXTURE_TARGET_BUFFER) registered in slot id, texture lock held: its storage address, NVN
 // format and element count. 0 when the slot holds no buffer texture.
 int vk_texture_slot_buffer_locked(const dpool_ref *pool, int id, uint64_t *addr, int *format, uint32_t *elements);
+// The target (NVN_TEXTURE_TARGET_*) the slot's descriptor or its view names, -1 for an empty slot. Reads the descriptor and
+// nothing else, so any thread may ask at any time: vk_texture_by_id_locked makes and uploads the slot's image, which only
+// the replay may do, in its order.
+int vk_texture_slot_target_locked(const dpool_ref *pool, int id);
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
                           uint64_t img);            // always from the image (GPU copy, waited for); 0 on failure
 int vk_texture_cpu_stale(uint64_t addr, uint64_t size);    // a GPU-written mirrored texture there has stale storage
@@ -665,6 +669,15 @@ int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vert
 // colour target formats (fs). Other fields are left as they are; either pointer may be NULL.
 void vk_pipeline_answers(const VkPipeState *s, GfxShaderAnswers *vs, GfxShaderAnswers *fs);
 int vk_pipeline_tex_type(int nvn_target);      // NVN_TEXTURE_TARGET_* -> GFX_TEX_* (GfxShaderAnswers.tex_type)
+#define NVN_STAGE_VS 0
+#define NVN_STAGE_FS 1
+#define NVN_STAGE_GS 2
+#define NVN_STAGE_CS 5
+// For vk_ahead.c (vk_exec_draw.c): the stage of p as the game gave it, 0 when it has none (NVN_STAGE_*); and the
+// GfxShaderAnswers.tex_type of 32 texture or image handles in a pool, from their descriptors alone (no image is made or
+// uploaded), 0 where nothing is known of one.
+int vk_exec_program_stage(const prog_t *p, int stage, const uint8_t **control, const uint8_t **code);
+void vk_exec_handle_types(const dpool_ref *pool, const uint64_t h[32], uint8_t type[32]);
 int vk_pipeline_format_type(VkFormat f);       // GFX_TYPE_* a shader reads a colour format as (UINT, SINT or FLOAT)
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i);   // colour write mask of target i the pipeline uses
 VkPrimitiveTopology vk_pipeline_topology(int nvn_prim);   // quads -> triangle list, line loop -> strip: the replay

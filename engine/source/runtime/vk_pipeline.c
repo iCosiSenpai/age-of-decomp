@@ -2067,10 +2067,11 @@ out:
 static PlatCond work_cv = PLAT_COND_INIT, done_cv = PLAT_COND_INIT;
 #define LIB_BUCKETS 1024
 enum { LIB_VI, LIB_PR, LIB_FS, LIB_FO };
-typedef struct Lib { struct Lib *next; uint64_t hash; VkPipeline pipe; uint32_t size; uint8_t pre, used, building, pad;
+typedef struct Lib { struct Lib *next; uint64_t hash; VkPipeline pipe; uint32_t size; uint8_t pre, used, building, worker;
                      struct LibJob *job; uint8_t key[]; } Lib;
 // pre: built by the boot prebuild ("stage library prebuild" below); used: a draw's link found it; building: a thread
-// builds it or job holds it queued (pipe not set yet); entries live until libs_destroy
+// builds it or job holds it queued (pipe not set yet); worker: 1 + the pipeline worker that builds it ahead of its draw,
+// below normal priority (lib_demand), else 0; entries live until libs_destroy
 static Lib *libs[LIB_BUCKETS];
 
 typedef struct { uint32_t kind, topo_class, attr_fmt[32], attr_off[32]; uint8_t attr_bind[32], rate[17], pad[3]; } ViKey;
@@ -2231,9 +2232,13 @@ static VkPipeline lib_put(uint64_t h, const void *key, uint32_t size, VkPipeline
 // Shader libraries a waiting draw needs (lib_wait): queued here ahead of every pipeline job, so an idle worker builds
 // each at once and the vertex and fragment libraries of one draw build in parallel. A job no worker took is built by
 // the first thread that needs its library (lib_get, lib_wait). Under P.lock.
-typedef struct LibJob { struct LibJob *next; Lib *b; int kind; Layout *l; VkPipeState s; GKey k; } LibJob;
+// A second queue holds the libraries of recorded draws the replay has not reached yet (gfx_shader_ahead_ready): workers
+// take it after every draw's jobs, below normal priority. A draw that needs one of them meanwhile takes it over.
+typedef struct LibJob { struct LibJob *next; Lib *b; int kind; Layout *l; VkPipeState s; GKey k; int ahead; } LibJob;
 static struct {
     LibJob *head, *tail;
+    LibJob *ahead, *ahead_tail;
+    uint64_t n_ahead;                  // libraries queued there
     int idle;                          // workers asleep on work_cv
     int running;                       // jobs workers are building
     int on;                            // TOTK_PIPE_WAIT: 1 workers (default), 0 the drawing thread builds them (draw);
@@ -2271,13 +2276,35 @@ static VkPipeline lib_build(Lib *b, int kind, const VkPipeState *s, const GKey *
     return pipe;
 }
 
-// Takes b's queued job out of the queue and builds it on this thread. Caller holds P.lock.
-static void lib_steal(Lib *b) {
-    LibJob *j = b->job, **pp = &U.head, *prev = NULL;
+static void worker_raise(int w);
+
+// Takes b's queued job out of its queue. Caller holds P.lock.
+static LibJob *lib_unqueue(Lib *b) {
+    LibJob *j = b->job, **pp = j->ahead ? &U.ahead : &U.head, **tail = j->ahead ? &U.ahead_tail : &U.tail, *prev = NULL;
     while (*pp && *pp != j) prev = *pp, pp = &(*pp)->next;
     if (*pp) *pp = j->next;
-    if (U.tail == j) U.tail = prev;
+    if (*tail == j) *tail = prev;
+    j->next = NULL;
     b->job = NULL;
+    return j;
+}
+
+// A draw waits for b: built ahead at a lower priority, its worker goes on at the normal one; queued ahead, it moves to
+// the draws' own queue. Caller holds P.lock.
+static void lib_demand(Lib *b) {
+    if (b->building && b->worker) worker_raise(b->worker - 1);
+    if (!b->job || !b->job->ahead) return;
+    LibJob *j = lib_unqueue(b);
+    j->ahead = 0, b->job = j;
+    if (U.tail) U.tail->next = j;
+    else U.head = j;
+    U.tail = j;
+    plat_cond_signal(&work_cv);
+}
+
+// Takes b's queued job out of the queue and builds it on this thread. Caller holds P.lock.
+static void lib_steal(Lib *b) {
+    LibJob *j = lib_unqueue(b);
     lib_build(b, j->kind, &j->s, &j->k, j->l);
     free(j);
 }
@@ -2291,6 +2318,7 @@ static VkPipeline lib_get(int kind, const VkPipeState *s, const GKey *k, Layout 
             *miss = 1;
             return VK_NULL_HANDLE;
         }
+        lib_demand(have);
         if (have->job) U.stolen++, lib_steal(have);
         else plat_cond_wait(&done_cv, &P.lock);
     }
@@ -2602,7 +2630,7 @@ static void pipe_worker(void *arg) {
     for (;;) {
         // With 3 or more workers one never takes low-queue work, so a waiting draw's library starts at once
         // (not with TOTK_PIPE_WAIT=draw).
-        while (!U.head && !A.head && !(A.low && (A.threads < 3 || !U.on || A.low_running < A.threads - 1))) {
+        while (!U.head && !A.head && !((U.ahead || A.low) && (A.threads < 3 || !U.on || A.low_running < A.threads - 1))) {
             U.idle++;
             plat_cond_wait(&work_cv, &P.lock);
             U.idle--;
@@ -2615,6 +2643,20 @@ static void pipe_worker(void *arg) {
             U.by_worker++, U.running++;
             lib_build(lj->b, lj->kind, &lj->s, &lj->k, lj->l);   // releases P.lock while building
             U.running--;
+            free(lj);
+            continue;
+        }
+        if (!A.head && U.ahead) {   // a library of a recorded draw
+            LibJob *lj = U.ahead;
+            Lib *b = lj->b;
+            if (!(U.ahead = lj->next)) U.ahead_tail = NULL;
+            b->job = NULL;
+            if (!A.prio_low[me]) A.prio_low[me] = 1, plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+            b->worker = (uint8_t)(me + 1);
+            U.running++, A.low_running++;
+            lib_build(b, lj->kind, &lj->s, &lj->k, lj->l);   // releases P.lock while building
+            U.running--, A.low_running--;
+            b->worker = 0;
             free(lj);
             continue;
         }
@@ -2683,6 +2725,13 @@ static void pipe_worker(void *arg) {
     return;
 }
 
+// A draw needs what worker w builds below normal priority. Caller holds P.lock.
+static void worker_raise(int w) {
+    if (!A.prio_low[w]) return;
+    A.prio_low[w] = 0;
+    plat_thread_set_priority(A.thread[w], PLAT_PRIO_NORMAL);
+}
+
 // Starts the pool on first use: a quarter of the logical processors, 2 to 4. Caller holds P.lock.
 static int workers_start(void) {
     if (A.threads) return 1;
@@ -2713,7 +2762,12 @@ static void workers_drain(void) {
         j->b->job = NULL, j->b->building = 0;
         free(j);
     }
-    U.head = U.tail = NULL;
+    for (LibJob *j = U.ahead, *n; j; j = n) {
+        n = j->next;
+        j->b->job = NULL, j->b->building = 0;
+        free(j);
+    }
+    U.head = U.tail = U.ahead = U.ahead_tail = NULL;
     while (A.inflight) plat_cond_wait(&A.idle, &P.lock);
     while (U.running) plat_cond_wait(&done_cv, &P.lock);
     plat_mutex_unlock(&P.lock);
@@ -2744,9 +2798,8 @@ static void promote(Pipe *p) {
         else A.head = j;
         A.tail = j;
         plat_cond_signal(&work_cv);
-    } else if (A.prio_low[j->worker]) {
-        A.prio_low[j->worker] = 0;
-        plat_thread_set_priority(A.thread[j->worker], PLAT_PRIO_NORMAL);
+    } else {
+        worker_raise(j->worker);
     }
 }
 
@@ -2846,7 +2899,10 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     int queued = 0;
     for (int i = 0; i < 2; i++) {
         uint64_t h = key_hash(key[i], size[i]);
-        if ((b[i] = lib_find(h, key[i], size[i]))) continue;
+        if ((b[i] = lib_find(h, key[i], size[i]))) {
+            lib_demand(b[i]);
+            continue;
+        }
         if (!half_layout(l, i)) return;   // gpl_link reports it
         LibJob *j = calloc(1, sizeof *j);
         if (!j || !(b[i] = lib_new(h, key[i], size[i]))) {
@@ -2880,6 +2936,57 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     }
 }
 
+// The vertex and fragment shader of a draw that is recorded but not replayed yet (gfx_shader.c, vk_ahead.c): its two
+// stage libraries are built on the pipeline workers, so that the draw only links them. The rest of their keys is the
+// state the last pipeline had (nearly every pipeline of this game has the same; a draw with another builds its own).
+static struct { uint8_t clamp, poly_mode, minus_w, samples; } last_state;
+
+static void last_state_note(const GKey *k) {               // caller holds P.lock
+    last_state.clamp = k->clamp, last_state.poly_mode = k->poly_mode, last_state.minus_w = k->minus_w;
+    last_state.samples = k->samples;
+}
+
+void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs) {
+    if (!vs || !__atomic_load_n(&P.ready, __ATOMIC_ACQUIRE) || !P.gpl || !U.on || !A.on) return;
+    VkPipeState s;
+    GKey k;
+    ViKey vk_;
+    PrKey pk;
+    FsKey fk;
+    FoKey ok;
+    Bindings B = {0}, F = {0};
+    vk_pipe_state_defaults(&s);
+    s.vs = vs, s.fs = fs;
+    memset(&k, 0, sizeof k);
+    plat_mutex_lock(&P.lock);
+    k.clamp = last_state.clamp, k.poly_mode = last_state.poly_mode, k.minus_w = last_state.minus_w;
+    k.samples = last_state.samples ? last_state.samples : 1;
+    Layout *l = P.indep && add_stage(&B, vs, 0) && (!fs || add_stage(&F, fs, 0)) ? layout_pair(&B, &F) : NULL;
+    if (l && l->set1 && workers_start()) {
+        lib_keys(&s, &k, &vk_, &pk, &fk, &ok);
+        const void *key[2] = {&pk, &fk};
+        uint32_t size[2] = {sizeof pk, sizeof fk};
+        for (int i = 0; i < (fs ? 2 : 1); i++) {
+            uint64_t h = key_hash(key[i], size[i]);
+            if (lib_find(h, key[i], size[i]) || !half_layout(l, i)) continue;
+            LibJob *j = calloc(1, sizeof *j);
+            Lib *b = j ? lib_new(h, key[i], size[i]) : NULL;
+            if (!b) {
+                free(j);
+                break;
+            }
+            *j = (LibJob){.b = b, .kind = i ? LIB_FS : LIB_PR, .l = l, .s = s, .k = k, .ahead = 1};
+            b->job = j;
+            if (U.ahead_tail) U.ahead_tail->next = j;
+            else U.ahead = j;
+            U.ahead_tail = j;
+            U.n_ahead++;
+            plat_cond_signal(&work_cv);
+        }
+    }
+    plat_mutex_unlock(&P.lock);
+}
+
 static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int async, int *pending, uint32_t wait_ms) {
     if (info) *info = NULL;
     if (pending) *pending = 0;
@@ -2893,6 +3000,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     if (p) {
         if (!p->building) P.stats.hits++;
     } else {
+        last_state_note(&k);
         p = pipe_miss(s, &k, h, async, &queued);
     }
     // A draw that would wait (wait_ms) gets its missing shader libraries built at once, the vertex and fragment ones in
@@ -3367,17 +3475,23 @@ static void lb_lock(void) {
 
 // ---- compute pipelines built ahead (gfx_shader_prefetched). The game registers its programs well before it uses them;
 // their compute shaders already translate then (vk_exec_program_registered), and here their pipelines follow on
-// CSP_THREADS below-normal threads, so a new move's first dispatch finds its pipeline ready instead of building it for
-// seconds on the replay thread (vk_pipeline_compute waits for one being built, or takes over one still queued).
+// below-normal threads, a quarter of the logical processors, 2 to 4, so a new move's first dispatch finds its pipeline
+// ready instead of building it for seconds on the replay thread (vk_pipeline_compute waits for one being built, or takes
+// over one still queued). On a first start with nothing in the driver's cache the game's 140 pipelines take 100 seconds
+// of one processor and more, and two threads were still at it when the first battle began. So the largest go first: what
+// a battle still finds unbuilt takes milliseconds, not seconds. A pipeline that a recorded dispatch is about to need
+// (vk_ahead.c) goes before them, so that several a frame needs are built side by side and not one after the other.
 // TOTK_CS_PREBUILD=0 turns it off.
 #define CSP_MAX 4096
-#define CSP_THREADS 2
+#define CSP_THREADS 4
 static struct {
     PlatMutex lock;
     PlatCond more, done;
-    const GfxShader *q[CSP_MAX];                 // NULL: taken over by a dispatch
-    uint32_t head, n;
+    const GfxShader *q[CSP_MAX];                 // the first n_soon for recorded dispatches, in their order
+    uint32_t n, n_soon;
     const GfxShader *busy[CSP_THREADS];          // being built by each thread
+    PlatThread *thread[CSP_THREADS];
+    uint8_t raised[CSP_THREADS];                 // a dispatch waits for what it builds: at normal priority until then
     int started, off;
     volatile int64_t built, had, failed, dropped, waits, taken;
     double ms, max_ms;
@@ -3399,6 +3513,22 @@ static void csp_unqueue(const GfxShader *cs) {   // CSP.lock held: removal with 
         CSP.queued[j] = NULL;
         CSP.queued[csp_slot(m)] = m;
     }
+}
+
+// Takes entry i out. CSP.lock held.
+static const GfxShader *csp_take(uint32_t i) {
+    const GfxShader *cs = CSP.q[i];
+    memmove(&CSP.q[i], &CSP.q[i + 1], (CSP.n - i - 1) * sizeof CSP.q[0]);
+    CSP.n--, CSP.n_soon -= i < CSP.n_soon;
+    return cs;
+}
+
+// The next to build: one a recorded dispatch needs, else the largest. CSP.lock held, the queue not empty.
+static const GfxShader *csp_next(void) {
+    uint32_t best = 0;
+    for (uint32_t i = 1; i < CSP.n && !CSP.n_soon; i++)
+        if (gfx_shader_words(CSP.q[i]) > gfx_shader_words(CSP.q[best])) best = i;
+    return csp_take(best);
 }
 
 static void csp_build(const GfxShader *cs) {
@@ -3445,18 +3575,14 @@ static void csp_main(void *arg) {
     for (;;) {
         plat_mutex_lock(&CSP.lock);
         while (!CSP.n) plat_cond_wait(&CSP.more, &CSP.lock);
-        const GfxShader *cs = CSP.q[CSP.head];
-        CSP.head = (CSP.head + 1) % CSP_MAX, CSP.n--;
-        if (!cs) {   // a dispatch took it over
-            plat_mutex_unlock(&CSP.lock);
-            continue;
-        }
+        const GfxShader *cs = csp_next();
         CSP.busy[w] = cs;
         plat_mutex_unlock(&CSP.lock);
         csp_build(cs);
         plat_mutex_lock(&CSP.lock);
         CSP.busy[w] = NULL;
         csp_unqueue(cs);
+        if (CSP.raised[w]) CSP.raised[w] = 0, plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
         plat_mutex_unlock(&CSP.lock);
         plat_cond_broadcast(&CSP.done);
     }
@@ -3469,7 +3595,11 @@ static int csp_claim_or_wait(const GfxShader *cs) {
     int waited = 0;
     for (;;) {
         int building = 0;
-        for (int w = 0; w < CSP_THREADS; w++) building |= CSP.busy[w] == cs;
+        for (int w = 0; w < CSP_THREADS; w++) {
+            if (CSP.busy[w] != cs) continue;
+            building = 1;
+            if (!CSP.raised[w] && CSP.thread[w]) CSP.raised[w] = 1, plat_thread_set_priority(CSP.thread[w], PLAT_PRIO_NORMAL);
+        }
         if (!building) break;
         waited = 1;
         plat_cond_wait(&CSP.done, &CSP.lock);
@@ -3477,7 +3607,10 @@ static int csp_claim_or_wait(const GfxShader *cs) {
     if (waited) plat_inc64(&CSP.waits);
     else if (CSP.queued[csp_slot(cs)] == cs) {
         for (uint32_t i = 0; i < CSP.n; i++)
-            if (CSP.q[(CSP.head + i) % CSP_MAX] == cs) CSP.q[(CSP.head + i) % CSP_MAX] = NULL;
+            if (CSP.q[i] == cs) {
+                csp_take(i);
+                break;
+            }
         csp_unqueue(cs);
         plat_inc64(&CSP.taken);
         waited = 2;
@@ -3486,7 +3619,7 @@ static int csp_claim_or_wait(const GfxShader *cs) {
     return waited;
 }
 
-void gfx_shader_prefetched(const GfxShader *cs) {
+void gfx_shader_prefetched(const GfxShader *cs, int soon) {
     // Only once pipelines are set up (never starts Vulkan from a translator thread); before that the dispatch builds it.
     if (!cs || gfx_shader_stage(cs) != GFX_STAGE_CS || !__atomic_load_n(&P.ready, __ATOMIC_ACQUIRE)) return;
     plat_mutex_lock(&CSP.lock);
@@ -3495,18 +3628,26 @@ void gfx_shader_prefetched(const GfxShader *cs) {
         const char *e = cfg_get("TOTK_CS_PREBUILD");
         CSP.off = e && !strcmp(e, "0");
         int threads = 0;
-        for (int w = 0; !CSP.off && w < CSP_THREADS; w++)
-            threads += plat_thread_spawn(csp_main, (void *)(intptr_t)w, "vk compute prebuild", 0) != 0;
+        int want = (int)(plat_cpu_usable() / 4);
+        want = want < 2 ? 2 : want > CSP_THREADS ? CSP_THREADS : want;
+        for (int w = 0; !CSP.off && w < want; w++)
+            threads += (CSP.thread[w] = plat_thread_new(csp_main, (void *)(intptr_t)w, "vk compute prebuild")) != NULL;
         if (!threads) CSP.off = 1;
     }
     int ok = 0;
     if (!CSP.off) {
         uint32_t i = csp_slot(cs);
-        if (CSP.queued[i] == cs) ok = 0;   // queued or building already
-        else if (CSP.n < CSP_MAX) {
+        int had = CSP.queued[i] == cs;     // queued or building already
+        for (uint32_t k = CSP.n_soon; k < CSP.n && had && soon; k++)
+            if (CSP.q[k] == cs) csp_take(k), had = 0;       // still queued: from its place to the recorded ones below
+        if (!had && CSP.n < CSP_MAX) {
             CSP.queued[i] = cs;
-            CSP.q[(CSP.head + CSP.n++) % CSP_MAX] = cs;
+            uint32_t at = soon ? CSP.n_soon++ : CSP.n;
+            memmove(&CSP.q[at + 1], &CSP.q[at], (CSP.n - at) * sizeof CSP.q[0]);
+            CSP.q[at] = cs, CSP.n++;
             ok = 1;
+        } else if (had) {
+            ok = 0;
         } else {
             plat_inc64(&CSP.dropped);
         }
@@ -3945,6 +4086,9 @@ void vk_pipeline_save(void) {
                    "thread that needed them (no worker free), %llu waits ended at their limit",
                    (unsigned long long)U.queued, (unsigned long long)U.by_worker, (unsigned long long)U.stolen,
                    (unsigned long long)U.timeouts);
+        if (U.n_ahead)
+            rt_log("vk_pipeline: gpl: %llu libraries queued from recorded draws, before the replay needed them "
+                   "(TOTK_XLATE_AHEAD=0 turns that off)", (unsigned long long)U.n_ahead);
         static const char *const kn[4] = {"vertex input", "pre-rasterization", "fragment shader", "fragment output"};
         for (int i = 0; i < 4; i++)
             rt_log("vk_pipeline: gpl: %s libraries %llu (avg %.2f ms, max %.2f ms)", kn[i], (unsigned long long)P.g.lib_n[i],
@@ -3955,6 +4099,7 @@ void vk_pipeline_save(void) {
                    (unsigned long long)P.g.pre_used[LIB_FS], (unsigned long long)LB.cs_draw);
     }
     gfx_shader_record_flush(1);
+    gfx_shader_files_flush(3000);
     if (!P.ready || !P.cache || !P.cache_path[0]) return;
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
     // 60 ms on the 1.4.3 fight) stopped every pipeline lookup of the replay, a freeze at each 20 s autosave.

@@ -88,13 +88,15 @@ static GfxShader* request_disk_load(const Req* req,const uint8_t* key,const uint
 static GfxShader* mem_insert(GfxShader* s) {return s;}
 static int use_find(const uint8_t* hash,UseMask* mask) {(void)hash;(void)mask;return 0;}
 static UseMask use_of(GfxShader* s) {(void)s;check(0,"final key has no rename");return (UseMask){0};}
-static void use_store(const uint8_t* hash,const UseMask* mask) {(void)hash;(void)mask;check(0,"no use-store branch");}
+static void use_note(const uint8_t* hash,const UseMask* mask) {(void)hash;(void)mask;check(0,"no new use mask");}
+typedef struct { uint8_t from[32],key[32],iid[32],code_hash[32];int learned;UseMask m;int stage;Req r;GfxShaderAnswers a; } FilesJob;
+static void files_queue(const FilesJob* job,const uint8_t* control,const uint8_t* code) {
+    (void)job;(void)control;(void)code;check(service_mode==1,"only success stores its files and inputs");
+}
+static const GfxShader* alt_get(const Req* r,const GfxShaderAnswers* a) {(void)r;(void)a;return NULL;}
 static void use_put(const uint8_t* hash,int known,const UseMask* mask) {(void)hash;(void)known;(void)mask;check(0,"no use-put branch");}
 static void build_key(const uint8_t* hash,const GfxShaderAnswers* a,const UseMask* mask,uint8_t* key,uint8_t* iid) {
     (void)hash;(void)a;(void)mask;(void)key;(void)iid;check(0,"final key already known");
-}
-static void in_store(const uint8_t* iid,int stage,const uint8_t* control,const uint8_t* code,const Req* req,const GfxShaderAnswers* a) {
-    (void)iid;(void)stage;(void)control;(void)code;(void)req;(void)a;check(service_mode==1,"only success stores normal inputs");
 }
 static const GfxShader* fail(const char* why,const char* key) {(void)key;check(why&&*why,"original failure remains reported");return NULL;}
 static int svc_request(const char* request,char* reply,size_t cap) {

@@ -90,6 +90,9 @@ typedef struct {
     uint8_t *owned_control;             // immutable raw NVN2 code/controls and portable controls; released after replay drains
 } prog_t;                                                                                FITS(prog_t, NVNprogram);
 void vk_exec_program_registered(const prog_t *p);      // vk_exec_draw.c: starts compute translations early
+// vk_ahead.c: 1 when no recording that bound p was read yet; reads one that did (its records, BEGIN to END).
+int vk_ahead_new(const prog_t *p);
+void vk_ahead_recording(const uint8_t *rec, size_t size);
 _Static_assert(sizeof(prog_t) <= 0xa0, "NVN2 program allocation stride");
 
 typedef struct { uint32_t magic, fenced; uint64_t fence; } sync_t;                            FITS(sync_t, NVNsync);

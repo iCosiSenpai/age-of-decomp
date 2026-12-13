@@ -84,6 +84,8 @@ static GfxShader *translated(const uint8_t code[64], const GfxShaderAnswers *a, 
     snprintf(js, sizeof js, "{\"tex_queried\":[%s],\"img_queried\":[]}", queried);
     memcpy(s->key, r.key, 32), memcpy(s->iid, r.iid, 32);
     s->stage = GFX_STAGE_CS, s->reflection = strdup(js), s->reflection_size = strlen(js);
+    s->res[GFX_RES_TEX] = calloc(1, sizeof(GfxShaderRes)), s->nres[GFX_RES_TEX] = 1;   // it reads buffer textures
+    s->res[GFX_RES_TEX][0].type = SAMPLER_BUFFER, s->res[GFX_RES_TEX][0].slot = -1;
     return mem_insert(s);
 }
 
@@ -145,7 +147,7 @@ int main(int argc, char **argv) {
     learn(mid, 1u << 1);
     GfxShader *mid_plain = translated(mid, &buffers, "1"), *mid_twin = translated(mid, &typed, "1");
     XJob *j = calloc(1, sizeof *j);
-    j->stage = GFX_STAGE_CS, j->r = request(mid, &buffers), j->a = buffers, j->prefetch = 1;
+    j->stage = GFX_STAGE_CS, j->r = request(mid, &buffers), j->a = buffers, j->queue = XQ_GUESS;
     j->has_also = 1, j->also = typed;
     j->control = malloc(CONTROL_SIZE), j->code = malloc(64);
     memcpy(j->control, control, CONTROL_SIZE), memcpy(j->code, mid, 64);
@@ -158,18 +160,27 @@ int main(int argc, char **argv) {
     r = request(mid, &seen);
     CHECK(alt_get(&r, &seen) == mid_twin);
 
-    // 4. The table: a third shader of a code replaces the oldest; another code in the same slot replaces the entry.
-    GfxShaderAnswers third = buffers;
+    // 4. The table: one shader more than it holds of a code replaces the oldest; another code in the same bucket keeps
+    // its own entry.
+    GfxShaderAnswers third = buffers, more = buffers;
     third.tex_type[0] = GFX_TEX_2D;
-    alt_put(r.code_hash, &third, plain);                   // any shader that reads slot 0 serves here
+    for (int i = 0; i < ALT_WAYS - 2; i++) {               // these two answer sets no request below has
+        more.tex_type[0] = more.tex_type[1] = more.tex_type[29] = (uint8_t)(GFX_TEX_1D + i);
+        alt_put(r.code_hash, &more, i ? plain : twin);     // any shader that reads slot 0 serves here
+    }
+    uint8_t last[64];
+    program(last, 150);
+    learn(last, 1u << 0);
+    GfxShader *fifth = translated(last, &third, "0");
+    alt_put(r.code_hash, &third, fifth);
     Req q = r;
     CHECK(alt_get(&q, &buffers) == NULL);                  // mid_plain went
     CHECK(alt_get(&q, &typed) == mid_twin);
-    CHECK(alt_get(&q, &third) == plain);
+    CHECK(alt_get(&q, &third) == fifth);
     uint8_t other[32];
-    memcpy(other, r.code_hash, 32), other[31] ^= 1;        // same slot (bytes 0 and 1), another code
+    memcpy(other, r.code_hash, 32), other[31] ^= 1;        // same bucket (bytes 0 and 1), another code
     alt_put(other, &buffers, one);
-    CHECK(alt_get(&q, &typed) == NULL);
+    CHECK(alt_get(&q, &typed) == mid_twin);
     memcpy(q.code_hash, other, 32);
     CHECK(alt_get(&q, &buffers) == one);
 
@@ -182,7 +193,7 @@ HOOK = r'''
 typedef struct GfxShader GfxShader;
 const GfxShader *hooked[16];
 int n_hooked;
-void gfx_shader_prefetched(const GfxShader *s) { if (n_hooked < 16) hooked[n_hooked++] = s; }
+void gfx_shader_prefetched(const GfxShader *s, int soon) { (void)soon; if (n_hooked < 16) hooked[n_hooked++] = s; }
 '''
 
 

@@ -69,6 +69,8 @@ const char *cfg_get(const char *name) {(void)name;return NULL;}
 void nvn_program_memory_stats(NvnMemoryStats *out) {(void)out;}
 int nvn_reclaim_submit(void *p,uint64_t n,uint64_t b,void(*fn)(void*)){(void)p;(void)n;(void)b;(void)fn;return 0;}
 void nvn_reclaim_stats(NvnReclaimStats *out){memset(out,0,sizeof *out);}
+int kern_core_away(void) { return 0; }
+void kern_core_back(int *away) { (void)away; }
 void rt_log(const char *fmt,...) {(void)fmt;}
 #ifdef _WIN32
 uint64_t plat_now_ns(void) { return GetTickCount64()*1000000ull; }

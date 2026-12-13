@@ -771,6 +771,11 @@ NVN_API(nvnCommandBufferGetCommandMemoryUsed) { const cmd_t *o = cmd_of(c); ret_
 NVN_API(nvnCommandBufferGetCommandMemoryFree) { const cmd_t *o = cmd_of(c); ret_x(c, o->game_size - min_size(o->hw_used, o->game_size)); }
 
 // ---------- CommandBuffer: recording
+// cmd_t.recording while a command buffer records: 1, and this bit once it bound a program no recording bound before.
+#define RECORDING_NEW_PROGRAM 2
+// Weak: without vk_ahead.c nothing is prepared.
+__attribute__((weak)) int vk_ahead_new(const prog_t *p) { return (void)p, 0; }
+__attribute__((weak)) void vk_ahead_recording(const uint8_t *rec, size_t size) { (void)rec, (void)size; }
 // void nvnCommandBufferBeginRecording(NVNcommandBuffer *cmd)
 NVN_API(nvnCommandBufferBeginRecording) {
     cmd_t *o = cmd_of(c);
@@ -800,8 +805,14 @@ NVN_API(nvnCommandBufferEndRecording) {
                  CTL_PER_RECORDING, (void *)o, o->ctl, o->ctl_size, o->ctl_used);
     put_hdr(cmd_alloc(o, 8), OP_END, 8);
     o->hw_used -= 8;
+    int ahead = o->recording & RECORDING_NEW_PROGRAM;
     o->recording = 0;
     uint8_t *copy = flatten_recording(o->seg, (size_t)(o->cur - o->seg));
+    if (ahead) {                                           // its shaders are made before the replay needs them
+        int away = kern_core_away();                       // the read takes locks the replay may hold for a while
+        vk_ahead_recording(o->seg, (size_t)(o->cur - o->seg));
+        kern_core_back(&away);
+    }
     // Finalizing the recorder does not retire its handle; only reusing the control memory it was recorded in does.
     uintptr_t lo = (uintptr_t)o->ctl + o->ctl_used;
     uintptr_t hi = lo + CTL_PER_RECORDING;
@@ -1019,7 +1030,10 @@ NVN_API(nvnCommandBufferSetRenderEnableConditional) {
 }
 // void nvnCommandBufferBindProgram(NVNcommandBuffer *cmd, const NVNprogram *program, int stages)
 NVN_API(nvnCommandBufferBindProgram) {
-    *REC(cmd_of(c), OP_BIND_PROGRAM, p_bind_program) = (p_bind_program){arg_p(c, 1), (int)arg_x(c, 2)};
+    cmd_t *o = cmd_of(c);
+    const prog_t *p = arg_p(c, 1);
+    *REC(o, OP_BIND_PROGRAM, p_bind_program) = (p_bind_program){p, (int)arg_x(c, 2)};
+    if (o->recording && vk_ahead_new(p)) o->recording |= RECORDING_NEW_PROGRAM;
 }
 // void nvnCommandBufferBind{Blend,Color,ChannelMask,Multisample,Polygon,DepthStencil}State(NVNcommandBuffer *cmd,
 // const NVN*State *state): the state object's bytes are copied (p_bind_state.kind order)

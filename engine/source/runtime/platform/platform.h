@@ -437,3 +437,6 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err);
 void plat_child_stop(PlatChild *c);                       // kills the child and frees c
 int plat_child_write(PlatChild *c, const void *data, size_t n);   // 1 when all n bytes were written
 long plat_child_read(PlatChild *c, void *buf, size_t cap);        // bytes read (at least 1); 0 or negative: pipe broke
+// The child's priority: PLAT_PRIO_BELOW_NORMAL, which it starts with on Windows, or PLAT_PRIO_NORMAL. No effect on
+// Linux, where children run at the normal one (a lowered process cannot be raised again without the right to).
+void plat_child_priority(PlatChild *c, int prio);

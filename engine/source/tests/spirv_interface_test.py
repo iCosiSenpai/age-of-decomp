@@ -186,7 +186,7 @@ static int plat_file_list(const char *path,const char *suffix,int (*cb)(const ch
         'static void key_hex(', 'static void use_path_of(', 'static void use_path(',
         'static UseFile **use_file_slot(', 'static int hex_byte(', 'static int use_preload_file(',
         'static void use_preload(', 'static UseEnt **use_slot(', 'static void use_put(',
-        'static int use_find(', 'static void use_store(')]
+        'static int use_find(', 'static void use_note(', 'static void use_store(')]
     tests = r'''
 typedef struct { uint32_t w[1024]; unsigned n; } Module;
 static void emit(Module *m, unsigned op, unsigned count, ...) {
@@ -301,7 +301,7 @@ static void cache_checks(const char *directory) {
     uint8_t hash[32]={1}; char name[69];
     use_fixture(hash,1,&old,name);
     CHECK(!use_find(hash,&got),"direct loose loader rejects stale V1 mask1");
-    use_store(hash,&vertex);
+    use_note(hash,&vertex); use_store(hash,&vertex,1);
     CHECK(use_find(hash,&got) && got.attrs==0xffff,"recomputed mask replaces remembered V1 miss");
     char path[PATH_CAP+80]; use_path(hash,path); uint64_t size=0;
     uint32_t *written=(uint32_t *)read_file(path,&size);

@@ -419,7 +419,7 @@ export const zh: Record<string, string> = {
   "To change them, open the menu in the game: Controls.": "要更改它们，请在游戏中打开菜单：操作。",
   "Top button": "上方按键",
   "Translate effect shaders early": "提前转换特效着色器",
-  "Translates compute shaders as the game registers them, before an effect first needs them.": "在游戏注册计算着色器时就进行转换，不必等到特效第一次需要它们。",
+  "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them.": "在特效第一次绘制之前就转换它的着色器，画面不必停下来等待。",
   "Trigger rumble": "扳机震动",
   "Up arrow": "上方向键",
   "Update 1.0.3": "1.0.3 更新",

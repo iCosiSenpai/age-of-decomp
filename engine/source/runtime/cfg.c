@@ -61,7 +61,7 @@ static const char *const known[] = {
     "TEMPORAL", "TEMPORAL_CHARS", "TEMPORAL_DROP", "TEMPORAL_JITTER", "TEMPORAL_MV", "TEMPORAL_DEBUG", "TEMPORAL_LOG", "FSR_QUALITY", "FSR_JITTER_SIGN",
     "FSR_DEBUG", "FSR_MODEL", "FSR_VERSION",
     "DLSS_BIAS", "DLSS_DIR", "DLSS_EXPOSURE", "DLSS_JITTER_SIGN", "DLSS_LOG", "DLSS_NGX", "DLSS_QUALITY", "FRAME_GEN", "FRAME_GEN_NGX",
-    "WB_EXACT", "WB_FENCE_LIMIT", "WIDE_COVER", "WIDE_CULL", "WIDE_FADE", "WIDE_FRAME", "WIDE_ONSCREEN", "WIDE_PARKED", "WINDOW_SIZE", "WRITE_CENSUS", "XLATE", "XLATE_ID", "XLATE_PREFETCH", "XLATE_PROCS", "ZSTD_CHECK", "ZSTD_NATIVE",
+    "WB_EXACT", "WB_FENCE_LIMIT", "WIDE_COVER", "WIDE_CULL", "WIDE_FADE", "WIDE_FRAME", "WIDE_ONSCREEN", "WIDE_PARKED", "WINDOW_SIZE", "WRITE_CENSUS", "XLATE", "XLATE_AHEAD", "XLATE_ID", "XLATE_PREFETCH", "XLATE_PROCS", "ZSTD_CHECK", "ZSTD_NATIVE",
 };
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
@@ -220,7 +220,7 @@ static const CfgMeta metas[] = {
     // shaders and pipelines
     {"PIPE_WAIT", "default", "default|draw", RESTART}, {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
     {"PIPE_SCENE", "1", "0|1", RESTART},       // new-scene draws may wait for background shaders
-    {"XLATE_PREFETCH", "1", "0|1", RESTART},   // compute shaders translate from program registration
+    {"XLATE_PREFETCH", "1", "0|1", RESTART},   // shaders translate before their first use (vk_exec_draw.c, vk_ahead.c)
     {"LIB_PREBUILD", "1", "0|1", RESTART}, {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},
     {"PIPE_PREBUILD", "1", "0|1", RESTART}, {"PREWARM_XLATE", "", "1..64", RESTART}, {"GPL", "", "0|1", RESTART},
     // textures and memory

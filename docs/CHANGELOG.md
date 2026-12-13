@@ -9,6 +9,27 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.5 (unreleased)
 
+### Fewer and shorter stops
+- The first time a move or an effect is seen, the game no longer stands still for long while its shaders are made.
+  A shader is a small program for the graphics card, and each has to be translated for the PC before the game can draw
+  with it. That takes milliseconds, but the wait around it was much longer, up to seconds for each:
+  - The translation ran at low priority, also while the picture waited for it. Next to another busy program, such as a
+    recorder that encodes on the processor, it hardly got a turn: 2.4 to 10 seconds a shader in a test here, 0.04 to
+    0.2 with this version.
+  - Each shader waited until its files were safely on the disk: 7 ms on a free NVMe disk here, up to 2 seconds while
+    another program was writing to it. The files are now written on the side.
+  - The first one of a session also waited for the translator to start, a quarter of a second. It is ready beforehand.
+  - Many shaders prepared while the game loads were translated a second time in the battle, with the same result,
+    because the game described one of their textures in another way. They are recognised now.
+  - The game now looks ahead: when it has listed the drawing of a frame, the shaders that are new in it are made on
+    several threads before that frame is drawn, instead of one after the other while it waits.
+  - At 1920x1080 and 2560x1440 the game's shadow map was taken for the picture itself, so new effects waited in places
+    where they can appear a frame or two later instead; and a limit of a quarter of a second a frame for such waits did
+    not cover effects drawn at a quarter of a 1920x1080 picture.
+
+  Thanks to a player on RecompLauncher with an RX 9070 GRE, whose log showed one picture standing for 22.5 seconds
+  (2026-12-13), and to @lustrousdragon, whose log and video showed the pause at *Resonate* (#129).
+
 ### Graphics
 - With *Performance overlay* on, the game could stop with code 70 a few seconds after
   its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn

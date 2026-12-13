@@ -69,6 +69,7 @@ int gfx_shader_prefetch(int stage,const uint8_t *control,const uint8_t *code,uin
         CHECK(also->tex_type[k]==(k<2?GFX_TEX_BUFFER_UINT:k==2?GFX_TEX_3D:k==29?GFX_TEX_BUFFER_SINT:GFX_TEX_BUFFER));
     prefetches++; return 1;
 }
+void gfx_shader_ready_start(void) {}
 void rt_log(const char *format,...) { (void)format; }
 void rt_fatal(const char *format,...) {
     va_list ap; va_start(ap,format); vfprintf(stderr,format,ap); va_end(ap); ExitProcess(73);

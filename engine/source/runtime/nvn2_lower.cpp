@@ -1,6 +1,7 @@
 // NVN 2 program stage -> the NVN 1 shape the rest of the host takes (gfx_shader.c, vk_exec_draw.c): Eglantine's
 // lowering (runtime/third_party/eglantine, GPL-3.0-or-later) rewrites the Ampere code as Maxwell, laid out as TotK's
 // translator reads it, and a synthetic control block carries the fields the host reads.
+#include <condition_variable>
 #include <cstdint>
 #include <atomic>
 #include <cstdlib>
@@ -28,7 +29,9 @@ std::mutex lock;
 // Keyed by content, not by address: a game frees program memory and loads other shaders at the same place (a scene
 // change), and an address key handed those the old lowering. The key is gfx_shader_nvn2_hash (the dump name).
 // ponytail: kept for the process (a few thousand small stages); free with the program if memory ever matters
-std::map<uint64_t, Lowered *> cache;
+struct Entry { Lowered *lowered = nullptr; bool ready = false; };   // ready: lowered is final (null: it does not lower)
+std::map<uint64_t, Entry> cache;
+std::condition_variable lowered_one;
 // Lowered code buffer -> its key, for nvn2_origin: the draw path asks it on every draw (vk_exec_draw.c
 // light_quad_fault_skip), and a scan of the cache there cost most of the render thread in heavy scenes.
 std::unordered_map<const uint8_t *, uint64_t> origins;
@@ -246,20 +249,29 @@ extern "C" int nvn2_lower(const uint8_t *control, const uint8_t *code, const uin
                "lowered", w[0], w[2], w[5], (const void *)code);
         return 0;
     }
-    std::lock_guard<std::mutex> g(lock);
-    auto [it, fresh] = cache.try_emplace(key, nullptr);
+    // One thread lowers a stage, with the lock released: the background workers lower the stages of recorded draws
+    // (gfx_shader.c raw_run) while the replay looks up others. Another thread that needs the same stage waits for it.
+    std::unique_lock<std::mutex> g(lock);
+    auto [it, fresh] = cache.try_emplace(key);
+    Entry &e = it->second;                                 // stays where it is when the table grows
     if (fresh) {
-        it->second = lower(control, code);
-        if (it->second) {
-            it->second->origin = key;
-            origins.emplace(reinterpret_cast<const uint8_t *>(it->second->code.data()), key);
+        g.unlock();
+        Lowered *made = lower(control, code);
+        g.lock();
+        if (made) {
+            made->origin = key;
+            origins.emplace(reinterpret_cast<const uint8_t *>(made->code.data()), key);
         } else {
             lower_failures.fetch_add(1, std::memory_order_relaxed);
         }
+        e.lowered = made, e.ready = true;
+        lowered_one.notify_all();
+    } else {
+        lowered_one.wait(g, [&] { return e.ready; });
     }
-    if (!it->second) return 0;
-    *out_control = it->second->control.data();
-    *out_code = reinterpret_cast<const uint8_t *>(it->second->code.data());
+    if (!e.lowered) return 0;
+    *out_control = e.lowered->control.data();
+    *out_code = reinterpret_cast<const uint8_t *>(e.lowered->code.data());
     return 1;
 }
 

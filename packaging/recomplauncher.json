@@ -2060,7 +2060,7 @@
     {
       "id": "xlate_prefetch",
       "label": "Translate effect shaders early",
-      "help": "Translates compute shaders as the game registers them, before an effect first needs them.",
+      "help": "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them.",
       "group": "Performance",
       "choices": [
         {
