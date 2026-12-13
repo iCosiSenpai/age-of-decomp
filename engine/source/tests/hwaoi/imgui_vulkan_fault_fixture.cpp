@@ -6,12 +6,15 @@
 // VIOLATION line, every object still alive at the end a LEAK line (a shutdown whose wait failed with the device still
 // there leaves them all, as the runtime does). A device lost once stays lost. TRACE=1 prints every call with its number and the
 // phase it ran in, so the test can fail each one in turn.
-//   imgui_vulkan_fault <fonts|frames|rebuild|rebuild-keep> [FAIL=<function>:<n>[:<VkResult>]] [TRACE=1]
+//   imgui_vulkan_fault <fonts|frames|rebuild|rebuild-keep|reserve|reserve-late> [FAIL=<function>:<n>[:<VkResult>]] [TRACE=1]
 // Both start with the set-up (ImGui_ImplVulkan_Init); when it failed it is tried again with no failure.
 // rebuild: upload, draw two frames, upload again while they are in flight (a scale change), and once more if that failed.
 // rebuild-keep: the same with no second try: the frames after a failed rebuild draw with the texture already there.
 // fonts:  set up, upload the font texture, and when that failed upload it again with no failure; then draw two frames.
 // frames: set up and upload the fonts, then draw six frames; a failure lands in a frame.
+// reserve: the frames' buffers are made before the first of six frames (ui/menu.cpp vk_up).
+// reserve-late: they are asked for after two frames, which the GPU may still be drawing: what the menu's set-up at the
+// game's 120th picture did with the frame rate overlay on from the start (GitHub #71).
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
@@ -508,10 +511,21 @@ int main(int argc, char **argv) {
         g_phase = "frames";
         for (int f = 2; f < 4; f++) frame(f);
     } else {
+        bool late = !strcmp(scenario, "reserve-late");
+        auto reserve = [] {
+            const char *phase = g_phase;
+            g_phase = "reserve";
+            printf("reserve %d\n", ImGui_ImplVulkan_ReserveFrameBuffers(1u << 20, 512u << 10) ? 1 : 0);
+            g_phase = phase;
+        };
+        if (!strcmp(scenario, "reserve")) reserve();
         g_phase = "fonts";
         printf("fonts %d\n", ImGui_ImplVulkan_CreateFontsTexture() ? 1 : 0);
         g_phase = "frames";
-        for (int f = 0; f < 6; f++) frame(f);
+        for (int f = 0; f < 6; f++) {
+            if (late && f == 2) reserve();
+            frame(f);
+        }
     }
     g_phase = "shutdown";
     // As the runtime does before the menu's back end goes (gfx_present.c gfx_window_release_vk, vk_device.c destroy_all):
