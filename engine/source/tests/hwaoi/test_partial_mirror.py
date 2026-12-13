@@ -4,7 +4,10 @@ The page bookkeeping, eviction, bind batches and prologue filter are extracted f
 inert Vulkan and VMA stubs: no GPU or game is needed. Checked: an access binds exactly the pages it covers and queues
 their copies; a batch sends each page's last bind or unbind once and waits for the batch before it; pages used by an
 unfinished submission are never unbound, the longest unused go first; an unbound page's memory is freed only after
-its batch is done; nothing is bound when no page can be freed; copies queued for pages unbound since are dropped.
+its batch is done; nothing is bound when no page can be freed; copies queued for pages unbound since are dropped; the
+last page ends with the buffer, whose size is a multiple of the driver's own sparse page alone (RADV: 4 KiB). A pool
+without a copy in system memory (GitHub #99, "staged mirror") gets one when its pages cannot hold an access, and reads
+of unknown length stay on its pages.
 """
 from pathlib import Path
 import subprocess
@@ -33,7 +36,8 @@ def source():
              "static int page_bind(", "static void page_unbind(", "static int sub_done(", "static int pcand_cmp(",
              "static int partial_evict(", "static int partial_fallback(", "static int partial_touch(",
              "static void partial_filter(", "uint64_t vk_mem_sparse_flush(", "static int import_span(",
-             "static void on_mirror(", "void vk_mem_use_unsized(")
+             "static void on_mirror(", "static void own_buffer(", "static void partial_refused(",
+             "void vk_mem_use_unsized(", "void vk_mem_use(", "void vk_mem_pick(")
     code = "\n".join(function(m, n) for n in names)
     return r'''
 #include <stdint.h>
@@ -46,13 +50,17 @@ def source():
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 typedef struct PoolRec {
  uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
- VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;
+ uint64_t psize;VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;uint8_t no_shadow, staged;
  uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 enum {MS_NONE,MS_ON};
+enum {ST_NONE,ST_WAIT,ST_ON};
+#define STAGED_GUESS (5ull<<16)
 static MRange *wbl;static int nwbl;   // the GPU's writes into mirrors this submission
 static void mirror_create(PoolRec *r) {(void)r;CHECK(0);}
+static int lates;   // shadow storage made after all
+static void shadow_late(PoolRec *r,const char *why) {CHECK(r->staged==ST_ON && why);r->staged=ST_NONE;r->buf=(VkBuffer)(uintptr_t)0x88;lates++;}
 static uint32_t msub;
 static void mirror_sync(PoolRec *r) {r->acc_sub=msub;}
 typedef struct {uint64_t first_n,first_bytes;} MirrorAcc;
@@ -81,9 +89,10 @@ VkResult vmaAllocateMemory(VmaAllocator a,const VkMemoryRequirements *req,const 
  return VK_SUCCESS;
 }
 void vmaFreeMemory(VmaAllocator a,VmaAllocation x) {(void)a;CHECK(x);frees++;}
-static uint64_t timeline_done,binds_done;
+static uint64_t timeline_done,binds_done;   // timeline_done: the fences whose callbacks have run
+uint64_t vk_sync_fence_done(void) {return timeline_done;}
 VkResult vkGetSemaphoreCounterValue(VkDevice d,VkSemaphore s,uint64_t *v) {
- (void)d;*v=s==(VkSemaphore)(uintptr_t)0x51?binds_done:timeline_done;return VK_SUCCESS;
+ (void)d;CHECK(s==(VkSemaphore)(uintptr_t)0x51);*v=binds_done;return VK_SUCCESS;   // never the GPU's own timeline
 }
 static int batches,last_count,last_wait;static uint64_t last_signal;static VkSparseMemoryBind last_binds[64];
 VkResult vkQueueBindSparse(VkQueue q,uint32_t n,const VkBindSparseInfo *b,VkFence f) {
@@ -100,7 +109,7 @@ static int resident(PoolRec *r,uint64_t p) {return r->pg[p].a!=NULL;}
 int main(void) {
  ctx.timeline=(VkSemaphore)(uintptr_t)0x50;psem=(VkSemaphore)(uintptr_t)0x51;
  PoolRec r={.lo=0x100000,.size=64*PG,.import_lo=0x100000,.import_hi=0x100000+64*PG-100,.partial=1,.pgshift=16,
-            .ptypes=0x6,.npg=64,.mbuf=(VkBuffer)(uintptr_t)9,.buf=(VkBuffer)(uintptr_t)8,.mstate=MS_ON};
+            .ptypes=0x6,.npg=64,.psize=64*PG,.mbuf=(VkBuffer)(uintptr_t)9,.buf=(VkBuffer)(uintptr_t)8,.mstate=MS_ON};
  r.pg=calloc(64,sizeof *r.pg);for(int i=0;i<64;i++)r.pg[i].pend=-1;
  plist=calloc(4,sizeof *plist);plist[0]=&r;npl=1;cpl=4;
  vram_budget=16*PG;vram_other=6*PG;pcap=8*PG;msub=1;   // room: 16 - 16/8 - 6 = 8 pages
@@ -183,6 +192,26 @@ int main(void) {
  vk_mem_use_unsized(&ib,PG);CHECK(ib.buffer==r.buf && !resident(&r,56) && !resident(&r,59));
  nwbl=2;vk_mem_use_unsized(&ib,PG);
  CHECK(ib.buffer==r.mbuf && resident(&r,56) && resident(&r,57) && resident(&r,58) && resident(&r,59));
+ // the last page of a buffer that ends inside it: the bind ends there too
+ {PoolRec q={.lo=0x100000,.size=3*PG-0x5800,.import_lo=0x100000,.import_hi=0x100000+3*PG-0x5800,.partial=1,.pgshift=16,
+             .ptypes=0x6,.npg=3,.psize=3*PG-0x5000,.mbuf=(VkBuffer)(uintptr_t)11,.mstate=MS_ON,.staged=ST_ON};
+  q.pg=calloc(3,sizeof *q.pg);for(int i=0;i<3;i++)q.pg[i].pend=-1;
+  plist[1]=&q;npl=2;vram_budget=64*PG;pcap=partial_room();msub=10;sub_fence[9]=210;
+  VkMemSpan sp={.offset=PG+5,.pool=&q,.want=2*PG};   // no buffer of its own in the span
+  vk_mem_use(&sp);CHECK(sp.buffer==q.mbuf && sp.offset==PG+5 && resident(&q,1) && resident(&q,2) && !resident(&q,0));
+  CHECK(q.npb==2 && q.pb[0].size==PG && q.pb[1].resourceOffset==2*PG && q.pb[1].size==PG-0x5000);
+  // a read of unknown length: the mirror with at most STAGED_GUESS bytes of it, not the whole guess; its first page here
+  VkMemSpan u={.offset=8,.pool=&q};nwbl=0;vk_mem_use_unsized(&u,UINT64_MAX);
+  CHECK(u.buffer==q.mbuf && resident(&q,0) && !lates);
+  // no memory for a page: the pool gets shadow storage, and this access and the next ones that fail take it
+  partial_evict(3*PG);CHECK(resident(&q,0));   // this submission's
+  sub_fence[10]=300;msub=11;timeline_done=299;partial_evict(UINT64_MAX);CHECK(resident(&q,0));   // its callbacks have not run
+  timeline_done=300;partial_evict(UINT64_MAX);CHECK(!resident(&q,0) && !resident(&q,1) && !resident(&q,2));
+  fail_alloc=1;VkMemSpan f={.offset=PG,.pool=&q,.want=4};vk_mem_pick(&f);
+  CHECK(lates==1 && q.staged==ST_NONE && f.buffer==q.buf && f.offset==PG);
+  VkMemSpan g={.buffer=q.buf,.offset=PG,.pool=&q,.want=4};vk_mem_use(&g);CHECK(lates==1 && g.buffer==q.buf);fail_alloc=0;
+  vk_mem_use(&g);CHECK(g.buffer==q.mbuf && resident(&q,1));   // room again: the mirror
+ }
  CHECK(logs>0 && cpl==4);
  puts("partial mirror checks passed");return 0;
 }

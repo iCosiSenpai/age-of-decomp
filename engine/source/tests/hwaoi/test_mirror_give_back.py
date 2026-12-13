@@ -75,7 +75,7 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "static void mirror_forget(PoolRec *r);")
-    room = between(m, "#define WHOLE_ROOM ", "static void mirror_create(PoolRec *r) {")
+    room = between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
     back = between(m, "#define WHOLE_LEFT ", "static void mirror_forget(PoolRec *r) {")
     code = "\n".join((room, back, function(m, "static void mirror_forget(PoolRec *r) {")))
     again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
@@ -119,6 +119,8 @@ static int partial_create(PoolRec *r, uint64_t n, const char *why, uint64_t leas
 }
 static void refuse(PoolRec *r, int why, const char *what) {(void)why;CHECK(*what);r->mstate=MS_REFUSED;ev('r');}
 static void partial_forget(PoolRec *r) {CHECK(r->partial);}
+static void stage_settle(PoolRec *r) {CHECK(r->staged==ST_ON && r->mbuf && !held);ev('s');}
+static void shadow_late(PoolRec *r, const char *why) {CHECK(r->staged && *why && !r->mbuf);r->staged=ST_NONE;ev('l');}
 static void pool_let_go(VkCtx *c, PoolRec *r) {(void)c;CHECK(r->orphan && !r->held);ev('g');}
 ''' + code + r'''
 // ---- the replay's loop, with commands that need memory
@@ -178,6 +180,11 @@ int main(void) {
  // no partial mirror on this device: the pool is read where it is
  nm=1;m_live_n=1;PoolRec *b2=whole(MiB(200),MiB(4700));partial_ok=0;events[0]=0;vk_mem_give_back("a test");
  CHECK(!strcmp(events,"vdpr") && b2->mstate==MS_REFUSED && !b2->mbuf && nm==1 && m_live_n==1);partial_ok=1;
+ // a pool with no copy in system memory: what the GPU wrote comes back first; without a partial mirror it gets that copy
+ PoolRec *b4=whole(MiB(200),MiB(4700));b4->staged=ST_ON;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"svdp") && b4->staged==ST_ON && b4->mstate==MS_ON && b4->partial);
+ nm=1;m_live_n=1;b4=whole(MiB(200),MiB(4700));b4->staged=ST_ON;partial_ok=0;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"svdprl") && b4->staged==ST_NONE && b4->mstate==MS_REFUSED);partial_ok=1;nm=1;m_live_n=1;
  // finalized meanwhile: off the list, let go once
  PoolRec *b3=whole(MiB(200),MiB(4700));finalize=b3;events[0]=0;vk_mem_give_back("a test");finalize=NULL;
  CHECK(!strcmp(events,"vdpg") && nm==1 && mlist[0]==small && !b3->held);

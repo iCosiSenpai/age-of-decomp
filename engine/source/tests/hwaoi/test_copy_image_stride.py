@@ -31,7 +31,7 @@ static int backed=1;static uint64_t available=UINT64_MAX,asked;
 void rt_fatal(const char *s,...) {(void)s;exit(73);}
 static void warn_once(int n,const char *s,...) {(void)n;(void)s;}
 int vk_mem_resolve(uint64_t addr,uint64_t size,VkMemSpan *out) {
-    CHECK(addr==0x1000);asked=size;memset(out,0,sizeof *out);out->avail=available;out->offset=256;return backed;
+    CHECK(addr==0x1000);asked=size;memset(out,0,sizeof *out);out->buffer=(VkBuffer)(uintptr_t)55;out->avail=available;out->offset=256;return backed;
 }
 static VkImageSubresourceLayers sub_layers(const Sub *s) {
     return (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,0,0,s->nz};

@@ -7,6 +7,22 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.5 (unreleased)
+
+### Graphics
+- Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
+  graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
+  second copy is gone: the card gets the pages the game writes, 10 to 20 MB a frame. With the memory laid out as on
+  Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to @supermahars, whose logs
+  showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. The
+  game itself was not tried on Linux here; its memory code passed its checks on Linux 7.0 with a software graphics card.
+- Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
+  data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
+  chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
+  with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
+  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
+  (#92). Not tried on a Steam Deck.
+
 ## 0.4.4 (2026-12-13)
 
 ### Can you send me a save from far into the story?

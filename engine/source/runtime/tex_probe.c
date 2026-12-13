@@ -584,6 +584,7 @@ static int test_gpu(void) {
 }
 
 int probe_vkmem(void) {
+    plat_setenv("TOTK_STAGED_MIRROR", "0");   // the checks read and write a pool's own buffer
     if (test_deswizzle() || test_box() || test_astc() || test_formats()) return 1;
     printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the GPU, "
            "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
