@@ -29,6 +29,21 @@ logs to find and fix problems: please report what you see, with the newest `game
 - Graphics cards with 8 GB: only the parts of that block the game is using go to video memory, as on 6 GB cards. The
   whole copy left too little for the rest, and NVIDIA's frame generation turned itself off for it. Thanks to two players
   with an RTX 5060 on RecompLauncher (2026-12-07 and 2026-12-12). Not tried on an 8 GB card here.
+- Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
+  graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
+  second copy is gone: the card gets the pages the game writes, 10 to 20 MB a frame. With the memory laid out as on
+  Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to @supermahars, whose logs
+  showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. Not
+  tried on Linux.
+- Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
+  data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
+  chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
+  with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
+  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
+  (#92). Not tried on a Steam Deck.
+- Linux, and cards whose driver refuses to share that block: what the game wrote into a buffer right before the graphics
+  card wrote into the same buffer could get lost. A new test found it; whether it ever showed in the picture is not
+  known.
 - The game no longer starts on a graphics card that cannot run it. On a laptop with an RTX 3050 Ti and an Intel chip it
   took the Intel chip, which lacks a feature the game needs, and stopped with code 70. The chosen card was saved as a
   number in Vulkan's list, and that list can be in another order for the launcher than for the game. The card is now
