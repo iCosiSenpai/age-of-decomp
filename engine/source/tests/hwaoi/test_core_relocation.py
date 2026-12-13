@@ -229,6 +229,12 @@ int main(void) {
     CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 1 && g_ap_sent == 2 && resume_to != 0 && owner.ap_rip == 0x1600);
     now += AP_GAP_NS; stop_rip = 0x1700; CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 2 && owner.ap_rip == 0x1700);
     kern_ap_yield(); CHECK(!owner.ap_pending && owner.cur_core == 1 && waiter.cur_core == 0 && g_ap_taken == 1);
+    CHECK(g_ap_lost == 2);
+    // An owner that gives its core up by itself with the flag still set was never in the stub: counted, and reachable
+    // again the next time it owns a core.
+    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_pending);
+    lock(); core_put(&owner); unlock();
+    CHECK(!owner.ap_pending && g_ap_lost == 1 && owner.cur_core == -1 && waiter.cur_core == 0);
     CHECK(g_ap_spin_ok == 0);
     // Without asynchronous preemption (TOTK_ASYNC_PREEMPT=0 and 2) an owner that only polls is left alone for
     // AP_RESCUE_NS and then interrupted all the same: the wait always ends.

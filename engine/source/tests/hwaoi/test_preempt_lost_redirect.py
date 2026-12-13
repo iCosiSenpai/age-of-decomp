@@ -3,8 +3,8 @@ middle of a page fault when it was stopped.
 
 Windows takes a SetThreadContext on a thread whose exception it is dispatching and then goes on from its own copy: the
 redirection is lost. The kernel then waited for ever for that thread to reach its stub and never interrupted it again:
-the likely cause of a picture that stops for good in a loop that only polls (main+0x17e64, RecompLauncher reports 171357
-and 187934; the freeze itself was not reproduced in the game).
+a picture that stops for good in a loop that only polls (test_preempt_producer_freeze.py; RecompLauncher reports 171357
+and 187934).
 
 The fixture links the production platform layer (plat_intr_stop / plat_intr_resume, the fault hook) and the production
 kern_ap_stub. One thread writes to one read-only page after another, each write a fault the hook answers by making the

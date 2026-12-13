@@ -384,8 +384,9 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 //   back. Otherwise it is only marked, as before. A redirection can be lost (win32.c plat_intr_stop: the owner was in
 //   the middle of a fault): the owner found in lifted code again before it reached kern_ap_yield is sent once more.
 //   Up to 0.4.3 one lost redirection left its thread out of reach for good, so a loop without an SVC or an indirect
-//   call that waits for a thread without a core could never end. The likely cause of RecompLauncher reports 171357 and
-//   187934 (picture stopped, sound on): the frame producer in main+0x17e64 waits for guest main, which waits for a core.
+//   call that waits for a thread without a core never ended (RecompLauncher reports 171357 and 187934, picture stopped,
+//   sound on: the frame producer in main+0x17e64 waits for guest main, which waits for the producer's core;
+//   tests/hwaoi/test_preempt_producer_freeze.py).
 // - Priority inheritance (eff_prio): a thread owning a guest mutex counts at the priority of the best thread blocked on
 //   it, for granting, kicking, preempting and yielding. Without it MacNativeGames' game stopped at its first
 //   "Continue" (a better thread took the core of the low-priority owner of a mutex it then waited for).
@@ -940,8 +941,8 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
         uint64_t v[9] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36,
                          g_ap_lost};
         unlock();
-        rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there, %llu sent "
-               "again after a loss; refused: %llu in a host call, %llu outside game code, %llu preemption disabled, "
+        rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there, %llu lost "
+               "on the way; refused: %llu in a host call, %llu outside game code, %llu preemption disabled, "
                "%llu in a fault or not stopped; %llu waits ended in the first spin; SVC 0x36 %llu",
                (unsigned long long)frame, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[8],
                (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5],
@@ -1036,6 +1037,10 @@ static void core_grant(int c) {
 static void core_put(RtThread *t) {
     if (t->cur_core < 0) return;
     int c = t->cur_core;
+    if (t->ap_pending) {   // t itself runs this and not kern_ap_yield, which clears the flag first: it was never there
+        t->ap_pending = 0;
+        g_ap_lost++;
+    }
     if (t->preempt && t->pre_since) {   // sched trace: time from the preempt request to this release
         uint64_t d = kern_now_ns() - t->pre_since;
         g_pre_n++;
@@ -1841,7 +1846,7 @@ void kern_cores_report(void) {
     }
     unlock();
     rt_log("hang: virtual cores: %d threads hold one or wait for one, %d blocked in the kernel or the host; preemption: "
-           "%llu interrupted, %llu gave up, %llu sent again; refused %llu in a host call, %llu outside game code, %llu "
+           "%llu interrupted, %llu gave up, %llu lost on the way; refused %llu in a host call, %llu outside game code, %llu "
            "not stopped", n + left, blocked, (unsigned long long)ap[0], (unsigned long long)ap[1],
            (unsigned long long)ap[2], (unsigned long long)ap[3], (unsigned long long)ap[4], (unsigned long long)ap[5]);
     for (int i = 0; i < n; i++) {

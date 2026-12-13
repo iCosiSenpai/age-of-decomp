@@ -10,16 +10,17 @@ logs to find and fix problems: please report what you see, with the newest `game
 ## 0.4.4 (unreleased)
 
 ### Game
-- A fault that could stop the picture for good while the sound goes on is fixed. The game's threads share six console
-  cores, and a thread that waits for one may interrupt the thread that holds it. Windows drops such an interruption
-  without a word when it lands while the other thread is in the middle of a memory fault, and that thread could then
-  never be interrupted again. If it later waited in a loop for the thread that shows the frames, while that one waited
-  for its core, both waited for ever: that is how the game stood in two players' logs, on NVIDIA and Radeon. An
-  interruption is no longer sent in the middle of a fault, and one that gets lost is sent again. With *Thread
-  hand-over* at Off or Light nothing interrupted such a loop at all: now a thread that has waited a tenth of a second
-  does. The lost interruptions are shown by a test; the freeze itself was not met here, so please report it if it comes
-  back. Thanks to two players on RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a
-  long shader build showed the same loop ending as it should (#71).
+- The picture no longer stops for good while the sound goes on. The game's threads share six console cores, and a
+  thread that waits for one may interrupt the thread that holds it. Windows drops such an interruption without a word
+  when it lands while the other thread is in the middle of a memory fault, and that thread could then never be
+  interrupted again. When it later waited in a loop for the thread that shows the frames, while that one waited for its
+  core, both waited for ever. An interruption is no longer sent in the middle of a fault, and one that gets lost is sent
+  again. With *Thread hand-over* at Off or Light nothing interrupted such a loop at all: now a thread that has waited a
+  tenth of a second does. A test now runs those two threads: with 0.4.3's code they stop within a minute every time, in
+  the state two players' logs show (an RTX 3070 Laptop and an RX 9070 GRE), and with this version they never do. The
+  game itself was not seen to stop here: if yours still does, please send the new log. Thanks to those two players on
+  RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a long shader build showed the same
+  loop ending as it should (#71).
 
 ### Graphics
 - The game no longer starts on a graphics card that cannot run it. On a laptop with an RTX 3050 Ti and an Intel chip it
