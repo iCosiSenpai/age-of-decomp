@@ -24,19 +24,22 @@ static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 int main(void) {
     VkSceneSize s = {0};
-    // The window's 3840x2160 texture at the title, then the scene at 1920x1080, with shadow maps and volumes beside it.
+    // The window's 3840x2160 texture, drawn with no depth of its size; another resolution; then the scene at 1920x1080,
+    // with shadow maps and volumes beside it.
+    CHECK(!vk_scene_size_note(&s, 3840, 2160, 0, 0, 99) && !s.w);
     CHECK(vk_scene_size_note(&s, 3840, 2160, 0, 1, 100) && s.w == 3840);
     for (uint64_t f = 101; f < 1000; f++) vk_scene_size_note(&s, 1920, 1080, 0, 1, f);
     CHECK(s.w == 1920 && s.h == 1080);
     for (uint64_t f = 1000; f < 1200; f++) {
         CHECK(!vk_scene_size_note(&s, 2048, 2048, 0, 0, f));   // depth alone
+        CHECK(!vk_scene_size_note(&s, 2560, 1440, 0, 0, f));   // a panel without depth
         CHECK(!vk_scene_size_note(&s, 1920, 1080, 0, 0, f));   // the scene's own depth says nothing new
         CHECK(!vk_scene_size_note(&s, 960, 540, 0, 1, f));
         CHECK(!vk_scene_size_note(&s, 4096, 4096, 1, 1, f));   // a texture's smaller level
         CHECK(!vk_scene_size_note(&s, 1920, 1080, 0, 1, f));
     }
     CHECK(s.w == 1920 && s.h == 1080 && s.at == 1199);
-    // Ten seconds in a menu, whose frames begin with a strip and end with a panel: the panel, then the scene again at once.
+    // Ten seconds at smaller sizes: the largest of a whole frame, then the scene again at once.
     int told = 0;
     for (uint64_t f = 1200; f < 1900; f++) {
         told += vk_scene_size_note(&s, 1432, 360, 0, 1, f), told += vk_scene_size_note(&s, 1800, 1024, 0, 1, f);
@@ -76,9 +79,9 @@ class OneShotPasses(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_the_replay_says_which_targets_have_colour(self):
+    def test_the_replay_says_which_targets_are_views(self):
         text = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
-        self.assertIn("tfr_note(&ex->color[i], stamp, 1);", text)
+        self.assertIn("tfr_note(&ex->color[i], stamp, ex->depth.image && ex->depth.width == ex->color[i].width &&", text)
         self.assertIn("tfr_note(&ex->depth, stamp, 0);", text)
 
 

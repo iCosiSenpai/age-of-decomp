@@ -4,7 +4,8 @@
 #pragma once
 #include <stdint.h>
 
-// The scene's render size: the largest colour target drawn in two presented frames in a row.
+// The scene's render size: the largest colour target drawn, with a depth target of its own size, in two presented frames
+// in a row.
 typedef struct {
     uint32_t w, h;
     uint64_t at;                                           // the presented frame that last confirmed it
@@ -12,15 +13,16 @@ typedef struct {
     uint64_t next_at;
 } VkSceneSize;
 
-// 1 when the target changes the size. Only a colour target counts: the game's shadow maps, 2048x2048 and depth alone,
-// are larger than a 1920x1080 or a 2560x1440 picture. They took its place in every battle, and then each draw of a new
-// scene or effect into the picture's own targets waited for its shaders, one after the other.
-static inline int vk_scene_size_note(VkSceneSize *s, uint32_t w, uint32_t h, uint32_t level, int color, uint64_t frame) {
+// 1 when the target changes the size. view: it is a colour target and the pass has a depth target as large. The game's
+// shadow maps, 2048x2048 and depth alone, are larger than a 1920x1080 or a 2560x1440 picture: they took its place in
+// every battle, and then each draw of a new scene or effect into the picture's own targets waited for its shaders, one
+// after the other. The map's panels (1800x1024, 1432x360) have no depth.
+static inline int vk_scene_size_note(VkSceneSize *s, uint32_t w, uint32_t h, uint32_t level, int view, uint64_t frame) {
     uint64_t area = (uint64_t)w * h, have = (uint64_t)s->w * s->h;
-    if (!color || level || area < 64 * 64) return 0;
+    if (!view || level || area < 64 * 64) return 0;
     if (area <= have && (w != s->w || h != s->h)) {
-        // Not drawn for ten seconds (a menu, the map, another resolution): the largest target of one whole frame takes
-        // its place, not the first one that comes along, which was a 1432x360 strip of the map.
+        // Not drawn for ten seconds (another resolution): the largest of one whole frame takes its place, not the first
+        // one that comes along.
         if (frame - s->at <= 600) return 0;
         int whole = s->next_at && s->next_at + 1 == frame;
         if (s->next_at != frame) {

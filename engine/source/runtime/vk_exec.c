@@ -576,8 +576,9 @@ static int tfr_match(const TargetFrames *e, const VkExecTarget *t) {
     return e->image == t->image && e->level == t->level && e->layer == t->base_layer;
 }
 
-// The scene's main render size: the largest level-0 colour target rendered in two presented frames in a row (the
-// G-buffer and the lighting and post-effect buffers of that size are drawn every frame; vk_oneshot.h). A new scene's first frame renders its
+// The scene's main render size: the largest level-0 colour target rendered with a depth target as large in two presented
+// frames in a row (the G-buffer and the lighting and post-effect buffers of that size are drawn every frame;
+// vk_oneshot.h). A new scene's first frame renders its
 // targets for the first time, so every draw would count as one-shot and wait for its shaders: on a cold shader cache
 // HWAoI's scene-load frames waited for about 60 new shaders one after another, 2.9 + 4.6 s of black screen (1.0.3,
 // cold-cache measurement). Targets of this size are per-frame buffers, so their draws are skipped until their shaders
@@ -592,11 +593,11 @@ static int scene_sized(const VkExecTarget *t) {
     return on && scene.w && !t->level && t->width == scene.w && t->height == scene.h;
 }
 
-static void tfr_note(const VkExecTarget *t, uint64_t stamp, int color) {
+static void tfr_note(const VkExecTarget *t, uint64_t stamp, int view) {
     TargetFrames *e = tfr_slot(t);
     if (!tfr_match(e, t)) *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0};
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
-    if (stamp && e->prev == stamp - 1 && vk_scene_size_note(&scene, t->width, t->height, t->level, color, stamp))
+    if (stamp && e->prev == stamp - 1 && vk_scene_size_note(&scene, t->width, t->height, t->level, view, stamp))
         rt_log("vk_exec: scene render size %ux%u (per-frame targets; new-scene draws into them skip while shaders build)",
                scene.w, scene.h);
 }
@@ -752,7 +753,10 @@ void vk_exec_pass_end(VkExec *ex) {
     else if (vk_dump_watching) vk_dump_watch_pass(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     for (int i = 0; i < 8; i++)
-        if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex), tfr_note(&ex->color[i], stamp, 1);
+        if (ex->color[i].image)
+            vk_texture_gpu_written(ex->color[i].tex),
+                tfr_note(&ex->color[i], stamp, ex->depth.image && ex->depth.width == ex->color[i].width &&
+                                                   ex->depth.height == ex->color[i].height);
     if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp, 0);
 }
 
