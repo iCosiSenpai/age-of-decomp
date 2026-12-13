@@ -65,6 +65,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   was yes only in the updates that had nothing to count, so their timers stood still, for minutes at a time. At 90 they
   ran at half speed. They now count every sixtieth once, at any frame rate. 30 and 60 FPS never had this and play as
   before.
+- The training field fills again at 120 FPS as it does at 60. In the same 150 seconds 187 enemies appeared at 60 FPS; at
+  120 it was 78 before, with the field nearly empty for half of the time, and 206 now.
+- The duel with the boss who stayed at 30 % goes on again too: it was stuck there for 45 seconds under attack, and went
+  on as soon as the fix was switched on in the same duel, up to the move the game asks the player for. The rest of that
+  duel was not played here.
 - Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
   reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
   built again by this version.
@@ -72,10 +77,10 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Graphics
 - Radeon cards: 0.4.3 could stop with code 70 at the start, in the main menu or while a level loaded. It kept a whole
   copy of the game's 4.6 to 5.3 GB block of graphics data in video memory again, as up to 0.4.1, because I took the copy
-  made of small pages of 0.4.2 for the reason of an RX 6750 XT's choppy frames. That was wrong: in the player's logs the
-  driver gives the game much less video memory as soon as the whole copy is there, and in the end refuses every request,
-  even the smallest. Radeon cards have the small pages again, with which that card played 250,000 frames without one
-  refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
+  made of small pages of 0.4.2 for the reason of an RX 6750 XT's choppy frames. That was wrong: in the player's logs of
+  0.4.3 the driver gives the game much less video memory once the whole copy is there, and in three of seven it ends up
+  refusing every request, even the smallest. Radeon cards have the small pages again, with which that card played
+  300,000 frames without one refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
   driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). It needs the game built again by
   this version. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon here.
 - The stop of up to two seconds early in the first fight is gone, on every card that keeps that block in small pages
