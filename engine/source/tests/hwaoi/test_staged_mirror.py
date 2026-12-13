@@ -167,6 +167,14 @@ VkCommandBuffer vk_upload_begin(void) {return (VkCommandBuffer)(void *)&upload;}
 void vk_upload_end(void) {}
 static void run(Cmd *c);
 uint64_t vk_upload_flush(int wait) {CHECK(wait && !shadow_held);catch_up();run(&upload);bulk_batches++;return 0;}
+static int bound_now;                   // a partial mirror's pages bound ahead of the part (partial_bound_now)
+void vk_queue_lock(void) {CHECK(!shadow_held);}
+void vk_queue_unlock(void) {}
+uint64_t vk_mem_sparse_flush(VkSemaphore *s) {*s=(VkSemaphore)(uintptr_t)5;return 9;}
+VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice d, const VkSemaphoreWaitInfo *w, uint64_t ns) {
+ (void)d;(void)ns;CHECK(w->semaphoreCount==1 && *w->pValues==9);bound_now++;return VK_SUCCESS;
+}
+void vk_device_fault_report(VkResult r) {(void)r;CHECK(0);}
 static int waited, settling;
 static void complete(uint64_t upto, int n);
 int vk_sync_fence_wait(uint64_t value, uint64_t ns) {(void)ns;CHECK(value==issued);waited++;CHECK(!shadow_held);if(settling||refusing)complete(issued,-1);return 1;}
@@ -260,6 +268,7 @@ int main(void) {
   // the submission: its callbacks' place in line, the pages written so far, then the work
   stage_open();CHECK(stage_fence==s);
   refusing=s>1 && s%300<120;     // whole stretches without new memory: the chunks there are have to do
+  r.partial=s>1 && s%600>=300;   // the same with the rules of a partial mirror, whose pages are all there here
   Sub *u=&subs[s];
   if(s==1){decide=2;mirror_create(&r);CHECK(r.staged==ST_ON && r.mstate==MS_ON && !r.buf && strstr(last_log,"the mirror alone"));}
   else for(int p=0;p<PAGES;p++)if(dirty[p])dirty[p]=0,range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
@@ -294,7 +303,7 @@ int main(void) {
   if(late_job)vk_completion_add(s,stage_done,late_job),late_job=NULL;             // the mutation's order
   if(s>LAG)complete(s-rnd(LAG+1),(int)rnd(8));
  }
- refusing=0;complete(4000,-1);CHECK(refused>100);
+ refusing=0;complete(4000,-1);CHECK(refused>100 && bound_now>10 && bound_now<bulk_batches);r.partial=0;
  CHECK(given==45 && !nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));waited=0;
  CHECK(stage_nidle[0]<=STAGE_KEEP && stage_nidle[1]<=STAGE_KEEP && stage_nidle[0] && stage_nidle[1]);
  CHECK(live_chunks==stage_nidle[0]+stage_nidle[1] && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back

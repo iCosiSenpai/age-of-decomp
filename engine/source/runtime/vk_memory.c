@@ -2279,13 +2279,32 @@ static void staged_bulk(PoolRec *r, const VkBufferCopy *a, int n) {
     stage_give_back(big, STAGE_UP);
 }
 
+// The pages a partial mirror has just got hold their memory when this returns, not only when the next part runs.
+static void partial_bound_now(void) {
+    VkSemaphore sem;
+    vk_queue_lock();
+    uint64_t v = vk_mem_sparse_flush(&sem);
+    vk_queue_unlock();
+    VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &sem,
+                              .pValues = &v};
+    VkResult res = v ? vkWaitSemaphores(vk_ctx()->device, &wi, UINT64_MAX) : VK_SUCCESS;
+    if (res != VK_SUCCESS) {
+        vk_device_fault_report(res);
+        rt_fatal("vk: the wait for a partial mirror's pages failed (%d)", (int)res);
+    }
+}
+
 // The n regions of a (offsets from import_lo) from guest memory into the mirror. Returns the commands recorded. The
 // guest memory is read under pool_lock: a pool finalized meanwhile has given it back (vk_pool_fini), maybe unmapped.
 static int staged_up(VkCommandBuffer cb, PoolRec *r, const VkBufferCopy *a, int n) {
     uint64_t all = 0;
     for (int i = 0; i < n; i++) all += a[i].size;
-    // A partial mirror's pages are bound with the part, so its copies have to be in the prologue.
-    if ((all > STAGE_BULK || !stage_ready(STAGE_UP, all + 16 * (uint64_t)n)) && !r->partial) return staged_bulk(r, a, n), 0;
+    // A partial mirror's pages are bound with the part, so its copies are in the prologue as long as there is memory for them.
+    int ready = (r->partial || all <= STAGE_BULK) && stage_ready(STAGE_UP, all + 16 * (uint64_t)n);
+    if (!ready) {
+        if (r->partial) partial_bound_now();
+        return staged_bulk(r, a, n), 0;
+    }
     int rec = staged_blank(cb, r);
     stage_from = NULL, nstage_regions = 0;
     plat_mutex_lock_shared(&pool_lock);

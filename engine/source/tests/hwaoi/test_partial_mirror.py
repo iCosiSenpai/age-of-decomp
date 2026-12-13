@@ -50,7 +50,7 @@ def source():
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 typedef struct PoolRec {
  uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
- uint64_t psize;VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;uint8_t staged;
+ uint64_t psize;VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;uint8_t no_shadow, staged;
  uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
