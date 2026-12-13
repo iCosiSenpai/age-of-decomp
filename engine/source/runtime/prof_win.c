@@ -242,7 +242,9 @@ static DWORD WINAPI sampler_main(void *arg) {
         } else {
             Sleep(1);
         }
-        if (tick % 64 == 0) refresh_threads(self);
+        // The list of every thread of the PC takes 30 to 40 ms to read, and nothing is sampled meanwhile: every 64 ticks
+        // that hid most of the slow frames TOTK_PROFILE_SLOW is for.
+        if (tick < 64 ? tick == 0 : tick % 2048 == 0) refresh_threads(self);
         if (dump_hi) slow_dump();
         if (!in_window()) continue;
         uint64_t now = slow_ns ? kern_now_ns() : 0;

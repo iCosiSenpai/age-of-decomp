@@ -1,6 +1,7 @@
 """The game never waits for the thread that packs idle recording copies (Age of Decomp): up to 0.4.4 it kept the copies'
 lock while it compressed, and every recording, submission and release of the game stood still for a whole pass, 20 to
-86 ms every 250 ms in a battle. runtime/nvn_api_cmd.c with stand-ins for the pages, the codec, the thread and the clock."""
+86 ms every 250 ms in a battle; and hundreds of copies whose control memory came round were given back to the system on
+the game's own thread, 175 ms every two minutes. runtime/nvn_api_cmd.c with stand-ins for the pages, the codec, the thread and the clock."""
 from pathlib import Path
 import subprocess
 import sys
@@ -26,7 +27,7 @@ class CopyPackLockTests(unittest.TestCase):
                  "-Wl,--gc-sections", "-lpthread", *(["-static"] if sys.platform == "win32" else []), "-o", str(executable)],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            for case in ("record", "release", "read", "read-release"):
+            for case in ("record", "release", "read", "read-release", "ring"):
                 with self.subTest(case=case):
                     run = subprocess.run([str(executable), case], capture_output=True, text=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -34,7 +34,14 @@ uint64_t gfx_replayed_submits(void) { return 0; }
 const GfxBackend *gfx_backend(void) { CHECK(!"a GPU wait"); return NULL; }
 const char *cfg_get(const char *name) { (void)name; return NULL; }
 void nvn_program_memory_stats(NvnMemoryStats *out) { (void)out; }
-int nvn_reclaim_submit(void *p, uint64_t n, uint64_t b, void (*fn)(void *)) { (void)p, (void)n, (void)b, (void)fn; return 0; }
+static void *handed;   // what the game left to the reclaim thread
+static uint64_t handed_copies;
+static void (*handed_free)(void *);
+int nvn_reclaim_submit(void *p, uint64_t n, uint64_t b, void (*fn)(void *)) {
+    CHECK(!handed && b);
+    handed = p, handed_copies = n, handed_free = fn;
+    return 1;
+}
 void nvn_reclaim_stats(NvnReclaimStats *out) { memset(out, 0, sizeof *out); }
 int kern_core_away(void) { return 0; }
 void kern_core_back(int *away) { (void)away; }
@@ -116,7 +123,7 @@ int nvn_copy_unpack(void *dst, size_t n, const void *src, size_t z) {
 }
 
 static NvnMemoryStats stats(void) { NvnMemoryStats s; nvn_runtime_memory_stats(&s); return s; }
-static uint8_t control[2][4096];
+static uint8_t control[2][65536];
 static void begin(NVNcommandBuffer *c, int k) {
     memset(c, 0, sizeof *c);
     CALL(nvnCommandBufferInitialize, U(c), 0);
@@ -134,9 +141,29 @@ static uint64_t record(NVNcommandBuffer *c, int commands) {
 }
 static void *pack_main(void *arg) { (void)arg; scan(); return NULL; }
 
+// The game's control memory comes round: the copies recorded in it go all at once, and not on the game's thread.
+static void ring(void) {
+    NVNcommandBuffer a;
+    begin(&a, 0);
+    uint64_t h[40];
+    for (int i = 0; i < 40; i++) h[i] = record(&a, 2000);
+    CHECK(live_pages == 40);
+    CALL(nvnCommandBufferAddControlMemory, U(&a), U(control[0]), sizeof control[0]);
+    for (int i = 0; i < 40; i++) CHECK(!nvn_handle_live(h[i]));
+    CHECK(pages_freed == 0 && handed && handed_copies == 40);   // up to 0.4.4 they were freed here, 0.2 ms each
+    handed_free(handed);
+    CHECK(pages_freed == 40 && live_pages == 0);
+    handed = NULL;
+    uint64_t few[2] = {record(&a, 2000), record(&a, 1)};        // a few are not worth a thread
+    CALL(nvnCommandBufferAddControlMemory, U(&a), U(control[0]), sizeof control[0]);
+    CHECK(!handed && !nvn_handle_live(few[0]) && !nvn_handle_live(few[1]) && pages_freed == 41);
+    puts("ring: the game did not wait");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     const char *name = argv[1];
+    if (!strcmp(name, "ring")) return ring(), 0;
     NVNcommandBuffer a, b;
     begin(&a, 0), begin(&b, 1);
     uint64_t h = record(&a, 4000), n = nvn_handle_bytes(h);

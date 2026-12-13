@@ -46,11 +46,14 @@ static void reclaim_main(void *unused) {
 }
 
 int nvn_reclaim_submit(void *chain, uint64_t copies, uint64_t bytes, void (*release)(void *)) {
-    if (!chain || !release || !copies || copies > RECLAIM_MAX_COPIES || !bytes || bytes > RECLAIM_MAX_BYTES) return 0;
+    if (!chain || !release || !copies || copies > RECLAIM_MAX_COPIES || !bytes) return 0;
     plat_mutex_lock(&lock);
     if (mode < 0) mode = cfg_bool("TOTK_COPY_RECLAIM");
-    if (!mode || stopping || pending_batches >= RECLAIM_MAX_BATCHES || stats.bytes > RECLAIM_MAX_BYTES - bytes ||
-        stats.copies > RECLAIM_MAX_COPIES - copies) {
+    // Age of Decomp: the limit is for what piles up behind a batch, not for one batch's size. The recordings of two
+    // minutes of a battle at 4K are over 10 GiB before packing: refused here, they were freed on the game's thread, and
+    // the picture stood still for 175 ms. Their memory is in use either way until it is given back.
+    int piled = stats.bytes && (bytes > RECLAIM_MAX_BYTES || stats.bytes > RECLAIM_MAX_BYTES - bytes);
+    if (!mode || stopping || pending_batches >= RECLAIM_MAX_BATCHES || piled || stats.copies > RECLAIM_MAX_COPIES - copies) {
         plat_mutex_unlock(&lock); return 0;
     }
     // The chain is already committed; leave room for allocations on the game

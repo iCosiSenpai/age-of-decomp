@@ -91,8 +91,8 @@ static void copies_and_pins(void) {
  s=stats();CHECK(s.copies==1 && s.zombies==1 && s.copy_bytes+s.zombie_bytes==bytes);
  // Reading counters does not sweep pending work, even when it has completed.
  replayed=10;s=stats();CHECK(s.zombies==1);
- plat_mutex_lock(&copy_lock);zombie_sweep(9);plat_mutex_unlock(&copy_lock);CHECK(stats().zombies==1);
- plat_mutex_lock(&copy_lock);zombie_sweep(10);plat_mutex_unlock(&copy_lock);CHECK(!stats().zombies);
+ Garbage swept={0};plat_mutex_lock(&copy_lock);zombie_sweep(9,&swept);plat_mutex_unlock(&copy_lock);garbage_free(&swept);CHECK(stats().zombies==1);
+ swept=(Garbage){0};plat_mutex_lock(&copy_lock);zombie_sweep(10,&swept);plat_mutex_unlock(&copy_lock);garbage_free(&swept);CHECK(!stats().zombies);
  release_copies(0x20000,0x20001);s=stats();CHECK(!s.copies && !s.copy_bytes && !s.zombie_bytes);
  CHECK(s.copies_made==2);nvn_runtime_memory_stats(NULL);
  tex_t t={.serial=11};CHECK(!tex_pin(NULL));const tex_t *p=tex_pin((const NVNtexture *)&t);
