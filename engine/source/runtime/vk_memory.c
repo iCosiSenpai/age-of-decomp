@@ -104,6 +104,7 @@ typedef struct PoolRec {
     uint8_t staged;
     uint8_t blank;                     // replay: the staged mirror is new, zeros go in before its first copies
     uint8_t gone;                      // pool_lock: finalized, its guest memory is the game's again
+    uint8_t no_shadow;                 // replay: there was no memory for its shadow storage, the partial mirror stays alone
     uint32_t back_part;                // replay: guest memory has the GPU's writes up to this part (stage_settle)
     uint8_t held, orphan;              // pool_lock: vk_mem_give_back works on it; finalized meanwhile, it lets it go
 } PoolRec;
@@ -2172,8 +2173,9 @@ static void stage_done(void *arg) {   // completion thread, the submission's fir
     free(j);
 }
 
-// A whole mirror that was all pool r had is about to go (vk_mem_give_back), the GPU done with everything submitted: guest
-// memory gets what it wrote, the parts sent of the submission being recorded included, whose callback is still to come.
+// The mirror that was all pool r had goes (vk_mem_give_back), or no longer is all it has (shadow_late): guest memory gets
+// what the GPU wrote into it, the parts sent of the submission being recorded included, whose callback is still to come. Their
+// write-backs are recorded before the end of a submission by give_back alone (vk_exec.c), which waits for the GPU after them.
 // The copies that follow take guest memory's bytes there, although those writes are not reported yet (spend).
 static void stage_settle(PoolRec *r) {
     vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);   // the callbacks of the submissions before
@@ -2338,11 +2340,18 @@ static void staged_first(PoolRec *r) {
 }
 
 // Replay thread: a staged pool gets shadow storage after all. Its first GPU use found no mirror for it, or (a partial
-// mirror) an access its pages cannot hold: every GPU write so far is then waited for, so that guest memory has them.
+// mirror) an access its pages cannot hold: guest memory then gets every GPU write sent so far first (stage_settle). One
+// left in the submission's transient memory would reach guest memory at the fence and be put back by the shadow's older bytes.
 static void shadow_late(PoolRec *r, const char *why) {
-    if (r->staged == ST_ON) vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);
+    if (r->staged == ST_ON) stage_settle(r);
     PoolRec t = *r;   // made aside: other threads resolve addresses of the pool meanwhile
     int ok = shadow_pool(vk_ctx(), &t, r->lo, r->size);
+    if (!ok && r->mstate == MS_ON) {   // the mirror goes on alone; what its pages cannot hold is left out
+        r->no_shadow = 1;
+        rt_log("mem: pool %#llx+%#llx: %s, and there is no memory for shadow storage: such accesses are left out",
+               (unsigned long long)r->lo, (unsigned long long)r->size, why);
+        return;
+    }
     plat_mutex_lock(&pool_lock);
     if (ok) {
         r->buf = t.buf, r->salloc = t.salloc, r->smap = t.smap, r->swc = t.swc, r->sgen = t.sgen;
@@ -2981,7 +2990,7 @@ static void own_buffer(const PoolRec *r, VkMemSpan *sp) {
 
 // A partial mirror cannot hold the span: it keeps the pool's own buffer, which a staged pool gets for it.
 static void partial_refused(PoolRec *r, VkMemSpan *sp) {
-    if (r->staged) shadow_late(r, "its partial mirror cannot hold an access");
+    if (r->staged && !r->no_shadow) shadow_late(r, "its partial mirror cannot hold an access");
     own_buffer(r, sp);
 }
 

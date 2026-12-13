@@ -326,8 +326,17 @@ int main(void) {
  }
  shadow_room=0;decide=0;{PoolRec q=r;q.staged=ST_WAIT;q.buf=VK_NULL_HANDLE;q.smap=NULL;n_staged=1;mirror_create(&q);
   CHECK(!q.buf && q.staged==ST_NONE && n_import_failures==1 && strstr(last_log,"no GPU buffer"));}
+ // no memory for that storage either: the partial mirror stays all the pool has, the access is left out, and nothing is asked again
+ decide=1;{PoolRec q=r;q.staged=ST_WAIT;q.buf=q.mbuf=VK_NULL_HANDLE;q.smap=NULL;q.mstate=MS_NONE;n_staged=1;mirror_create(&q);
+  VkMemSpan sp={.pool=&q};partial_refused(&q,&sp);CHECK(!sp.buffer && q.staged==ST_ON && q.mstate==MS_ON && n_staged==1 && strstr(last_log,"left out"));
+  last_log[0]=0;partial_refused(&q,&sp);CHECK(!sp.buffer && !*last_log);}
  // an access after the pool was in use waits for the GPU's writes first
- {shadow_room=1;PoolRec q=r;q.staged=ST_ON;q.buf=VK_NULL_HANDLE;q.smap=NULL;n_staged=1;waited=0;shadow_late(&q,"why");CHECK(waited==1 && q.buf);}
+ {shadow_room=1;decide=0;PoolRec q=r;q.staged=ST_ON;q.buf=VK_NULL_HANDLE;q.smap=NULL;n_staged=1;waited=0;shadow_late(&q,"why");CHECK(waited==1 && q.buf);}
+ // a write-back of this submission's earlier parts, on its way: in guest memory before the shadow is made from it, and not again
+ {Cmd y={0};stage_open();r.staged=ST_ON;r.buf=VK_NULL_HANDLE;r.smap=NULL;n_staged=1;memset(guest,0x55,BYTES);memset(mirror,0x77,BYTES);
+  big=(MRange){&r,4096,4096};copy_ranges((VkCommandBuffer)(void *)&y,&big,1,0,&b,&c);run(&y);shadow_late(&r,"why");
+  for(int i=0;i<BYTES;i++)CHECK(guest[i]==(i>=4096 && i<8192 ? 0x77 : 0x55) && shadow_bytes[i]==guest[i]);
+  memset(guest,0x11,BYTES);issued=4004;ran=4004;complete(4004,-1);for(int i=0;i<BYTES;i++)CHECK(guest[i]==0x11);}
  stage_shutdown(&ctx);CHECK(!live_chunks && !stage_host);
  puts("staged mirror checks passed");return 0;
 }
