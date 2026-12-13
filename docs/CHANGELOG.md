@@ -22,9 +22,6 @@ logs to find and fix problems: please report what you see, with the newest `game
   with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
   have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
   (#92). Not tried on a Steam Deck.
-- Linux, and cards whose driver refuses to share that block: what the game wrote into a buffer right before the graphics
-  card wrote into the same buffer could get lost. A new test found it; whether it ever showed in the picture is not
-  known.
 
 ## 0.4.4 (2026-12-13)
 
