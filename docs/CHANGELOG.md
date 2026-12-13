@@ -68,8 +68,8 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The training field fills again at 120 FPS as it does at 60. In the same 150 seconds 187 enemies appeared at 60 FPS; at
   120 it was 78 before, with the field nearly empty for half of the time, and 206 now.
 - The duel with the boss who stayed at 30 % goes on again too: it was stuck there for 45 seconds under attack, and went
-  on as soon as the fix was switched on in the same duel, up to the move the game asks the player for. The rest of that
-  duel was not played here.
+  on as soon as the fix was switched on. A new game at 120 FPS was played here from the opening to that boss's defeat
+  and into the battle after it.
 - Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
   reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
   built again by this version.
