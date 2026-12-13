@@ -306,7 +306,7 @@ int main(void) {
  refusing=0;complete(4000,-1);CHECK(refused>100 && bound_now>10 && bound_now<bulk_batches);r.partial=0;
  CHECK(given==45 && !nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));waited=0;
  CHECK(stage_nidle[0]<=STAGE_KEEP && stage_nidle[1]<=STAGE_KEEP && stage_nidle[0] && stage_nidle[1]);
- CHECK(live_chunks==stage_nidle[0]+stage_nidle[1] && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back
+ CHECK(live_chunks==stage_nidle[0]+stage_nidle[1]+1 && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back; the spare
  CHECK(bulk_batches>50 && stage_peak<=(uint64_t)40*STAGE_CHUNK);   // large uploads went in batches, not in as much memory
  // the whole pool at once: nothing in the prologue, every byte in the mirror; then a pool finalized before its fence:
  // no byte reaches the memory, the game's again

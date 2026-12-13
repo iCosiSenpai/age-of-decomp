@@ -2048,6 +2048,7 @@ typedef struct { StageChunk *chunks[2]; StageBack *back; int n, cap; } StageJob;
 static StageJob *stage_job;            // replay: the transient memory of the submission of value stage_fence
 static uint64_t stage_fence;
 static StageChunk *stage_from;         // replay: the chunk stage_regions copy from or to
+static StageChunk *stage_spare;        // replay: made with the first staged mirror, for staged_bulk without memory
 static VkBufferCopy *stage_regions;    // replay
 static int nstage_regions, cstage_regions;
 static PlatMutex stage_lock = PLAT_MUTEX_INIT;   // everything below
@@ -2131,7 +2132,7 @@ static StageChunk *stage_chunk(int dir) {
     if (j->chunks[dir] && j->chunks[dir]->used < j->chunks[dir]->size) return j->chunks[dir];
     StageChunk *k = stage_pop(dir);
     if (!k) k = stage_make(dir, STAGE_CHUNK);
-    if (!k) rt_fatal("vk: no memory for the transient buffers of the staged mirrors");   // stage_ready found too few
+    if (!k) rt_fatal("vk: no memory for the transient buffers of the staged mirrors (%s)", dir == STAGE_UP ? "up" : "down");   // stage_ready found too few
     k->used = 0, k->next = j->chunks[dir], j->chunks[dir] = k;
     return k;
 }
@@ -2240,14 +2241,11 @@ static int staged_blank(VkCommandBuffer cb, PoolRec *r) {   // a new mirror's ze
 // staged_up for many bytes: while the game loads it writes up to a GiB between two submissions. They go through one
 // chunk of STAGE_BULK bytes, filled to the half each time, in upload batches that are waited for, not through as much host
 // memory as there are bytes. The batches come before the prologue in queue order, and after all that was submitted. Where
-// the memory for that chunk is refused, an idle one of the usual size does it, in smaller batches.
+// the memory for that chunk is refused, stage_spare does it, in smaller batches: no submission holds that one.
 static void staged_bulk(PoolRec *r, const VkBufferCopy *a, int n) {
     StageJob *j = stage_open();
     StageChunk *big = stage_make(STAGE_UP, STAGE_BULK);
-    if (!big) {
-        stage_ready(STAGE_UP, (j->chunks[STAGE_UP] ? j->chunks[STAGE_UP]->size - j->chunks[STAGE_UP]->used : 0) + 1);
-        if (!(big = stage_pop(STAGE_UP))) rt_fatal("vk: no memory for the transient buffers of the staged mirrors");
-    }
+    if (!big) big = stage_spare;
     big->next = j->chunks[STAGE_UP], j->chunks[STAGE_UP] = big;   // stage_chunk gives it while it has room
     uint64_t done = 0;   // bytes of region i already gone
     int rec = 0;
@@ -2276,7 +2274,7 @@ static void staged_bulk(PoolRec *r, const VkBufferCopy *a, int n) {
     }
     stage_from = NULL;
     j->chunks[STAGE_UP] = big->next;
-    stage_give_back(big, STAGE_UP);
+    if (big != stage_spare) stage_give_back(big, STAGE_UP);
 }
 
 // The pages a partial mirror has just got hold their memory when this returns, not only when the next part runs.
@@ -2403,6 +2401,8 @@ static void stage_shutdown(VkCtx *c) {
     for (int dir = 0; dir < 2; dir++)
         for (StageChunk *k = stage_idle[dir], *next; k; k = next) next = k->next, vmaDestroyBuffer(c->vma, k->buf, k->alloc), free(k);
     stage_idle[0] = stage_idle[1] = NULL, stage_nidle[0] = stage_nidle[1] = 0;
+    if (stage_spare) vmaDestroyBuffer(c->vma, stage_spare->buf, stage_spare->alloc), free(stage_spare);
+    stage_spare = NULL;
     stage_job = NULL, stage_fence = 0, stage_host = 0;
     n_staged = 0;
 }
@@ -2994,8 +2994,12 @@ static void mirror_decide(PoolRec *r) {
 // on, or shadow storage when it gets none.
 static void mirror_create(PoolRec *r) {
     // Chunks made while there is memory, for a driver that refuses more later: 32 MiB each way. Uploads go round in any
-    // number of them (staged_bulk), and a submission's write-backs fit: the most in 216 players' logs is 24 MiB a frame.
-    if (r->staged == ST_WAIT) stage_ready(STAGE_UP, STAGE_FIRST * STAGE_CHUNK), stage_ready(STAGE_DOWN, STAGE_FIRST * STAGE_CHUNK);
+    // number of rounds (staged_bulk), and a submission's write-backs fit: the most in 216 players' logs is 24 MiB a frame.
+    if (r->staged == ST_WAIT) {
+        if (!stage_spare && !(stage_spare = stage_make(STAGE_UP, STAGE_CHUNK)))
+            rt_fatal("vk: no memory for the transient buffers of the staged mirrors");
+        stage_ready(STAGE_UP, STAGE_FIRST * STAGE_CHUNK), stage_ready(STAGE_DOWN, STAGE_FIRST * STAGE_CHUNK);
+    }
     mirror_decide(r);
     if (r->staged != ST_WAIT) return;
     if (r->mstate == MS_ON) r->staged = ST_ON;   // a partial one: each page is copied from guest memory when it is bound
