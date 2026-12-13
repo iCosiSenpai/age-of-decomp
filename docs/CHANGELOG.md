@@ -22,6 +22,18 @@ logs to find and fix problems: please report what you see, with the newest `game
   RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a long shader build showed the same
   loop ending as it should (#71).
 
+### Ultrawide (21:9 and 32:9)
+- Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
+  is in view with a 16:9 view of its own, whatever the shape of the picture, so what stood past its 16:9 middle was
+  left out; it now decides for the whole picture, at every field of view. Thanks to @lustrousdragon, whose videos
+  showed it at 32:9 (#103), to @The-Gaymer, who saw it at 21:9 with a wide field of view (#85), and to a player on
+  RecompLauncher.
+- Menus no longer show parts of themselves a second time in the left side strip: the tutorials' list, the last row of
+  the records and of the gallery, the spoils. The game keeps those parts just outside a 16:9 screen; they are now kept
+  outside the wider one. Thanks to @lustrousdragon for the five screenshots (#104).
+- When the game fades to black, on the way into a scene for example, the sides go dark with the middle. Thanks to
+  @lustrousdragon (#103).
+
 ### Graphics
 - The game no longer starts on a graphics card that cannot run it. On a laptop with an RTX 3050 Ti and an Intel chip it
   took the Intel chip, which lacks a feature the game needs, and stopped with code 70. The chosen card was saved as a
