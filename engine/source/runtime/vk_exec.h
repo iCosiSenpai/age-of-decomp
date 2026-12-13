@@ -137,6 +137,8 @@ VkCommandBuffer vk_exec_inline_begin(int *reopen);
 // Ordered GPU-visible read during active replay. Requires one contiguous mapping, four-byte alignment and size
 // from 4 bytes through 8 MiB. Submits/waits the prefix and continues recording; never dereferences a guest address.
 int vk_exec_no_memory(void);   // replay: the command being replayed was refused memory for something it needs
+int vk_exec_runs_again(void);  // replay: a command refused memory now is run once more after give_back (vk_exec.c)
+int vk_exec_leave_out(void);   // before a draw or dispatch is recorded: 1 when it was refused memory and runs again
 int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out);
 void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex

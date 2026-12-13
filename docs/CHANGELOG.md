@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.4 (unreleased)
+## 0.4.4 (2026-12-13)
 
 ### Ultrawide (21:9 and 32:9)
 - Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
@@ -28,8 +28,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   driver gives the game much less video memory as soon as the whole copy is there, and in the end refuses every request,
   even the smallest. Radeon cards have the small pages again, with which that card played 250,000 frames without one
   refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
-  driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). Thanks to @ApArtGirlBrock (#71).
-  Not tried on a Radeon here.
+  driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). It needs the game built again by
+  this version. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon here.
 - The stop of up to two seconds early in the first fight is gone, on every card that keeps that block in small pages
   (Radeon, 4, 6 and 8 GB cards, GTX 10). The first attack of a certain kind took 1.3 to 3.4 GB of pages for a list of
   triangles of 6 MB, because its length was read from memory that the graphics card had not written yet; it now ends
@@ -52,6 +52,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   card says what is missing. Thanks to a player on RecompLauncher (2026-12-06). It needs the game built again by this
   version. Not tried on such a laptop: checked here with an RTX 5070 Ti, an Intel chip and a software card that cannot
   run the game.
+
+### Still being worked on
+- At 90 and 120 FPS, which are experimental, a battle can get stuck, the first one above all: X and Y stop answering
+  or the battle does not go on. Choose 60 FPS until it is fixed: one of the players who reported it on RecompLauncher
+  wrote that the same battle goes on there.
 
 ## 0.4.3 (2026-12-12)
 

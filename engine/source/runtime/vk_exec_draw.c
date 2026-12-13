@@ -270,9 +270,12 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                       .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo info;
+        int before = vk_mem_refused_here();
         VkResult res = vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info));
         if (res == VK_SUCCESS) c->map = info.pMappedData, c->size = n, c->used = 0;
         else if (!chunk_back(c, n)) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
+        vk_mem_refused_here();   // the command has its chunk: only what it was refused before makes it run again
+        if (before) vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
         r->nchunks++;
     }
     *buf = c->buf;
@@ -3480,6 +3483,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (fbl & ex->fb_dirty) feedback_barrier(ex), crumb_after |= VK_DRAW_AFTER_FB_BARRIER;
     feedback_written(ex, &s);
     bind_vertex_buffers(ex);
+    if (vk_exec_leave_out()) return 0;
     if (vk_dump_armed) vk_dump_draw(ex, &s, p, info);
     vk_exec_oq_draw(ex);
     if (indirect_batch_on()) ex->pass_storage_writes |= pipeline_storage_writes(info);
@@ -3968,6 +3972,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     twin_dispatch = 1;
     bind_resources(ex, info);
     twin_dispatch = 0;
+    if (vk_exec_leave_out()) return;
     if (vk_crumbs_draws()) dispatch_crumb(ex, groups);
     vkCmdDispatch(ex->cb, (uint32_t)d->x, (uint32_t)d->y, (uint32_t)d->z);
     ex->recorded++;
@@ -3998,6 +4003,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     twin_dispatch = 1;
     bind_resources(ex, info);
     twin_dispatch = 0;
+    if (vk_exec_leave_out()) return;
     if (!c0_lay && B.c0_valid[2]) {   // the NVN 1 shader binds c0
         VkBufferCopy cp = {ip.offset, B.c0_off[2] + 0x200, sizeof(VkDispatchIndirectCommand)};
         vkCmdCopyBuffer(ex->cb, ip.buffer, B.c0_buf[2], 1, &cp);

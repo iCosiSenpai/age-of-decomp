@@ -2565,6 +2565,8 @@ int vk_mem_refused_here(void) {
     return was;
 }
 
+int vk_mem_refused_yet(void) { return refused_here; }
+
 int vk_mem_back_wanted(void) { return __atomic_load_n(&back_wanted, __ATOMIC_ACQUIRE); }
 
 // Replay thread, at a submission's start: why the whole mirrors have to go, NULL while they can stay.
