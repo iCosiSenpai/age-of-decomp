@@ -117,6 +117,16 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
 }
 
 // ---- thread interruption: SuspendThread, Get/SetThreadContext, ResumeThread.
+// A thread can be suspended while Windows dispatches an exception it raised (a write to a page the write watch froze or
+// the demand commit has not filled: game threads do that all the time). Its context then still names the faulting
+// instruction, but Windows has already taken the copy it goes on from, and a SetThreadContext is accepted and lost: the
+// thread never runs where it was sent. CONTEXT_EXCEPTION_REQUEST makes GetThreadContext say so (CONTEXT_EXCEPTION_ACTIVE;
+// CONTEXT_SERVICE_ACTIVE for a system call), as .NET's runtime asks before it redirects a thread. Such a thread counts
+// as not stopped, like one that did not answer on Linux. (About one redirection in fifty was lost in
+// tests/hwaoi/test_preempt_lost_redirect.py's fixture, where nearly every stop meets a fault.)
+#define INTR_REQUEST 0x40000000u      // CONTEXT_EXCEPTION_REQUEST
+#define INTR_REPORTING 0x80000000u    // CONTEXT_EXCEPTION_REPORTING: the two flags below are told
+#define INTR_IN_KERNEL 0x18000000u    // CONTEXT_EXCEPTION_ACTIVE | CONTEXT_SERVICE_ACTIVE
 struct PlatIntr {
     CONTEXT ctx;   // first: CONTEXT wants 16-byte alignment
     HANDLE h;
@@ -143,11 +153,13 @@ void plat_intr_free(PlatIntr *t) {
 int plat_intr_stop(PlatIntr *t, uint64_t *rip, uint64_t *rsp) {
     if (SuspendThread(t->h) == (DWORD)-1) return 0;
     memset(&t->ctx, 0, sizeof t->ctx);
-    t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;   // set back whole, so the kernel restores every GPR
-    if (!GetThreadContext(t->h, &t->ctx)) {
+    t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | INTR_REQUEST;   // whole: the kernel restores every GPR
+    if (!GetThreadContext(t->h, &t->ctx) ||
+        ((t->ctx.ContextFlags & INTR_REPORTING) && (t->ctx.ContextFlags & INTR_IN_KERNEL))) {
         ResumeThread(t->h);
         return 0;
     }
+    t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     *rip = t->ctx.Rip;
     *rsp = t->ctx.Rsp;
     return 1;

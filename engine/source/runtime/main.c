@@ -481,6 +481,7 @@ static void hang_watch(void *arg) {
             test_at = 0;
             rt_log("hang: test report at frame %llu (TOTK_HANG_TEST); where every thread is now:", (unsigned long long)frames);
             int n = 0;
+            kern_cores_report();
             plat_threads_report(hang_thread, &n);
             rt_log("hang: %d threads listed; the game was left running", n);
         }
@@ -496,6 +497,7 @@ static void hang_watch(void *arg) {
         reported = 1, reports++;
         rt_log("hang: no frame for %.0f s after frame %llu; where every thread is now (report %d of 3 at most):",
                (double)(now - since) / 1e9, (unsigned long long)frames, reports);
+        kern_cores_report();   // first: a log cut at its end keeps it
         int n = 0;
         if (!plat_threads_report(hang_thread, &n)) rt_log("hang: thread stacks cannot be read on this system");
         else rt_log("hang: %d threads listed; the game was left running", n);
