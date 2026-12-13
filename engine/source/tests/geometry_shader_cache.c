@@ -145,13 +145,13 @@ int main(int argc, char **argv) {
         GfxShaderAnswers a;answers(&a,4);Req req={0};
         if(!code||!control||nn!=CONTROL_SIZE||!s->spirv||sn%4||!s->reflection||
            !reflect(s,0)||!req_init(&req,3,control,code,cn,NULL,&a)) {puts("{\"accepted\":false}");shader_free(s);free(code);free(control);return 0;}
-        UseMask use=use_of(s);use_store(req.code_hash,&use);
+        UseMask use=use_of(s);use_note(req.code_hash,&use);use_store(req.code_hash,&use,1);
         if(!req_init(&req,3,control,code,cn,NULL,&a))return 4;
         memcpy(s->key,req.key,32);memcpy(s->iid,req.iid,32);
         char hex[65],path[PATH_CAP+80];key_hex(req.key,hex);
         snprintf(path,sizeof path,"%s/%s.spv",cache_dir,hex);if(!write_file(path,s->spirv,(size_t)sn))return 4;
         snprintf(path,sizeof path,"%s/%s.res.json",cache_dir,hex);if(!write_file(path,s->reflection,(size_t)rn))return 4;
-        in_store(req.iid,3,control,code,&req,&a);
+        in_store(req.iid,3,control,code,&req,&a,1);
         if(!strcmp(argv[1],"record-pass")) {
             char keys[PATH_CAP+40];snprintf(keys,sizeof keys,"%s/pipeline-keys.bin",cache_dir);
             gfx_shader_record_at(keys);ans_note(&req,3,control,code,&a,s);gfx_shader_record_flush(1);
@@ -182,7 +182,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "learn")) {
         if(argc!=4)return 2;uint8_t hash[32];if(!hex32(argv[3],hash))return 3;
-        UseMask m={.slots=9,.attrs=33,.fouts=3};use_store(hash,&m);puts("{}");return 0;
+        UseMask m={.slots=9,.attrs=33,.fouts=3};use_note(hash,&m);use_store(hash,&m,1);puts("{}");return 0;
     }
     if (!strcmp(argv[1], "input-key")) {
         if(argc!=4)return 2;uint8_t iid[32],key[32];if(!hex32(argv[3],iid))return 3;
@@ -268,9 +268,9 @@ int main(int argc, char **argv) {
             summary(s,s!=NULL);if(s)shader_free(s);free(code);free(control);return 0;
         }
         if(!strcmp(argv[1],"store-input") || !strcmp(argv[1],"record-append") || !strcmp(argv[1],"record-atomic-failure")) {
-            UseMask mask={.slots=9,.attrs=33,.fouts=3};use_store(req.code_hash,&mask);
+            UseMask mask={.slots=9,.attrs=33,.fouts=3};use_note(req.code_hash,&mask);use_store(req.code_hash,&mask,1);
             if(!req_init(&req,stage,control,code,code_size,NULL,&a))return 5;
-            in_store(req.iid,stage,control,code,&req,&a);
+            in_store(req.iid,stage,control,code,&req,&a,1);
             if(!strcmp(argv[1],"record-append") || !strcmp(argv[1],"record-atomic-failure")) {
                 char keys[PATH_CAP+40];snprintf(keys,sizeof keys,"%s/pipeline-keys.bin",cache_dir);
                 if(!strcmp(argv[1],"record-atomic-failure"))

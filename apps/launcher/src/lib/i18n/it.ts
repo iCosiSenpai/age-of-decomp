@@ -418,7 +418,7 @@ export const it: Record<string, string> = {
   "To change them, open the menu in the game: Controls.": "Per cambiarli apri il menu in gioco: Comandi.",
   "Top button": "Pulsante in alto",
   "Translate effect shaders early": "Traduci in anticipo gli shader degli effetti",
-  "Translates compute shaders as the game registers them, before an effect first needs them.": "Traduce gli shader di calcolo appena il gioco li registra, prima che un effetto li usi per la prima volta.",
+  "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them.": "Traduce gli shader di un effetto prima che venga disegnato la prima volta, così l'immagine non si ferma ad aspettarli.",
   "Trigger rumble": "Vibrazione dei grilletti",
   "Up arrow": "Freccia su",
   "Update 1.0.3": "Aggiornamento 1.0.3",

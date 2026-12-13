@@ -154,6 +154,7 @@ void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass s
 // 1: every target of the current pass (any 1: at least one) was rendered in the previous presented frame (per-frame
 // targets); 0 otherwise, or when the pass has none.
 int vk_exec_targets_recent(VkExec *ex, int any);
+int vk_exec_scene_view(uint32_t w, uint32_t h);   // vk_oneshot.h vk_scene_view, with the scene's size now
 // The current pass's targets with their formats, extents and the frames they were last rendered in (diagnostics).
 void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
 

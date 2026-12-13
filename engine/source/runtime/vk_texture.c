@@ -1237,6 +1237,13 @@ int vk_texture_slot_buffer_locked(const dpool_ref *pool, int id, uint64_t *addr,
     return 1;
 }
 
+int vk_texture_slot_target_locked(const dpool_ref *pool, int id) {
+    DescSlot *d = descriptor_slot(pool, id, 1u << 20, 0);
+    if (!d || d->kind != DESC_TEXTURE || !d->u.tex.t.mem) return -1;
+    const TexSlot *s = &d->u.tex;
+    return s->has_view && s->v.set_target ? s->v.target : s->t.d.target;
+}
+
 // vk_dump: why slot id resolves to no texture: never registered, another kind, or the registered descriptor (storage,
 // format, target and size) that no texture entry could be made for.
 void vk_texture_slot_why(const dpool_ref *pool, int id, char *out, size_t cap) {

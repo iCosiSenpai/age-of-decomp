@@ -66,11 +66,19 @@ const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const u
 // slot where the two differ. 1 when a translation is queued or running.
 int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                         const GfxShaderAnswers *a, const GfxShaderAnswers *also);
+// The stages of a draw or dispatch in a command list that is recorded but not replayed yet (vk_ahead.c), each as the
+// game gave it (an NVN 2 control block and its code, malloc'ed: the call takes both) with the answers its replay will
+// most likely give: lowered and translated on the background workers, behind what draws asked for. Their libraries or
+// pipeline are built next (gfx_shader_ahead_ready, gfx_shader_prefetched). Nothing is recorded as met in play.
+#define GFX_AHEAD_STAGES 2
+typedef struct { int stage; uint8_t *control, *code; GfxShaderAnswers a; } GfxAheadStage;
+void gfx_shader_ahead(GfxAheadStage *st, int n);
 // As gfx_shader_get_async, but a shader still queued for translation is translated by the calling thread (on a spare
 // translator), one a worker is translating is waited for. NULL when the translation failed.
 const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                   const GfxShaderAnswers *a);
 uint64_t gfx_shader_async_done(void);                      // translations finished by the background worker
+void gfx_shader_ready_start(void);   // starts and warms a few translators in the background, once per process
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys in memory, translations done (TOTK_TRACE=perf)
 // Translator answers for this device (vk_caps.c): shaderFloat64, storage offset rounding, subgroup size per vs/fs/cs.
 void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits);
@@ -89,6 +97,9 @@ void gfx_shader_prewarm(const uint8_t (*iids)[32], size_t n, const GfxShader **o
 // to shader-answers.bin, and its program to shader-programs.bin, in the directory of `keys_path` (pipeline-keys.bin).
 void gfx_shader_record_at(const char *keys_path);
 void gfx_shader_record_flush(int force);                   // appends pending records; without force at most every 2 s
+// Waits ms for the cache files of this run's translations (a thread writes them), then writes the rest without waiting
+// for the disk, and gives the one the thread is at as long again.
+void gfx_shader_files_flush(uint32_t ms);
 // Translates every recorded (program, answers) on `threads` threads with up to `procs` translators (TOTK_TEST_PREPARE_SHADERS).
 void gfx_shader_prepare_recorded(int threads, int procs);
 // totk.exe --prepare-shaders: translates <dir>/seed-answers.bin + seed-programs.bin (tools/prepare_shaders.py) and
@@ -100,7 +111,9 @@ size_t gfx_shader_warm_list(GfxWarmEnt **out);              // malloc'd; recorde
 const GfxShader *gfx_shader_load_private(const uint8_t iid[32], int *owned);
 void gfx_shader_release_private(const GfxShader *s);
 const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
-void gfx_shader_prefetched(const GfxShader *s);             // a prefetched compute shader is ready (vk_pipeline.c)
+// A compute shader translated ahead is ready (vk_pipeline.c); soon: a recorded dispatch will need it in a moment.
+void gfx_shader_prefetched(const GfxShader *s, int soon);
+void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs);   // a recorded draw's stages are (vk_pipeline.c)
 uint64_t gfx_shader_failures(void);                         // failed translations; feeds GfxStats.shader_failures
 // Reflection: parsed once per shader from the translator's .res.json and the SPIR-V before it enters the cache.
 enum { GFX_RES_UBO, GFX_RES_SSBO, GFX_RES_TEX, GFX_RES_IMG, GFX_RES_KINDS };
@@ -120,6 +133,7 @@ typedef struct {
     uint8_t separate;           // TEX: texture and sampler handles are separate
 } GfxShaderRes;
 typedef struct { uint8_t type, comps, packed, scalar_bits; } GfxShaderIo;   // scalar_bits: actual numeric SPIR-V width, 0 unknown
+uint64_t gfx_shader_words(const GfxShader *s);              // of its SPIR-V, without reading it
 int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_GS, GFX_STAGE_FS or GFX_STAGE_CS
 typedef struct {
     uint32_t version, input, input_vertices, output, invocations, max_output_vertices, passthrough;

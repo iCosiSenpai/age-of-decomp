@@ -1716,6 +1716,10 @@ void plat_child_stop(PlatChild *c) {
     free(c);
 }
 
+void plat_child_priority(PlatChild *c, int prio) {
+    SetPriorityClass(c->proc, prio < PLAT_PRIO_NORMAL ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
+}
+
 int plat_child_write(PlatChild *c, const void *data, size_t n) {
     if (!host_buffer_ready(data, n)) return 0;
     DWORD put = 0;
