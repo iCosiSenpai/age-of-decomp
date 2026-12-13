@@ -49,6 +49,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   was yes only in the updates that had nothing to count, so their timers stood still, for minutes at a time. At 90 they
   ran at half speed. They now count every sixtieth once, at any frame rate. 30 and 60 FPS never had this and play as
   before.
+- The training field fills again at 120 FPS as it does at 60. In the same 150 seconds 187 enemies appeared at 60 FPS; at
+  120 it was 78 before, with the field nearly empty for half of the time, and 206 now.
 - Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
   reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
   built again by this version.
