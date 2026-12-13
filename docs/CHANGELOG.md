@@ -28,6 +28,18 @@ logs to find and fix problems: please report what you see, with the newest `game
 - When the game fades to black, on the way into a scene for example, the sides go dark with the middle. Thanks to
   @lustrousdragon (#103).
 
+### 90 and 120 FPS
+- The story no longer gets stuck at 120 FPS. In the first battle X and Y stopped working and the next scene never came, a
+  boss stayed at 30 % of its health, King Rauru and Queen Sonia stood still at the start of the prologue and ran after
+  Zelda much later. The game counts its time in sixtieths of a second, so at 120 only every second update carries one,
+  and the events of a battle asked at each update whether the battle's clock had just moved: at a steady 120 the answer
+  was yes only in the updates that had nothing to count, so their timers stood still, for minutes at a time. At 90 they
+  ran at half speed. They now count every sixtieth once, at any frame rate. 30 and 60 FPS never had this and play as
+  before.
+- Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
+  reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
+  built again by this version.
+
 ### Graphics
 - Radeon cards: 0.4.3 could stop with code 70 at the start, in the main menu or while a level loaded. It kept a whole
   copy of the game's 4.6 to 5.3 GB block of graphics data in video memory again, as up to 0.4.1, because I took the copy
