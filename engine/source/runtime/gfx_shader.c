@@ -123,6 +123,7 @@ typedef struct {                                           // one translator chi
     PlatChild *child;                                      // NULL: not started
     int busy;                                              // a request owns it (under S.lock)
     int raised;                                            // runs at normal priority (svc_raise, under S.lock)
+    int spare;                                             // its child is kept for the threads the picture waits for
     size_t in_len;
     char inbuf[LINE_MAX_LEN * 2];
 } Svc;
@@ -508,6 +509,12 @@ static int svc_used(void) {                                // caller holds S.loc
     return used;
 }
 
+static int svc_spares(void) {                              // caller holds S.lock
+    int n = 0;
+    for (int i = 0; i < MAX_SVC; i++) n += S.s[i].spare && (S.s[i].busy || S.s[i].child);
+    return n;
+}
+
 // A child for one request: an idle running one, else a new slot while fewer than S.limit are in use, else waits.
 static Svc *svc_get(void) {
     plat_mutex_lock(&S.lock);
@@ -518,12 +525,12 @@ static Svc *svc_get(void) {
         v = NULL;
         for (int i = 0; i < MAX_SVC && !v; i++) {
             Svc *c = &S.s[i];
-            if (!c->busy && c->child) v = c;
-            else if (!c->busy && !empty) empty = c;
+            if (c->spare && !c->busy && !c->child) c->spare = 0;   // it died
+            if (c->busy || (t_background && c->spare)) continue;   // ready_main's, kept for the others
+            if (c->child) v = c;
+            else if (!empty) empty = c;
         }
-        // S.limit workers never hold more than S.limit, so a spare started ahead (ready_main) stays free for the others;
-        // the prewarm and the preparation have more threads than that and no one waiting.
-        if (!v && empty && svc_used() < S.limit + (t_files_here ? 0 : SVC_SPARE) + (t_background ? 0 : S.warming)) v = empty;
+        if (!v && empty && svc_used() < S.limit + (t_background ? svc_spares() : SVC_SPARE + S.warming)) v = empty;
         if (v) break;
         plat_cond_wait(&S.freed, &S.lock);
     }
@@ -3474,8 +3481,9 @@ void gfx_shader_record_flush(int force) {
 // starts and compiles its own code as it goes. One that has translated a few takes 1 to 20 ms. In a game whose shaders
 // are all prepared none runs, so the first new effect waited for that start (250 to 430 ms in players' logs, whatever the
 // graphics card; GitHub #129). A background thread starts READY_CHILDREN of them when the game registers its first
-// program, and has each translate a few of the programs met in earlier sessions, whose results are thrown away. The
-// first session has none: the first few programs the game registers (ready_offer) take their place.
+// program, and has each translate a few of the programs met in earlier sessions, whose results are thrown away. One of
+// them is kept for the threads the picture waits for: the workers' jobs never take it. The first session has no earlier
+// programs: the first few the game registers (ready_offer) take their place.
 #define READY_CHILDREN 3                                   // at most; two workers' and the waiting thread's own
 #define READY_SHADERS 3                                    // of each stage
 typedef struct { int stage; uint32_t length, c1_len, off; } ReadyPrg;   // off: the record's control section
@@ -3576,7 +3584,7 @@ static Svc *ready_slot(int *slot, int spare) {
     int all = S.limit + SVC_SPARE, most = spare || all < READY_CHILDREN ? all : READY_CHILDREN;
     for (int i = 0; i < MAX_SVC && !v && svc_used() < most; i++)
         if (!S.s[i].busy && !S.s[i].child) v = &S.s[i], *slot = i;
-    if (v) v->busy = 1, S.warming++, svc_raise(v, 0);
+    if (v) v->busy = 1, v->spare = !svc_spares(), S.warming++, svc_raise(v, 0);
     plat_mutex_unlock(&S.lock);
     return v;
 }

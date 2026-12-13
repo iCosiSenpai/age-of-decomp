@@ -367,6 +367,16 @@ static void ready(const char *keys) {
     plat_xchg32(&gate, 0);
     CHECK(gfx_shader_get(GFX_STAGE_FS, big_control, code[6], BIG, NULL, &a) && n_kids == 2);   // no new process
     CHECK(gfx_shader_get(GFX_STAGE_FS, big_control, code[7], BIG, NULL, &a) && n_kids == 2);
+    // The workers' jobs never take the spare one, though it is idle.
+    for (int i = 0; i < MAX_SVC; i++) CHECK(!S.s[i].spare || S.s[i].child);
+    CHECK(svc_spares() == 1);
+    t_background = 1;
+    Svc *own = svc_get();
+    CHECK(own && !own->spare);
+    t_background = 0;
+    Svc *waiting = svc_get();
+    CHECK(waiting && waiting->spare && n_kids == 2);
+    svc_put(own), svc_put(waiting);
     gfx_shader_record_flush(1);
 }
 static void ready_later(const char *keys) {
