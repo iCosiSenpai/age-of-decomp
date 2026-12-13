@@ -958,6 +958,11 @@ static uint64_t gen_pages[1024];
 // sync skips regions with nothing newer than its pool's mirror.
 #define REG_SHIFT 21
 static uint32_t reg_max[RT_ADDRESS_LIMIT >> REG_SHIFT];
+// The same for the ranges the GPU wrote in a staged mirror, for who asks whether memory changed (vk_mem_changed: the
+// texture cache). Its mirror has those bytes, so the syncs do not look here, and guest memory may have had the same ones
+// before: a texture rendered at that address and not written back is out of date all the same.
+static uint32_t *told_chunk[GEN_CHUNKS];
+static uint32_t told_max[RT_ADDRESS_LIMIT >> REG_SHIFT];
 
 // Every write-watch query of the generation table (gen_lock held exclusively): calls, bytes and time since the last
 // mirror summary, all consumers together; the queries that found written pages (they also flush TLBs) apart.
@@ -989,15 +994,22 @@ static uint32_t *fcand;                       // gen_lock: regions to try at the
 static int nfcand, cfcand;
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
 
-static uint32_t *gen_slot(uint64_t page_addr, int create) {
+static uint32_t *slot_in(uint32_t **chunks, uint64_t page_addr, int create) {
     uint64_t ci = page_addr >> GEN_CHUNK_SHIFT;
     if (ci >= GEN_CHUNKS) return NULL;
-    if (!gen_chunk[ci]) {
+    if (!chunks[ci]) {
         if (!create) return NULL;
-        gen_chunk[ci] = calloc(GEN_PER_CHUNK, sizeof(uint32_t));
-        if (!gen_chunk[ci]) rt_fatal("vk: out of memory for page generations");
+        chunks[ci] = calloc(GEN_PER_CHUNK, sizeof(uint32_t));
+        if (!chunks[ci]) rt_fatal("vk: out of memory for page generations");
     }
-    return &gen_chunk[ci][(page_addr >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)];
+    return &chunks[ci][(page_addr >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)];
+}
+
+static uint32_t *gen_slot(uint64_t page_addr, int create) { return slot_in(gen_chunk, page_addr, create); }
+
+static int page_newer(uint64_t page_addr, uint32_t since) {   // written by the CPU or by the GPU after since
+    const uint32_t *s = gen_slot(page_addr, 0), *t = slot_in(told_chunk, page_addr, 0);
+    return (s && *s > since) || (t && *t > since);
 }
 
 // gen_lock held exclusively; g is the newest generation handed out.
@@ -1021,6 +1033,17 @@ void vk_guest_written(uint64_t addr, uint64_t size) {
     plat_mutex_unlock(&gen_lock);
 }
 
+static void gpu_told(uint64_t addr, uint64_t size) {
+    if (nvn_gpu_only(addr)) return;
+    plat_mutex_lock(&gen_lock);
+    uint32_t g = ++gen_now;
+    for (uint64_t a = addr & ~0xfffull; a < addr + size; a += 1ull << GEN_PAGE_SHIFT) {
+        uint32_t *s = slot_in(told_chunk, a, 1);
+        if (s) *s = g, told_max[a >> REG_SHIFT] = g;
+    }
+    plat_mutex_unlock(&gen_lock);
+}
+
 int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
@@ -1035,10 +1058,7 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
         if (n < sizeof gen_pages / sizeof *gen_pages) break;   // a full answer may have left pages for the next call
     }
     int changed = 0;
-    for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-        uint32_t *s = gen_slot(a, 0);
-        if (s && *s > since) changed = 1;
-    }
+    for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) changed = page_newer(a, since);
     plat_mutex_unlock(&gen_lock);
     *now = g;
     return tracked ? changed : -1;
@@ -1112,12 +1132,9 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     // Pages only in regions stamped after since (reg_max; REG_SHIFT is SNAP_SHIFT): an unchanged texture of 4 MiB was
     // 1,024 page reads, at about 1,100 texture checks a frame.
     for (uint64_t r = r0; !untracked && r <= r1 && !changed; r++) {
-        if (reg_max[r] <= since) continue;
+        if (reg_max[r] <= since && told_max[r] <= since) continue;
         uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo, b = (r + 1) << REG_SHIFT < hi ? (r + 1) << REG_SHIFT : hi;
-        for (; a < b && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-            uint32_t *s = gen_slot(a, 0);
-            if (s && *s > since) changed = 1;
-        }
+        for (; a < b && !changed; a += 1ull << GEN_PAGE_SHIFT) changed = page_newer(a, since);
     }
     *now = gen_now;   // every observation so far is in the table
     __atomic_add_fetch(&n_snap_checks, 1, __ATOMIC_RELAXED);
@@ -1679,7 +1696,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 void vk_mem_part_sent(void) { spend_part++; }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    int brought = 0;   // by a staged mirror: bring_changed has stamped the pages that changed
+    int brought = 0;   // by a staged mirror: bring_changed has stamped the pages that changed, the mirror needs no more
     if (__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE) && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
@@ -1698,7 +1715,8 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
     }
-    if (!brought) vk_guest_written(addr, size);
+    if (brought) gpu_told(addr, size);
+    else vk_guest_written(addr, size);
 }
 
 static void shadow_log(uint64_t frame) {
@@ -4202,6 +4220,6 @@ void vk_mem_shutdown(void) {
     nphys = 0;
     plat_mutex_unlock(&pool_lock);
     plat_mutex_lock(&gen_lock);
-    for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), gen_chunk[i] = NULL;
+    for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), free(told_chunk[i]), gen_chunk[i] = told_chunk[i] = NULL;
     plat_mutex_unlock(&gen_lock);
 }

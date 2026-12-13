@@ -99,6 +99,7 @@ typedef struct {
     int npools, cpools;
     Range *written;
     int nwritten, cwritten;
+    int noted;                           // the notes before this one are in guest memory (vk_exec_draw_given_back)
 } CbRes;
 
 static CbRes *cur;
@@ -220,6 +221,12 @@ static void cb_done(void *arg) {   // completion thread
 
 void vk_exec_draw_new_cb(void) { memset(&B, 0, sizeof B); }
 
+// A mirror was given back in the middle of the submission: guest memory has what the GPU wrote so far. A range written
+// once more from here on is noted once more: its bytes are on their way again, and copies into the mirror leave them out.
+void vk_exec_draw_given_back(const VkExec *ex) {
+    if (cur && cur_fence == ex->fence) cur->noted = cur->nwritten;
+}
+
 static CbRes *cb_res(VkExec *ex) {
     if (cur && cur_fence == ex->fence) return cur;
     cur = calloc(1, sizeof *cur);
@@ -287,7 +294,7 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
 
 static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
     CbRes *r = cb_res(ex);
-    for (int i = 0; i < r->nwritten; i++)
+    for (int i = r->noted; i < r->nwritten; i++)
         if (r->written[i].addr == addr && r->written[i].size == size) return;
     if (r->nwritten == r->cwritten) r->written = grow(r->written, &r->cwritten, sizeof *r->written);
     r->written[r->nwritten++] = (Range){addr, size};
