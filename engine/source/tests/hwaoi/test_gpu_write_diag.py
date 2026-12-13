@@ -72,6 +72,7 @@ uint64_t gfx_shader_nvn2_hash(const uint8_t *control,const uint8_t *code) {
  CHECK(control[0]==1 && code[0]==2);hash_reads++;return UINT64_C(0xabcdef1234);
 }
 uintptr_t plat_exe_base(void) {return 0x1000;}
+static void census_note(const PoolRec *r, uint64_t off, uint64_t size, uintptr_t caller) {(void)r;(void)off;(void)size;(void)caller;}   // TOTK_WRITE_CENSUS
 static void range_add(MRange **ranges,int *count,int *capacity,PoolRec *r,uint64_t off,uint64_t bytes) {
  CHECK(ranges==&wbl && count==&nwbl && capacity==&cwbl);
  range_calls++;last_range=(MRange){r,off,bytes};(*count)++;

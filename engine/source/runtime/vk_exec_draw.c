@@ -99,6 +99,7 @@ typedef struct {
     int npools, cpools;
     Range *written;
     int nwritten, cwritten;
+    int noted;                           // the notes before this one are in guest memory (vk_exec_draw_given_back)
 } CbRes;
 
 static CbRes *cur;
@@ -220,6 +221,12 @@ static void cb_done(void *arg) {   // completion thread
 
 void vk_exec_draw_new_cb(void) { memset(&B, 0, sizeof B); }
 
+// A mirror was given back in the middle of the submission: guest memory has what the GPU wrote so far. A range written
+// once more from here on is noted once more: its bytes are on their way again, and copies into the mirror leave them out.
+void vk_exec_draw_given_back(const VkExec *ex) {
+    if (cur && cur_fence == ex->fence) cur->noted = cur->nwritten;
+}
+
 static CbRes *cb_res(VkExec *ex) {
     if (cur && cur_fence == ex->fence) return cur;
     cur = calloc(1, sizeof *cur);
@@ -287,7 +294,7 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
 
 static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
     CbRes *r = cb_res(ex);
-    for (int i = 0; i < r->nwritten; i++)
+    for (int i = r->noted; i < r->nwritten; i++)
         if (r->written[i].addr == addr && r->written[i].size == size) return;
     if (r->nwritten == r->cwritten) r->written = grow(r->written, &r->cwritten, sizeof *r->written);
     r->written[r->nwritten++] = (Range){addr, size};
@@ -2727,7 +2734,15 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         } else if (b->kind == GFX_RES_UBO) {
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
         } else if (b->kind == GFX_RES_SSBO) {
+            int census = (r->flags & 1) && vk_mem_write_census();
+            if (census) {
+                const uint8_t *ctl, *code;
+                uint32_t len;
+                int known = ex->prog && bound_stage(ex, st, &ctl, &code, &len);
+                vk_mem_writer = (VkMemWriter){known ? nvn2_origin(code) : 0, r->cbuf_slot & 0xff, r->handle};
+            }
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, r->flags & 1);
+            if (census) vk_mem_writer.cbuf = -1;
         } else if (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) {
             int img = b->kind == GFX_RES_IMG;
             if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {

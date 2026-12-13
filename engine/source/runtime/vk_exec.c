@@ -1036,6 +1036,7 @@ static int give_back(VkExec *ex) {
     ex->recorded += vk_mem_mirror_end(ex->cb, ex->fence);
     ex->cb = vk_sync_split_wait();
     vk_mem_give_back("the driver refused an allocation");
+    vk_exec_draw_given_back(ex);
     vk_mem_refused_here();   // what the end of the pass was refused is no word about the next command
     split_draws = 0;
     part_start = ex->recorded;

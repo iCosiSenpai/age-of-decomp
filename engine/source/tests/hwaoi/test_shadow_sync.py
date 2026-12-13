@@ -9,7 +9,9 @@ shadow, and the callbacks that bring its bytes back run late. Checked at every p
 last write to each byte that was made before the submission, the CPU's to bytes the same part writes itself included; at
 the end guest memory and the shadow are equal. Also: the idle regions end up frozen and are asked no more, a write into
 one thaws it and is seen, and each region is asked once a submission however many parts it has. Asking none of it, or
-leaving out the bytes the same part writes (0.4.3), makes the check fail.
+leaving out the bytes the same part writes (0.4.3), makes the check fail. And a GPU write reported for a staged mirror is
+told to who asks whether memory changed (the texture cache: what was rendered there is out of date, also when guest memory
+had the same bytes before), in a frozen region too, while the syncs have nothing to copy for it.
 No GPU or game is needed.
 """
 from pathlib import Path
@@ -40,12 +42,17 @@ def source(mutation=None):
     code = function(m, "void vk_guest_written(") + "\n" + snaps + "\n".join(function(m, n) for n in (
         "static uint64_t snap_regions(", "static int query_stamp(", "static uint8_t *shadow_at(", "static void copy_from_wc(",
         "static void shadow_move(", "static void shadow_touch(PoolRec *r) {", "static void shadow_copy(", "static void shadow_sync_pool(",
-        "void vk_mem_shadow_sync(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "void vk_gpu_written(",
+        "void vk_mem_shadow_sync(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "static void gpu_told(", "void vk_gpu_written(",
+        "int vk_mem_changed(", "int vk_mem_changed_snap(",
         "static void freeze_pass("))
     if mutation == "no-sync":       # a region asked once is never asked again
         code = code.replace("if (snap_at[r] == epoch) { r++; continue; }", "if (snap_at[r]) { r++; continue; }", 1)
     if mutation == "own-writes":    # up to 0.4.3: the bytes the same part writes later are left out
         code = code.replace(" && spend[i].part != spend_part && ", " && ", 1)
+    if mutation == "not-told":      # only the pages whose bytes changed are stamped
+        code = code.replace("if (brought) gpu_told(addr, size);", "if (brought) (void)0;", 1)
+    if mutation == "all-stamped":   # the syncs take the whole range for written
+        code = code.replace("if (brought) gpu_told(addr, size);", "if (brought) vk_guest_written(addr, size);", 1)
     return r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -170,6 +177,17 @@ int main(void) {
  epoch++;shadow_touch(&r);vk_mem_shadow_sync();
  CHECK(!nspend && !memcmp(guest+0x3000,model+0x3000,BYTES-0x8000) && !memcmp(shadow+0x3000,model+0x3000,BYTES-0x8000));
  CHECK(first_mib==12 && last_mib/200<=5 && refrozen>700 && thaws>3 && !s_untracked);   // 12 MiB asked at first, a third later
+ // a staged mirror's write: region 3 is frozen or asked, the range starts and ends inside a page
+ for(int froze=0;froze<2;froze++){
+  uint64_t a=(uintptr_t)guest+(3u<<21)+5000,n=9000,reg=a>>REG_SHIFT;uint32_t g,h;
+  mem_thaw(a,n);held[3]=0;epoch++;vk_mem_changed(a,n,0,&g);
+  if(froze){CHECK(mem_freeze((uintptr_t)guest+(3u<<21)));held[3]=0;CHECK(mem_frozen(a));}
+  epoch++;CHECK(!vk_mem_changed(a,n,g,&g) && !vk_mem_changed_snap(a,n,g,epoch,&g));
+  uint32_t syncs=reg_max[reg];r.smap=NULL;r.staged=ST_ON;vk_gpu_written(a,n);r.smap=shadow+0x3000;r.staged=ST_NONE;
+  epoch++;int told=vk_mem_changed(a,n,g,&h),snap=vk_mem_changed_snap(a,n,g,epoch,&h),edge=vk_mem_changed(a+n+4096,4096,g,&g);
+  if(told!=1 || snap!=1 || edge || reg_max[reg]!=syncs){fprintf(stderr,"told %d %d, beside it %d, syncs %u to %u\n",told,snap,edge,syncs,reg_max[reg]);exit(4);}
+  CHECK(!vk_mem_changed(a,n,h,&h) && !vk_mem_changed_snap(a,n,h,epoch,&h));
+ }
  puts("shadow sync checks passed");return 0;
 }
 '''
@@ -201,6 +219,10 @@ class ShadowSyncTests(unittest.TestCase):
                 with self.subTest(mutation=mutation):
                     run = self.run_fixture(folder, "-O2", mutation)
                     self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+            for mutation in ("not-told", "all-stamped"):
+                with self.subTest(mutation=mutation):
+                    run = self.run_fixture(folder, "-O2", mutation)
+                    self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":
