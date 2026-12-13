@@ -278,13 +278,19 @@ static uint32_t nzombies, cap_zombies;
 // prefix, so the handle (its address) and every prefix field stay valid. Whoever reads a copy (copy_touch, the
 // asynchronous submit, nvn_handle_bytes) makes it whole again first (copy_resident); a read while it is being packed
 // cancels the packing. Lock order: copy_lock, then pack_lock. TOTK_COPY_PACK=0 keeps copies in the heap.
+// Age of Decomp: no lock is held while a copy is compressed. Up to 0.4.4 the thread kept copy_lock shared for it, and
+// the game, which takes that lock alone for every recording it ends and all the control memory it adds, waited for a
+// whole pass: 20 to 86 ms every 250 ms while recordings of two seconds before were packed, one slow frame in 15 or 16.
+// A copy released meanwhile is the thread's to free (Pk.reading, Pk.gone).
 #define PACK_MIN (16u << 10)
-#define PACK_MAX (4u << 20)       // larger copies stay whole: packing holds copy_lock shared while it compresses
+#define PACK_MAX (4u << 20)       // larger copies stay whole
 #define PACK_PAGE 4096u
 #define PACK_IDLE_MS 2000u
 #define PACK_SCAN_MS 250u
 enum { PK_LIVE, PK_PACKING, PK_PACKED, PK_KEEP };   // PK_KEEP: did not compress to 70%, stays whole
-typedef struct { uint64_t serial, made_ms, last_ms; size_t alloc; uint8_t *blob; size_t blob_n; int state; } Pk;
+// reading: the packing thread reads the copy's pages without a lock. gone: the copy was released while it did, so the
+// pages and this record are freed by that thread. Both under pack_lock.
+typedef struct { uint64_t serial, made_ms, last_ms; size_t alloc; uint8_t *blob; size_t blob_n; int state, reading, gone; } Pk;
 typedef struct { uint64_t handle, serial; } PkQ;
 static PlatMutex pack_lock = PLAT_MUTEX_INIT;
 static nvn_hmap pk_map = {.klen = 8};   // handle -> Pk of a copy in its own pages
@@ -369,14 +375,17 @@ static void pk_register(uint64_t handle, size_t alloc) {
 }
 
 // Frees a copy (or a clone) of either kind once nothing can reach it: under the exclusive copy_lock, or after
-// release_copies took it out of copy_live (copy_garbage_free, possibly on the reclaim thread). Packing runs only on live
-// copies and holds copy_lock shared while it works, so it is done with this one.
+// release_copies took it out of copy_live (copy_garbage_free, possibly on the reclaim thread). The packing thread may
+// still be reading the pages of one that was live a moment ago: then they are left to it.
 static void copy_free(copy_prefix *pf) {
     uint64_t handle = (uintptr_t)(pf + 1);
     plat_mutex_lock(&pack_lock);
     Pk *k = pk_map.n ? nvn_hm_del(&pk_map, &handle) : NULL;
     if (k && k->state == PK_PACKED) pk_packed--, pk_raw -= k->alloc - PACK_PAGE, pk_blob -= k->blob_n;
+    int left = k && k->reading;
+    if (left) k->gone = 1;
     plat_mutex_unlock(&pack_lock);
+    if (left) return;
     if (!k) {
         free(pf);
         return;
@@ -415,8 +424,10 @@ static void copy_resident(uint64_t handle) {
 // Packs the copy at handle if it is still the queued one, live, idle and not read by a queued submission.
 // Returns 1 when it should go back in the queue (read recently).
 static int pack_one(uint64_t handle, uint64_t serial) {
+    static uint8_t *scratch;   // this thread's own: the compressed bytes before a copy gets a block of their size
+    static size_t scratch_cap;
     int again = 0;
-    plat_mutex_lock_shared(&copy_lock);   // the copy cannot be freed while this runs
+    plat_mutex_lock_shared(&copy_lock);   // the copy cannot be freed between the lookup and `reading`
     copy_prefix *pf = nvn_hm_get(&copy_live, &handle);
     uint64_t replayed = gfx_replayed_submits(), now = plat_now_ms();
     plat_mutex_lock(&pack_lock);
@@ -426,29 +437,40 @@ static int pack_one(uint64_t handle, uint64_t serial) {
                __atomic_load_n(&sync_replays, __ATOMIC_SEQ_CST) > 0))
         go = 0, again = 1;
     uint64_t used = go ? __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) : 0;
-    if (go) k->state = PK_PACKING;
+    if (go) k->state = PK_PACKING, k->reading = 1;
     plat_mutex_unlock(&pack_lock);
-    if (go) {
-        uint8_t *tail = (uint8_t *)pf + PACK_PAGE;
-        size_t n = sizeof *pf + pf->bytes - PACK_PAGE, bound = nvn_copy_pack_bound(n);
-        uint8_t *blob = malloc(bound);
-        size_t z = blob ? nvn_copy_pack(blob, bound, tail, n) : 0;
-        int small = z && z <= n / 10 * 7;
-        plat_mutex_lock(&pack_lock);
-        if (k->state == PK_PACKING && __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) == used && small &&
-            nvn_pack_pages_drop(tail, k->alloc - PACK_PAGE)) {
-            uint8_t *fit = realloc(blob, z);
-            k->blob = fit ? fit : blob, k->blob_n = z, k->state = PK_PACKED;
+    size_t n = go ? sizeof *pf + pf->bytes - PACK_PAGE : 0;
+    plat_mutex_unlock_shared(&copy_lock);
+    if (!go) return again;
+    // No lock from here on: the game records, submits and releases meanwhile.
+    uint8_t *tail = (uint8_t *)pf + PACK_PAGE, *blob = NULL;
+    size_t bound = nvn_copy_pack_bound(n);
+    if (bound > scratch_cap) {
+        free(scratch);
+        scratch = malloc(bound), scratch_cap = scratch ? bound : 0;
+    }
+    size_t z = scratch ? nvn_copy_pack(scratch, scratch_cap, tail, n) : 0;
+    int small = z && z <= n / 10 * 7;
+    if (small && (blob = malloc(z))) memcpy(blob, scratch, z);
+    plat_mutex_lock(&pack_lock);
+    k->reading = 0;
+    int gone = k->gone;   // released meanwhile: copy_free left the pages and the record here
+    if (!gone && k->state == PK_PACKING) {
+        if (blob && __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) == used && nvn_pack_pages_drop(tail, k->alloc - PACK_PAGE)) {
+            k->blob = blob, k->blob_n = z, k->state = PK_PACKED;
             pk_packed++, pk_raw += k->alloc - PACK_PAGE, pk_blob += z, pk_packs++;
             blob = NULL;
-        } else if (k->state == PK_PACKING) {
+        } else {
             k->state = small ? PK_LIVE : PK_KEEP;
             again = small;
         }
-        plat_mutex_unlock(&pack_lock);
-        free(blob);
     }
-    plat_mutex_unlock_shared(&copy_lock);
+    plat_mutex_unlock(&pack_lock);
+    free(blob);
+    if (gone) {
+        nvn_pack_pages_free(pf, k->alloc);
+        free(k);
+    }
     return again;
 }
 
