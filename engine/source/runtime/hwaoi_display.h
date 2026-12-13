@@ -69,6 +69,13 @@ static inline float hwaoi_display_quad_offset(const unsigned out[2], float scale
     return dx > 0.5f ? dx : 0.0f;
 }
 
+// What the game culls with (set hwaoi_wide_cull, page +0x740): the factor on clip x that opens its 16:9 frustum to the
+// output's shape, (16/9) / (w / h): 1 at every 16:9 size, 0.744 at 3440x1440, 0.5 at 5120x1440. Never above 1.
+static inline float hwaoi_display_cull_scale(const unsigned out[2]) {
+    uint64_t game = (uint64_t)out[1] * 16, wide = (uint64_t)out[0] * 9;
+    return wide > game ? (float)((double)game / (double)wide) : 1.0f;
+}
+
 // The scene for the temporal upscaler (HWAOI_TEMPORAL=fsr, HWAOI_FSR_QUALITY): the output divided by 1.5 (quality),
 // 1.7 (balanced) or 2 (performance) on each side, rounded to even sizes (1920x1080: 1280x720, 1130x636, 960x540).
 // Smaller than the output, so the presets' texture pool plan covers it.

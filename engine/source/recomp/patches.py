@@ -21,7 +21,9 @@ the field-of-view factor (runtime/resolution.c res_fov_live, set fov), +0x200..0
 (runtime/ov_input.c battle_table, set hwaoi_battle), +0x220..0x223 the camera's turn rate factor (runtime/ov_input.c
 camera_rate, set hwaoi_camera_speed), +0x400..0x6ff the button guides' label kinds and icon code tables
 (runtime/ov_input.c guide_icons, set hwaoi_guide), +0x700..0x71f the battle HUD's shift to the screen's edges
-(runtime/resolution.c res_hud_live, set hwaoi_hud_edges). A new set takes words outside these.
+(runtime/resolution.c res_hud_live, set hwaoi_hud_edges), +0x740..0x74f the culling's factor on a wider picture
+(runtime/resolution.c wide_cull_page, set hwaoi_wide_cull), +0x750..0x77f the parked panes and the fade
+(wide_panes_page, sets hwaoi_wide_parked and hwaoi_wide_fade). A new set takes words outside these.
 
 The replacement words are lifted at the site's address in place of the original instruction, and the generated C reads
 `if (rt_patch_on[<set>]) { replacement } else { original }`: one byte load and a branch per executed site. Replacement

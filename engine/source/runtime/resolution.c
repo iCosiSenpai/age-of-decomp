@@ -270,6 +270,31 @@ static void fov_view_page(uint8_t *page) {
     memcpy(page + 0xe0, view_factor, sizeof view_factor);
 }
 
+// Set hwaoi_wide_cull: the factor on clip x of the frustum the game culls with, {s, 1, 1, 1} at page +0x740, so that on
+// an output wider than 16:9 what stands at the picture's sides is in view for it too (GitHub #103, #85). At 16:9 the
+// set is off and the original code runs.
+static void wide_cull_page(uint8_t *page, const unsigned out[2]) {
+    float s = hwaoi_display_cull_scale(out), factor[4] = {s, 1.0f, 1.0f, 1.0f};
+    memcpy(page + 0x740, factor, sizeof factor);
+    int set = rt_patch_set("hwaoi_wide_cull");
+    if (s == 1.0f) rt_patch_disable(set);
+    else if (rt_patch_enabled(set)) rt_log("resolution: the game's view widened %.3f times for what it draws", 1.0f / s);
+}
+
+// The 2D layer on a canvas wider than 16:9. Set hwaoi_wide_parked (GitHub #104), page +0x750: the render-target panes
+// the menus keep past the edges of a 16:9 screen move out by half the canvas's extra width. Set hwaoi_wide_fade (GitHub
+// #103), page +0x770: the pane the game fades to black with gets the canvas's width. Both are off at 16:9.
+static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
+    struct { float dx, edge, steep, unused; uint64_t target_class, unused2; uint32_t fade, width; float same, wide; }
+        block = {((float)canvas_w - 1920.0f) * 0.5f, 959.0f, 10000.0f, 0.0f, 0x7002762370ull, 0,
+                 0xd19a5ef1u, 1920, 1.0f, (float)canvas_w / 1920.0f};   // "PIC_fade"
+    memcpy(page + 0x750, &block, sizeof block);
+    if (canvas_w <= 1920) {
+        rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));
+        rt_patch_disable(rt_patch_set("hwaoi_wide_fade"));
+    }
+}
+
 void res_init(void) {
     if (RT_TARGET_HWAOI) {
         int display = rt_patch_set("hwaoi_display");
@@ -351,6 +376,8 @@ void res_init(void) {
             // canvas's extra width (x of both corner pairs; 0 at 16:9)
             float dx = hwaoi_display_quad_offset(size, canvas_scale), quad_offset[4] = {dx, 0.0f, dx, 0.0f};
             memcpy(page + 0xc0, quad_offset, sizeof quad_offset);
+            wide_cull_page(page, size);
+            wide_panes_page(page, canvas_size[0]);
             float fov_factor = 1.0f;   // set fov reads it from the start; res_fov_live writes the setting's factor
             memcpy(page + 60, &fov_factor, sizeof fov_factor);
             fov_view_page(page);
@@ -372,6 +399,8 @@ void res_init(void) {
             memcpy(own_page + 0xb8, &canvas_scale, sizeof canvas_scale);
             float quad_offset[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             memcpy(own_page + 0xc0, quad_offset, sizeof quad_offset);
+            wide_cull_page(own_page, (const unsigned[2]){1920, 1080});
+            wide_panes_page(own_page, 1920);
             float fov_factor = 1.0f;
             memcpy(own_page + 60, &fov_factor, sizeof fov_factor);
             fov_view_page(own_page);
