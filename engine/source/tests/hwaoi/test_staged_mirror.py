@@ -12,7 +12,8 @@ included; at the end guest memory does too. Also: a new mirror starts with zeros
 where nothing was ever written, the chunks are reused and given back, a pool finalized meanwhile gets no bytes and its
 memory is not read any more, a pool that gets no mirror has shadow storage with its bytes in place, one with a partial
 mirror gets that only for an access its pages cannot hold, a mirror given back in the middle of a submission (GitHub #71)
-loses no write of the GPU's, and leaving out any of these rules makes the check fail.
+loses no write of the GPU's, a driver that refuses all new memory for 120 submissions in a row changes nothing, and
+leaving out any of these rules makes the check fail.
 No GPU or game is needed.
 """
 from pathlib import Path
@@ -119,9 +120,12 @@ static Buf bufs[4096];
 static int nbufs = 1, live_chunks;
 static uint8_t *mem_of(VkBuffer b) {CHECK(bufs[(uintptr_t)b].live);return bufs[(uintptr_t)b].at;}
 static VkBuffer new_buf(uint8_t *at, uint64_t size) {CHECK(nbufs<4096);bufs[nbufs]=(Buf){at,size,1};return (VkBuffer)(uintptr_t)nbufs++;}
+static int refusing, refused;            // the driver has no memory for anything new (GitHub #71)
+VkResult vk_mem_refused(VkResult r) {return r;}
 VkResult vmaCreateBuffer(VmaAllocator v, const VkBufferCreateInfo *bi, const VmaAllocationCreateInfo *ai, VkBuffer *b,
                          VmaAllocation *out, VmaAllocationInfo *info) {
  (void)v;CHECK(ai->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT);
+ if(refusing){refused++;return VK_ERROR_OUT_OF_DEVICE_MEMORY;}
  memset(info,0,sizeof *info);info->pMappedData=malloc((size_t)bi->size);CHECK(info->pMappedData);
  *b=new_buf(info->pMappedData,bi->size);*out=(VmaAllocation)(void *)*b;live_chunks++;return VK_SUCCESS;
 }
@@ -165,7 +169,7 @@ static void run(Cmd *c);
 uint64_t vk_upload_flush(int wait) {CHECK(wait && !shadow_held);catch_up();run(&upload);bulk_batches++;return 0;}
 static int waited, settling;
 static void complete(uint64_t upto, int n);
-int vk_sync_fence_wait(uint64_t value, uint64_t ns) {(void)ns;CHECK(value==issued);waited++;if(settling)complete(issued,-1);return 1;}
+int vk_sync_fence_wait(uint64_t value, uint64_t ns) {(void)ns;CHECK(value==issued);waited++;CHECK(!shadow_held);if(settling||refusing)complete(issued,-1);return 1;}
 // ---- the write watch: the pages written since the last submission took them
 static uint8_t dirty[PAGES];
 void mem_thaw(uint64_t a, uint64_t n) {   // what is written right after it: the fence's copy into guest memory
@@ -255,13 +259,14 @@ int main(void) {
   }
   // the submission: its callbacks' place in line, the pages written so far, then the work
   stage_open();CHECK(stage_fence==s);
+  refusing=s>1 && s%300<120;     // whole stretches without new memory: the chunks there are have to do
   Sub *u=&subs[s];
   if(s==1){decide=2;mirror_create(&r);CHECK(r.staged==ST_ON && r.mstate==MS_ON && !r.buf && strstr(last_log,"the mirror alone"));}
   else for(int p=0;p<PAGES;p++)if(dirty[p])dirty[p]=0,range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
   u->want=malloc(BYTES);memcpy(u->want,model,BYTES);
   Notes *notes=calloc(1,sizeof *notes);vk_completion_add(s,notes_cb,notes);
   for(int k=(int)rnd(5);k>0;k--){   // GPU writes into the mirror
-   uint64_t off=rnd(BYTES-1),size=1+rnd(rnd(4) ? 200 : 12000);if(size>BYTES-off)size=BYTES-off;
+   uint64_t off=rnd(BYTES-1),size=1+rnd(refusing ? 3000 : rnd(4) ? 200 : 12000);if(size>BYTES-off)size=BYTES-off;
    uint8_t v=(uint8_t)rnd(256);
    vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};
    range_add(&wbl,&nwbl,&cwbl,&r,off,size);
@@ -278,7 +283,7 @@ int main(void) {
    run(&u->main);settling=1;stage_settle(&r);settling=0;memset(mirror,0xee,BYTES);memcpy(u->want,model,BYTES);
    for(int p=0;p<PAGES;p++)range_add(&pend,&npend,&cpend,&r,(uint64_t)p*4096,4096);
    for(int k=(int)rnd(4);k>0;k--){
-    uint64_t off=rnd(BYTES-1),size=1+rnd(9000);if(size>BYTES-off)size=BYTES-off;uint8_t v=(uint8_t)rnd(256);
+    uint64_t off=rnd(BYTES-1),size=1+rnd(refusing ? 3000 : 9000);if(size>BYTES-off)size=BYTES-off;uint8_t v=(uint8_t)rnd(256);
     vk_mem_gpu_pending((uintptr_t)guest+off,size);notes->n[notes->k++]=(Note){off,size};range_add(&wbl,&nwbl,&cwbl,&r,off,size);
     put(&u->main,(Op){2,VK_NULL_HANDLE,VK_NULL_HANDLE,{0,off,size},v});memset(model+off,v,size);
    }
@@ -289,7 +294,7 @@ int main(void) {
   if(late_job)vk_completion_add(s,stage_done,late_job),late_job=NULL;             // the mutation's order
   if(s>LAG)complete(s-rnd(LAG+1),(int)rnd(8));
  }
- complete(4000,-1);
+ refusing=0;complete(4000,-1);CHECK(refused>100);
  CHECK(given==45 && !nspend && !memcmp(mirror,model,BYTES) && !memcmp(guest,model,BYTES));waited=0;
  CHECK(stage_nidle[0]<=STAGE_KEEP && stage_nidle[1]<=STAGE_KEEP && stage_nidle[0] && stage_nidle[1]);
  CHECK(live_chunks==stage_nidle[0]+stage_nidle[1] && stage_host==(uint64_t)live_chunks*STAGE_CHUNK);   // the big ones went back
