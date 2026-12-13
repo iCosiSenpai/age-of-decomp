@@ -7,7 +7,33 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.4 (unreleased)
+## 0.4.5 (unreleased)
+
+### Graphics
+- Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
+  graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
+  second copy is gone: the card gets the pages the game writes, 10 to 20 MB a frame. With the memory laid out as on
+  Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to @supermahars, whose logs
+  showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. The
+  game itself was not tried on Linux here; its memory code passed its checks on Linux 7.0 with a software graphics card.
+- Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
+  data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
+  chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
+  with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
+  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
+  (#92). Not tried on a Steam Deck.
+- Linux, and cards whose driver refuses to share that block: what the game wrote into a buffer right before the graphics
+  card wrote into the same buffer could get lost. A new test found it; whether it ever showed in the picture is not
+  known.
+
+## 0.4.4 (2026-12-13)
+
+### Can you send me a save from far into the story?
+- I finished the game on my Switch 2 last year and have no way to bring that save to the PC, so I cannot reach the
+  later battles to test them. If your save in Age of Decomp is far ahead, or the story is finished, close the game, open
+  **System → Folders → Saves** in the launcher (`work/saves/hwaoi196608` in the game folder), zip that folder and send
+  it to me on Discord: [icosisenpai](https://discord.com/users/562952705379926026). Please don't attach it to a public
+  issue. I only use it for tests and never share it. Thank you!
 
 ### Ultrawide (21:9 and 32:9)
 - Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
@@ -28,8 +54,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   driver gives the game much less video memory as soon as the whole copy is there, and in the end refuses every request,
   even the smallest. Radeon cards have the small pages again, with which that card played 250,000 frames without one
   refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
-  driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). Thanks to @ApArtGirlBrock (#71).
-  Not tried on a Radeon here.
+  driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). It needs the game built again by
+  this version. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon here.
 - The stop of up to two seconds early in the first fight is gone, on every card that keeps that block in small pages
   (Radeon, 4, 6 and 8 GB cards, GTX 10). The first attack of a certain kind took 1.3 to 3.4 GB of pages for a list of
   triangles of 6 MB, because its length was read from memory that the graphics card had not written yet; it now ends
@@ -41,21 +67,6 @@ logs to find and fix problems: please report what you see, with the newest `game
 - Graphics cards with 8 GB: only the parts of that block the game is using go to video memory, as on 6 GB cards. The
   whole copy left too little for the rest, and NVIDIA's frame generation turned itself off for it. Thanks to two players
   with an RTX 5060 on RecompLauncher (2026-12-07 and 2026-12-12). Not tried on an 8 GB card here.
-- Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
-  graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
-  second copy is gone: the card gets the pages the game writes, 10 to 20 MB a frame. With the memory laid out as on
-  Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to @supermahars, whose logs
-  showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. Not
-  tried on Linux.
-- Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
-  data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
-  chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
-  with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
-  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
-  (#92). Not tried on a Steam Deck.
-- Linux, and cards whose driver refuses to share that block: what the game wrote into a buffer right before the graphics
-  card wrote into the same buffer could get lost. A new test found it; whether it ever showed in the picture is not
-  known.
 - The game no longer starts on a graphics card that cannot run it. On a laptop with an RTX 3050 Ti and an Intel chip it
   took the Intel chip, which lacks a feature the game needs, and stopped with code 70. The chosen card was saved as a
   number in Vulkan's list, and that list can be in another order for the launcher than for the game. The card is now

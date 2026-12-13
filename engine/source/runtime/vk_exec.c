@@ -1019,6 +1019,16 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
 // An allocation was refused: between two commands the whole mirrors go (vk_memory.c "whole mirrors given back"). What the
 // GPU wrote into them is copied back, the part recorded so far goes to the queue and is waited for, and the replay goes on
 // in a new one. 1 when the last command was the one refused, and is to run once more: it left out what it had no memory for.
+// A draw or a dispatch must not have run by then: blending and storage writes would count twice (vk_exec_leave_out). The
+// other commands (copies, clears) write the same bytes again.
+static int runs_again;   // walk: the command being replayed has its second run left
+
+int vk_exec_runs_again(void) { return x_here && runs_again; }
+
+int vk_exec_leave_out(void) {
+    return __builtin_expect(vk_mem_back_wanted(), 0) && vk_mem_refused_yet() && vk_exec_runs_again();
+}
+
 static int give_back(VkExec *ex) {
     int again = vk_mem_refused_here();
     vk_exec_pass_end(ex);
@@ -1026,6 +1036,7 @@ static int give_back(VkExec *ex) {
     ex->recorded += vk_mem_mirror_end(ex->cb, ex->fence);
     ex->cb = vk_sync_split_wait();
     vk_mem_give_back("the driver refused an allocation");
+    vk_mem_refused_here();   // what the end of the pass was refused is no word about the next command
     split_draws = 0;
     part_start = ex->recorded;
     part_t0 = kern_now_ns();
@@ -1047,6 +1058,7 @@ int vk_exec_no_memory(void) {
 static void walk(VkExec *ex, const op_hdr *h, int depth) {
     int twice = 0;
     for (;;) {
+        runs_again = !twice;
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
             rt_fatal("vk: corrupt command record at %p: op %u size %u", (const void *)h, h->op, h->size);
         NvnOpScratch normalized;
@@ -1178,6 +1190,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
             walk(ex, nvn_op_first(handles[i]), 0);
         }
     }
+    runs_again = 0;
     vk_exec_pass_end(ex);
     x_here = 0;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes
