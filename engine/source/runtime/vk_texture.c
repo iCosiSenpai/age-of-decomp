@@ -419,8 +419,9 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     }
     if (!img) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VkResult r = vmaCreateImage(c->vma, &ci, &ai, &img, &e->alloc, NULL);
+        VkResult r = vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &img, &e->alloc, NULL));
         if (r != VK_SUCCESS) {
+            tex_gen_bump(k->addr);   // what a draw now remembers of this slot holds no longer than the draw
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
                         d->format, w, h, depth, d->target, levels, layers);
             free(e);
@@ -647,7 +648,8 @@ static void astc_check(const Tex *e, const uint8_t *raw, const VkAstcRegion *ar,
                (unsigned long long)n_texels, (unsigned long long)n_diff_tex);
 }
 
-// Copies the whole storage into the image (every level and layer the image has).
+// Copies the whole storage into the image (every level and layer the image has). Where there is no staging memory for it
+// and the replay can get some (vk_exec.c give_back), it is left as it is and the next use uploads it.
 static void upload(Tex *e) {
     static volatile int32_t n_bad, n_undecoded;
     const tex_t *t = &e->t;
@@ -676,7 +678,16 @@ static void upload(Tex *e) {
     VkCommandBuffer cb = vk_upload_begin();
     VkBuffer sb, rbuf = VK_NULL_HANDLE;
     VmaAllocation ralloc = NULL;
-    uint8_t *stg = vk_staging(total, &sb, NULL), *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
+    uint8_t *stg = vk_exec_recording_fence() ? vk_staging_try(total, &sb, NULL) : NULL;
+    if (!stg && vk_exec_recording_fence() && vk_mem_back_wanted()) {
+        vk_upload_end();
+        free(ar);
+        free(rg);
+        e->wgen = 0;   // uploaded before: every page counts as written since
+        return;
+    }
+    if (!stg) stg = vk_staging(total, &sb, NULL);
+    uint8_t *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
     k = 0;
     for (uint32_t lv = 0; lv < levels; lv++)
         for (uint32_t ly = 0; ly < layers; ly++, k++) {

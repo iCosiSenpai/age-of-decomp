@@ -89,7 +89,7 @@ static Arena *arena_get(uint64_t need) {
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                            VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
-    VkResult res = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &a->buf, &a->alloc, &info);
+    VkResult res = vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &a->buf, &a->alloc, &info));
     if (res != VK_SUCCESS) {
         rt_log("vk_usnap: arena of %llu bytes failed (%d): this submission binds live memory",
                (unsigned long long)a->size, (int)res);
