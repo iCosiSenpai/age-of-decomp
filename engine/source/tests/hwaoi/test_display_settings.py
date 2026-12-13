@@ -106,7 +106,8 @@ class DisplaySettingsTests(unittest.TestCase):
                                   0xaf3b74})
         self.assertIn(("hwaoi_ui_shapes", "TOTK_UI_SHAPES"), [(name, env) for name, env, _ in table.sets])
         patches_c = (Path(__file__).resolve().parents[2] / "runtime/patches.c").read_text(encoding="utf-8")
-        self.assertIn('canvas_parts[] = {"hwaoi_ui_quads", "hwaoi_ui_shapes", "hwaoi_ui_text"}', patches_c)
+        self.assertIn('canvas_parts[] = {"hwaoi_ui_quads", "hwaoi_ui_shapes", "hwaoi_ui_text",', patches_c)
+        self.assertIn('"hwaoi_wide_parked", "hwaoi_wide_fade"};', patches_c)
         self.assertIn('if (canvas >= 0 && part >= 0 && !rt_patch_on[canvas]) rt_patch_on[part] = 0;', patches_c)
         def adrp_target(pc, word):
             self.assertEqual(word & 0x9f000000, 0x90000000)
@@ -541,6 +542,112 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(anchor_x(0, 640, 1, dx, **minimap), 0.0)        # NULL_minimap_pause: the pause screen's map
         self.assertEqual(anchor_x(750, 50, 1, dx, parent_hash=0x7585dfb3, parent_children=2), 0.0)   # other inouts
 
+    def wide_set(self, name, env, site, original):
+        """A wide-canvas set's words at its site, disassembled; the second word is the adrp to the patch page."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [row[0] for row in table.sets].index(name)
+        self.assertEqual(table.sets[index], (name, env, 1))
+        k, _, word = table.sites["main"][site]
+        self.assertEqual((k, word), (index, original))
+        _, words = table.for_module("main", 0x7000000000)[0x7000000000 + site]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site + 4 * n)]
+        self.assertEqual(len(text), len(words))
+        adrp = next(t for t in text if t.startswith("adrp"))
+        self.assertEqual(int(adrp.split("#")[1], 16), table.page)
+        return table, [t for t in text if t is not adrp]
+
+    def test_wide_culling_opens_only_the_left_and_right_planes(self):
+        """hwaoi_wide_cull (GitHub #103, #85): before each of the six calls that build the game's culling frustum from
+        its scene view's matrix (main+952c44), x1 becomes a copy of the matrix with its clip x scaled by page +0x740."""
+        sites = [0x1e9954c, 0x1e99bb0, 0x1e99f14, 0x1e9a120, 0x1e9a3b4, 0x1eabef4]
+        for site in sites:
+            table, text = self.wide_set("hwaoi_wide_cull", "TOTK_WIDE_CULL", site, 0x53010502)
+            self.assertEqual(text, [
+                "ubfx w2, w8, #1, #1", "ldr q20, [x9, #0x740]", "ldp q16, q17, [x1]", "ldp q18, q19, [x1, #0x20]",
+                "sub x1, sp, #0x40", "fmul v16.4s, v16.4s, v20.4s", "fmul v17.4s, v17.4s, v20.4s",
+                "fmul v18.4s, v18.4s, v20.4s", "fmul v19.4s, v19.4s, v20.4s", "stp q16, q17, [x1]",
+                "stp q18, q19, [x1, #0x20]"])
+        index = [row[0] for row in table.sets].index("hwaoi_wide_cull")
+        self.assertEqual(sorted(off for off, row in table.sites["main"].items() if row[0] == index), sites)
+
+        # main+952c44's planes, outside above 0: left -w - x, right x - w, bottom -w - y, top y - w
+        def outside(point, s, aspect=16 / 9, focal=1 / 0.373885):   # 41 degrees, the battle's
+            x, y, depth = point
+            clip = (s * x * focal / aspect, y * focal, depth)
+            return [-clip[2] - clip[0] > 0, clip[0] - clip[2] > 0, -clip[2] - clip[1] > 0, clip[1] - clip[2] > 0]
+        for width, height, s in ((1920, 1080, 1.0), (3440, 1440, 2560 / 3440), (5120, 1440, 0.5)):
+            edge = width / height * 0.373885   # tan of half the picture's width, at depth 1
+            self.assertFalse(any(outside((0.999 * edge, 0, 1), s)))
+            self.assertTrue(outside((1.001 * edge, 0, 1), s)[1])
+            self.assertTrue(outside((-1.001 * edge, 0, 1), s)[0])
+            self.assertEqual(outside((0, 0.38, 1), s), outside((0, 0.38, 1), 1.0))   # above the picture: as it was
+        source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        self.assertIn("factor[4] = {s, 1.0f, 1.0f, 1.0f};", source)
+        self.assertIn("memcpy(page + 0x740, factor, sizeof factor);", source)
+        self.assertIn("if (s == 1.0f) rt_patch_disable(set);", source)
+
+    def wide_block(self):
+        """runtime/resolution.c wide_panes_page's block at page +0x750, for a canvas width."""
+        import re
+        source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
+        body = source[source.index("static void wide_panes_page("):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("memcpy(page + 0x750, &block, sizeof block);", body)
+        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade"):
+            self.assertIn(f'rt_patch_disable(rt_patch_set("{name}"));', body)
+        row = re.search(r"\{\(\(float\)canvas_w - 1920\.0f\) \* 0\.5f, ([0-9.]+)f, ([0-9.]+)f, 0\.0f, (0x[0-9a-f]+)ull, 0,\s*"
+                        r"(0x[0-9a-f]+)u, (\d+), 1\.0f, \(float\)canvas_w / 1920\.0f\}", body)
+        return [float(row.group(1)), float(row.group(2))] + [int(row.group(n), 0) for n in (3, 4, 5)]
+
+    def test_parked_render_targets_leave_a_wider_canvas(self):
+        """hwaoi_wide_parked (GitHub #104): where a pane's matrix is built, a render-target pane wholly past the 16:9
+        screen's left or right edge moves out by half the canvas's extra width; every other pane keeps its place."""
+        _, text = self.wide_set("hwaoi_wide_parked", "TOTK_WIDE_PARKED", 0xaffe84, 0x1e2e1004)
+        self.assertEqual(text, [
+            "add x11, x11, #0x750", "ldr x9, [x19]", "ldr x12, [x11, #0x10]", "eor x9, x9, x12", "clz x9, x9",
+            "lsr x9, x9, #6", "scvtf s18, w9", "ldr s19, [x11]", "fmul s18, s18, s19", "ldr x12, [x19, #0xe8]",
+            "ldr s16, [x12, #0x30]", "fadd s16, s16, s3", "ldrsh w12, [x19, #0xf0]", "scvtf s17, w12",
+            "fmov s19, #0.50000000", "fmul s17, s17, s19", "ldrb w12, [x19, #0x10c]", "lsr w12, w12, #4", "mov w13, #1",
+            "sub w12, w13, w12", "scvtf s19, w12", "fmadd s16, s19, s17, s16", "ldr s19, [x11, #4]",
+            "fadd s20, s16, s17", "fadd s20, s20, s19", "fsub s21, s16, s17", "fsub s21, s21, s19", "ldr s19, [x11, #8]",
+            "fnmul s20, s20, s19", "fmul s21, s21, s19", "fmov s19, #1.00000000", "fminnm s20, s20, s19",
+            "fminnm s21, s21, s19", "movi d19, #0000000000000000", "fmaxnm s20, s20, s19", "fmaxnm s21, s21, s19",
+            "fsub s21, s21, s20", "fmul s16, s21, s18", "fadd v3.4s, v3.4s, v16.4s", "fmov s4, #1.00000000"])
+        edge, steep, target, _, _ = self.wide_block()
+        self.assertEqual(target, 0x7002762370)
+
+        def moved(x, width, canvas, cls=0x7002762370, origin=1):
+            """those instructions: how far the pane at x of this width, class and own anchor moves."""
+            half = width * 0.5
+            centre = x + (1 - origin) * half
+            left = max(min(-(centre + half + edge) * steep, 1.0), 0.0)
+            right = max(min((centre - half - edge) * steep, 1.0), 0.0)
+            return (right - left) * (1.0 if cls == target else 0.0) * (canvas - 1920) / 2
+        parked = [(-1244, 560), (-1789, 1614), (-1500, 1000), (-1500, 700), (-1420, 900), (-1417, 700), (-1408, 786),
+                  (-1400, 868), (-1400, 736), (-1350, 674), (-1200, 430)]   # the menus' lists, read in the game
+        for canvas in (2560, 2580, 2592, 3840):
+            for x, width in parked:
+                self.assertEqual(moved(x, width, canvas), -(canvas - 1920) / 2)
+                self.assertLessEqual(x + moved(x, width, canvas) + width / 2, -canvas / 2)   # out of the picture
+            self.assertEqual(moved(1244, 560, canvas), (canvas - 1920) / 2)
+            for x, width in ((798, 1500), (-633, 300), (0, 600), (-763, 290), (0, 1920), (950, 200)):
+                self.assertEqual(moved(x, width, canvas), 0.0)      # the button guide, the tabs' glows, shadows
+            self.assertEqual(moved(-1244, 560, canvas, cls=0x7002761c68), 0.0)   # a picture pane there
+        self.assertEqual(moved(-1244, 560, 1920), 0.0)
+
+    def test_the_fade_covers_a_wider_canvas(self):
+        """hwaoi_wide_fade (GitHub #103): the 1920-wide PIC_fade gets the canvas's width, where a pane's own matrix is
+        built (main+affc9c, its scale x in s6); any other name or width keeps its scale."""
+        _, text = self.wide_set("hwaoi_wide_fade", "TOTK_WIDE_FADE", 0xaffc9c, 0x2d5ed666)
+        self.assertEqual(text, [
+            "ldp s6, s21, [x19, #0xf4]", "add x11, x11, #0x770", "ldr w12, [x19, #0xc0]", "ldr w13, [x11]",
+            "eor w12, w12, w13", "ldrh w13, [x19, #0xf0]", "ldr w14, [x11, #4]", "eor w13, w13, w14", "orr w12, w12, w13",
+            "clz w12, w12", "lsr w12, w12, #5", "add x11, x11, #8", "ldr s22, [x11, x12, lsl #2]", "fmul s6, s6, s22"])
+        self.assertEqual(self.wide_block()[3:], [0xd19a5ef1, 1920])
+
     def test_field_of_view_scales_the_angle_where_it_is_read(self):
         # GitHub #21: the camera keeps its vertical view angle at +0x1f1c. Each site keeps the original load, loads the
         # factor (res_fov_live: TOTK_FOV / 100, 1.0 from res_init) into a free register through a scratch register and
@@ -684,6 +791,14 @@ int main(void) {
  unsigned game_window[2]={3840,2160};   // the game's own window adds nothing
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
  assert(hwaoi_display_pool_plan(scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);
+ // what the game culls with: 1 at every 16:9 size, the picture's share of the width beyond it
+ for(unsigned i=0;i<3;i++){assert(hwaoi_display_dimensions(names[i],NULL,output,scene));assert(hwaoi_display_cull_scale(output)==1.0f);}
+ assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));assert(hwaoi_display_cull_scale(output)==1.0f);
+ assert(hwaoi_display_dimensions("2560x1080",NULL,output,scene));assert(hwaoi_display_cull_scale(output)==0.75f);
+ assert(hwaoi_display_dimensions("5120x1440",NULL,output,scene));assert(hwaoi_display_cull_scale(output)==0.5f);
+ assert(hwaoi_display_dimensions("3440x1440",NULL,output,scene));
+ assert(hwaoi_display_cull_scale(output)>0.74418f&&hwaoi_display_cull_scale(output)<0.74419f);
+ scene[0]=3840;scene[1]=2160;
  const char *invalid[]={"","2","yes","+1"};
  for(unsigned i=0;i<4;i++){child=1;parent=2;extra=3;assert(!hwaoi_display_pool_plan(scene,NULL,invalid[i],&child,&parent,&extra));
   assert(child==1&&parent==2&&extra==3);}
