@@ -37,6 +37,7 @@ static VkCtx context;
 VkCtx *vk_ctx(void){return &context;}
 void rt_fatal(const char *fmt,...){va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);fputc('\n',stderr);fflush(stderr);fixture_exit(73);}
 void rt_log(const char *fmt,...){va_list a;va_start(a,fmt);vprintf(fmt,a);va_end(a);putchar('\n');fflush(stdout);}
+VkResult vk_mem_refused(VkResult r){return r;}
 void plat_mutex_lock(PlatMutex *m){(void)m;}
 void plat_mutex_unlock(PlatMutex *m){(void)m;}
 typedef struct {VkDeviceMemory memory;void *map;} Allocation;

@@ -230,6 +230,16 @@ static CbRes *cb_res(VkExec *ex) {
     return cur;
 }
 
+// No memory for a new chunk, and the command that needs it cannot be put off: one of a submission the GPU finishes.
+static int chunk_back(Chunk *c, uint64_t n) {
+    if (n != CHUNK_BYTES || !vk_sync_fence_wait(vk_sync_issued(), 5000000000ull)) return 0;
+    plat_mutex_lock(&spare_lock);
+    int ok = nspare_chunk > 0;
+    if (ok) *c = spare_chunk[--nspare_chunk], c->used = 0;
+    plat_mutex_unlock(&spare_lock);
+    return ok;
+}
+
 static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     CbRes *r = cb_res(ex);
     size = (size + 255) & ~255ull;
@@ -260,9 +270,9 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                       .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo info;
-        VkResult res = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info);
-        if (res != VK_SUCCESS) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
-        c->map = info.pMappedData, c->size = n, c->used = 0;
+        VkResult res = vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info));
+        if (res == VK_SUCCESS) c->map = info.pMappedData, c->size = n, c->used = 0;
+        else if (!chunk_back(c, n)) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
         r->nchunks++;
     }
     *buf = c->buf;
@@ -879,7 +889,7 @@ static VkImageView rgba8_compare_view(VkExec *ex, const VkTexImage *img, const v
         entry = calloc(1, sizeof *entry);
         if (!entry) rt_fatal("vk: out of memory for RGBA8 comparison conversion");
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL) != VK_SUCCESS)
+        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL)) != VK_SUCCESS)
             rt_fatal("vk: D16 comparison image creation failed");
         entry->pub.format = ci.format, entry->pub.type = ci.imageType, entry->pub.view_type = img->view_type;
         entry->pub.width = img->width, entry->pub.height = img->height;
@@ -1381,6 +1391,15 @@ static void texel_views_shutdown(VkCtx *c) {   // the device is idle
     memset(TBV, 0, sizeof TBV);
 }
 
+// The views of a buffer about to go: a new buffer may get its handle.
+void vk_exec_draw_buffer_gone(VkBuffer buf) {
+    for (int i = 0; i < TBV_SLOTS; i++)
+        if (TBV[i].view && TBV[i].buf == buf) {
+            vk_defer_buffer_view(TBV[i].view);
+            memset(&TBV[i], 0, sizeof TBV[i]);
+        }
+}
+
 static VkBufferView texel_view_of(VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkFormat fmt) {
     uint64_t h = ((uint64_t)(uintptr_t)buf * 0x9e3779b97f4a7c15ull) ^ (off * 0xff51afd7ed558ccdull) ^
                  (range * 0xc4ceb9fe1a85ec53ull) ^ (uint64_t)fmt;
@@ -1845,11 +1864,14 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
     if (!guarded) slot = ssbo_slot(r, st, &ubo);
     if (guarded) up = guarded_storage_binding(ex, st, r), b = &up;
     else if (slot >= 0 && slot < 16) b = ubo ? &ex->ubo[st][slot] : &ex->ssbo[st][slot];
-    else if (ubo_ptr_res(r)) up.addr = ubo_ptr(ex, st, r), b = &up;   // size 0: up to the end of the backing
+    else if (ubo_ptr_res(r)) up.addr = ubo_ptr(ex, st, r), b = &up;   // size 0: the block holds the address alone
     if (b) {
         // vk_caps.c: shaders translated for sbuf_align address the buffer from its address rounded down to it.
         uint64_t lead = vk_caps.sbuf_align ? b->addr & (vk_caps.sbuf_align - 1) : 0;
-        if (bind_range(ex, b->addr - lead, b->size ? b->size + lead : 0, align, max, ubo ? VK_MUSE_UBO : VK_MUSE_SSBO,
+        // No size: to the end of the NVNbuffer the address lies in, else (0) to the end of the backing. A guarded
+        // candidate keeps the backing's end: its shader tests the pointer against the range it is given.
+        uint64_t size = b->size || guarded ? b->size : nvn_buffer_reach(b->addr);
+        if (bind_range(ex, b->addr - lead, size ? size + lead : 0, align, max, ubo ? VK_MUSE_UBO : VK_MUSE_SSBO,
                        written, guarded, &bi)) {
             fallback_storage_diag(r, st, written, b->addr - lead, &bi);
             if (written && bi.buffer != VK_NULL_HANDLE) {
@@ -2267,7 +2289,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VkBuffer nb;
         VmaAllocation nm;
-        if (vmaCreateBuffer(c->vma, &bi, &ai, &nb, &nm, NULL) != VK_SUCCESS) return NULL;
+        if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &nb, &nm, NULL)) != VK_SUCCESS) return NULL;
         if (twin_buf) {
             TwinBuf *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
@@ -2295,7 +2317,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &t->img, &t->mem, NULL) != VK_SUCCESS) {
+        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &t->img, &t->mem, NULL)) != VK_SUCCESS) {
             *t = (Twin){0};
             return NULL;
         }
@@ -2912,7 +2934,8 @@ static void bind_vertex_buffers(VkExec *ex) {
         }
         VkMemSpan sp;
         if (!r->address || !vk_mem_resolve(r->address, 1, &sp)) continue;
-        uint64_t n = r->size && r->size < sp.avail ? r->size : sp.avail;
+        uint64_t size = r->size ? r->size : nvn_buffer_reach(r->address);   // 0: to the end of the backing
+        uint64_t n = size && size < sp.avail ? size : sp.avail;
         VK_MEM_USE(sp, n);
         vb[b] = sp.buffer, vo[b] = sp.offset, vsz[b] = n, vcls[b] = sp.cls, vpool[b] = sp.pool;
     }
@@ -3599,9 +3622,11 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
 
-// The bytes an indexed indirect draw likely reads from its index buffer, for a partial mirror (GitHub #74,
-// vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address is its host
-// address) gives the last ones written back, and at least 1 MiB.
+// The bytes an indexed indirect draw likely reads from an index buffer that lies in no NVNbuffer, for a partial mirror
+// (GitHub #74, vk_mem_use_unsized): the GPU may write the arguments, so their guest copy (an imported pool's GPU address
+// is its host address) gives the last ones written back, and at least 1 MiB. Where a compute shader of this submission
+// writes them the guest copy is whatever the memory held before: an attack effect in the training field (Rauru's
+// combos) read 4294967295 indices there, which takes this guess to the end of the pool.
 static uint64_t indirect_index_bytes(const p_draw_idx_ind *d, const VkMemSpan *ip, const VkMemSpan *ib) {
     uint64_t isz = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4, n = 1u << 20;
     if (!ip->alloc && ip->pool) {
@@ -3627,7 +3652,12 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
+    // The count is the GPU's, but the indices end with the game's index buffer at the latest. Up to 0.4.3 the count was
+    // guessed from the arguments' guest copy alone: 3.7 GB on a 4 GB card (GitHub #102), and on an RX 6750 XT 1.3 to 2
+    // GB of useless pages in one go, two frames of a second each early in the first fight (GitHub #71).
+    uint64_t reach = nvn_buffer_reach(d->ibuf);
+    if (reach && reach <= ib.avail) VK_MEM_USE(ib, reach);
+    else VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;
@@ -3636,7 +3666,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     if (!ip.alloc && vk_sync_noting()) vk_sync_note_args(d->ind);
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_BOUND(ip, sizeof(VkDrawIndexedIndirectCommand));
-    VK_MEM_BOUND(ib, 0);   // the count is the GPU's
+    VK_MEM_BOUND(ib, reach);   // 0: a length only the GPU knows
 }
 
 // Non-indexed indirect arguments may be GPU-written. Native Vulkan topologies

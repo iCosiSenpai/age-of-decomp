@@ -78,7 +78,8 @@ def copy_source():
 static tex_t source_tex, destination_tex;
 static VkTexImage images[2];
 static unsigned lookups, pass_ends, barriers, copies, written, warnings;
-static int missing;
+static int missing, no_memory;
+int vk_exec_no_memory(void) {return no_memory;}   // the image is missing because its allocation was refused (GitHub #71)
 static VkImageCopy received;
 static VkExec *execution;
 enum { W_DEPTH_COPY, W_COUNT };
@@ -165,6 +166,7 @@ int main(int argc,char **argv) {
     else if(!strcmp(mode,"layer-count")) {images[0].layers=images[1].layers=2;p.sr.depth=2;}
     else if(!strcmp(mode,"image-format"))images[1].format=VK_FORMAT_D24_UNORM_S8_UINT;
     else if(!strcmp(mode,"missing"))missing=1;
+    else if(!strcmp(mode,"no-memory"))missing=no_memory=1;
     else if(!strcmp(mode,"zero-handle"))images[0].image=VK_NULL_HANDLE;
     else if(!strcmp(mode,"aspect"))images[1].aspect=VK_IMAGE_ASPECT_DEPTH_BIT;
     else if(!strcmp(mode,"3d"))images[0].type=VK_IMAGE_TYPE_3D;
@@ -209,6 +211,10 @@ int main(int argc,char **argv) {
     int handled=copy_depth_stencil(&ex,&p);
     CHECK(!memcmp(&p,&before,sizeof p) && !memcmp(&source_tex,&st,sizeof st) && !memcmp(&destination_tex,&dt,sizeof dt));
     if(!strcmp(mode,"colour")) {CHECK(!handled && !lookups && !copies && !ex.recorded);return 0;}
+    if(!strcmp(mode,"no-memory")) {   // left out, not the game's end: the replay runs it again
+        CHECK(handled && lookups==2 && !pass_ends && !barriers && !warnings && !copies && !written && !ex.recorded);
+        return 0;
+    }
     if(!strcmp(mode,"bound-src") || !strcmp(mode,"bound-dst") || !strcmp(mode,"same-image") ||
        !strcmp(mode,"same-storage") || !strcmp(mode,"overlap") || !strcmp(mode,"reverse-overlap")) {
         CHECK(handled && lookups==2 && pass_ends==1 && barriers==1 && warnings==1);
@@ -259,7 +265,8 @@ class DepthStencilCopyTests(unittest.TestCase):
 
     def test_copy_aspects_ranges_order_and_failures(self):
         good = ("observed", "array", "default-counts", "default-region", "identity-view", "no-view", "adjacent-storage", "colour")
-        good += ("same-image-disjoint", "bound-src", "bound-dst", "same-image", "same-storage", "overlap", "reverse-overlap")
+        good += ("same-image-disjoint", "bound-src", "bound-dst", "same-image", "same-storage", "overlap", "reverse-overlap",
+                 "no-memory")
         bad = ("null-src", "null-dst", "format", "linear", "engine", "mirror", "unknown-flag",
                "mip-32", "mip-255", "mip-end", "mip-range", "layer-base", "layer-range", "view-layer-bound",
                "negative-x", "negative-y", "negative-z", "negative-width", "negative-height", "negative-depth",

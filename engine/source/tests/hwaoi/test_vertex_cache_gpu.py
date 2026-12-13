@@ -185,6 +185,8 @@ void plat_once(PlatOnce *o,void(*fn)(void*),void *arg){(void)o;fn(arg);}
 void plat_rmutex_lock(PlatRMutex *m){(void)m;}
 void plat_rmutex_unlock(PlatRMutex *m){(void)m;}
 static void grow(void **p,int *cap,size_t n){(void)p;(void)cap;(void)n;CHECK(0);}
+static _Thread_local VkResult staging_error;
+int vk_mem_make_room(void){return 0;}
 '''
     main=r'''
  (void)invalid;vmaDestroyAllocator(context.vma);
@@ -225,7 +227,7 @@ static void grow(void **p,int *cap,size_t n){(void)p;(void)cap;(void)n;CHECK(0);
  puts("staging pools: byte equality, burst retirement and large fallback; no validation errors");return 0;
 }
 '''
-    return '#include "platform/platform.h"\n#include "vk_exec.h"\n#undef vkCmdCopyBuffer\n#undef vkCmdPipelineBarrier2\n'+support+constants+extra+function(memory,'void *vk_staging(')+setup+main
+    return '#include "platform/platform.h"\n#include "vk_exec.h"\n#undef vkCmdCopyBuffer\n#undef vkCmdPipelineBarrier2\n'+support+constants+extra+function(memory,'void *vk_staging(')+function(memory,'void *vk_staging_try(')+setup+main
 
 @unittest.skipUnless(aod_toolchain.gpu_fixtures(),'local Vulkan toolchain required')
 class VertexCacheGpuTests(unittest.TestCase):
