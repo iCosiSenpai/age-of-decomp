@@ -35,6 +35,19 @@ logs to find and fix problems: please report what you see, with the newest `game
   it to me on Discord: [icosisenpai](https://discord.com/users/562952705379926026). Please don't attach it to a public
   issue. I only use it for tests and never share it. Thank you!
 
+### Game
+- The picture no longer stops for good while the sound goes on. The game's threads share six console cores, and a
+  thread that waits for one may interrupt the thread that holds it. Windows drops such an interruption without a word
+  when it lands while the other thread is in the middle of a memory fault, and that thread could then never be
+  interrupted again. When it later waited in a loop for the thread that shows the frames, while that one waited for its
+  core, both waited for ever. An interruption is no longer sent in the middle of a fault, and one that gets lost is sent
+  again. With *Thread hand-over* at Off or Light nothing interrupted such a loop at all: now a thread that has waited a
+  tenth of a second does. A test now runs those two threads: with 0.4.3's code they stopped within seconds each time, in
+  the state two players' logs show (an RTX 3070 Laptop and an RX 9070 GRE), and with this version they go on. The
+  game itself was not seen to stop here: if yours still does, please send the new log. Thanks to those two players on
+  RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a long shader build showed the same
+  loop ending as it should (#71).
+
 ### Ultrawide (21:9 and 32:9)
 - Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
   is in view with a 16:9 view of its own, whatever the shape of the picture, so what stood past its 16:9 middle was
@@ -46,6 +59,18 @@ logs to find and fix problems: please report what you see, with the newest `game
   outside the wider one. Thanks to @lustrousdragon for the five screenshots (#104).
 - When the game fades to black, on the way into a scene for example, the sides go dark with the middle. Thanks to
   @lustrousdragon (#103).
+
+### 90 and 120 FPS
+- The story no longer gets stuck at 120 FPS. In the first battle X and Y stopped working and the next scene never came, a
+  boss stayed at 30 % of its health, King Rauru and Queen Sonia stood still at the start of the prologue and ran after
+  Zelda much later. The game counts its time in sixtieths of a second, so at 120 only every second update carries one,
+  and the events of a battle asked at each update whether the battle's clock had just moved: at a steady 120 the answer
+  was yes only in the updates that had nothing to count, so their timers stood still, for minutes at a time. At 90 they
+  ran at half speed. They now count every sixtieth once, at any frame rate. 30 and 60 FPS never had this and play as
+  before.
+- Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
+  reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
+  built again by this version.
 
 ### Graphics
 - Radeon cards: 0.4.3 could stop with code 70 at the start, in the main menu or while a level loaded. It kept a whole
@@ -78,6 +103,10 @@ logs to find and fix problems: please report what you see, with the newest `game
   card says what is missing. Thanks to a player on RecompLauncher (2026-12-06). It needs the game built again by this
   version. Not tried on such a laptop: checked here with an RTX 5070 Ti, an Intel chip and a software card that cannot
   run the game.
+
+### Diagnostics
+- When no frame comes for 20 seconds, the report in the log now begins with who holds each console core and who waits
+  for one, and for how long.
 
 ## 0.4.3 (2026-12-12)
 

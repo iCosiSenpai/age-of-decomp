@@ -68,8 +68,14 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   if its host rip is in lifted code at host depth 0 (not inside a host call or SVC), moves it to `kern_ap_stub`, which
   saves the volatile registers and gives the core up there. A holder of a guest mutex counts at the priority of its
   best waiter, and one inside an SDK spin lock (TLR+0x100 `disable_count`) is not preempted: its interrupt flag is set
-  and the switch happens at SVC 0x36. `TOTK_ASYNC_PREEMPT=2` keeps those two without interrupting. The interruption is
-  Win32 (SuspendThread, SetThreadContext); another host needs a signal handler there, as MacNativeGames has.
+  and the switch happens at SVC 0x36. `TOTK_ASYNC_PREEMPT=2` keeps those two without interrupting; with it and with 0 a
+  holder is still interrupted for a thread that has waited 100 ms. The interruption is SuspendThread and
+  SetThreadContext on Windows, a signal handler on Linux. Windows accepts a new context for a thread whose exception it
+  is dispatching and then drops it: such a thread is left alone and tried again (`plat_intr_stop`), and one found in
+  lifted code although it was sent to the stub is sent again (`ap_try`). Before, one lost redirection left a thread out
+  of reach for the rest of the session, and the next loop that polled without an SVC for a waiter froze the game
+  (`tests/hwaoi/test_preempt_lost_redirect.py`, `test_preempt_producer_freeze.py`). The hang report names who holds and who waits for each virtual core
+  (`kern_cores_report`).
 - Host work gives the core back. Queue submits, presents, GPU waits, shader translation, `nn::fs` calls and NVN memory pool setup run without a core (`NVN_BLOCKING`, `kern_core_away`), as the Switch blocks those threads in IPC, so a thread blocked in the driver or on a file does not hold up guest threads.
 - Spin waits. Loops that only another thread can end (857 in 1.4.3, 864 in 1.2.1, found by `tools/spin_waits.py`, the
   nxnative search) send their back-edges through `rt_spin_gate`, which pauses the core once per pass and hands it to a
