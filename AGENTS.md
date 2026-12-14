@@ -476,10 +476,11 @@ Saves and their copies are never logs: they stay.
 
 Every change a player notices goes into `docs/CHANGELOG.md`, under the coming version, when it is made; the GitHub
 release notes are copied from that section. **Every fix or feature that answers a report names who reported it and
-thanks them**, with the number where there is one: GitHub issues and pull requests as `@login` and `#8` (upstream:
-`Alano6678/hwaoi-recomp#21`), RecompLauncher page reports by the name the page shows, or "a player on RecompLauncher"
-with the date for guests. Only a real GitHub login gets an `@` (it notifies them). Credit upstream authors whose work
-we import the same way.
+thanks them**, with the number where there is one: GitHub names without an `@` (it notifies them; the maintainer,
+2026-12-14: "ringrazia tutti nei changelog (senza taggare)") and `#8` (upstream: `Alano6678/hwaoi-recomp#21`),
+RecompLauncher page reports by the name the page shows, or "a player on RecompLauncher" with the date for guests. A version
+thanks everybody whose report, log or test went into it, also those whose problem needed no change. Credit upstream authors
+whose work we import the same way. Nobody is asked for a save any more (the same day).
 The maintainer has no Linux PC, SteamOS device, AMD Radeon card or PlayStation controller: the README says so, and so
 does every release's notes (`release.py notes` ends them with the changelog's opening *Not tested here* paragraph;
 `test_release_guards.py` keeps it). Fixes for those are made from players' tests and logs: say which were not run here.

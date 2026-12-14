@@ -22,7 +22,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   The same battle at 3840x2160 with DLSS *Quality* on an RTX 5070 Ti: 34 pictures of 50 ms or more in two and a half
   minutes before, the longest 150 ms; none in five and a half minutes now, the longest 30 ms, at 60.0 FPS. One picture is
   still about 12 ms late when a certain attack begins; I am looking into it. The logs of other players show the same
-  stops: thanks to @flo-57 (#105) and @supermahars (#99).
+  stops: thanks to flo-57 (#105) and supermahars (#99).
 - The first time a move or an effect is seen, the game no longer stands still for long while its shaders are made.
   A shader is a small program for the graphics card, and each has to be translated for the PC before the game can draw
   with it. That takes milliseconds, but the wait around it was much longer, up to seconds for each:
@@ -41,14 +41,14 @@ logs to find and fix problems: please report what you see, with the newest `game
     not cover effects drawn at a quarter of a 1920x1080 picture.
 
   Thanks to a player on RecompLauncher with an RX 9070 GRE, whose log showed one picture standing for 22.5 seconds
-  (2026-12-13), and to @lustrousdragon, whose log and video showed the pause at *Resonate* (#129).
+  (2026-12-13), and to lustrousdragon, whose log and video showed the pause at *Resonate* (#129).
 
 ### Graphics
 - With *Performance overlay* on, the game could stop with code 70 a few seconds after
   its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn
   from, sometimes while the graphics card was still reading it. An RX 6750 XT stopped there in two of four starts. That
   memory is now made before the first picture and never taken away while it is in use. The mistake was in every version
-  since 0.4.0. Thanks to @ApArtGirlBrock, whose four logs showed it (#71). I checked it on an NVIDIA card; I have no
+  since 0.4.0. Thanks to ApArtGirlBrock, whose four logs showed it (#71). I checked it on an NVIDIA card; I have no
   Radeon.
 - AMD Radeon cards on a PC with 16 GB of RAM: AMD's driver takes at most 2 GB of memory at a time, so the game shared its
   4.6 GB of graphics data with the card in overlapping pieces, and the overlap made it count as 7.7 GB. A PC with 16 GB
@@ -60,19 +60,19 @@ logs to find and fix problems: please report what you see, with the newest `game
   so: to DLSS the scene was too dark for those copies to matter, and it kept them. It now gets the brightness the game
   itself uses. With *Quality*, *Balanced* and *Performance* the copies were fainter (doubled spears and plants, an outline
   around a head): there DLSS took the picture's colours for another kind than they are. In the cave of the first mission
-  at 5120x1440, DLAA and *Quality* showed them before and show none now; FSR had none there. Thanks to @lustrousdragon,
+  at 5120x1440, DLAA and *Quality* showed them before and show none now; FSR had none there. Thanks to lustrousdragon,
   whose video showed it (#128).
 - Linux: the game needs several GB less RAM. Linux cannot share the game's 4.6 GB block of graphics data with the
   graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
   second copy is gone: the card gets the pages the game writes, about 5 MB a frame in a battle. With the memory laid
-  out as on Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to @supermahars,
+  out as on Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to supermahars,
   whose logs showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. The
   game itself was not tried on Linux here; its memory code passed its checks on Linux 7.0 with a software graphics card.
 - Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
   data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
   chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
   with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
-  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
+  have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to 6633and6633
   (#92). Not tried on a Steam Deck.
 
 ### Setup
@@ -80,7 +80,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   the start of the .nup, so the game played until it needed a file from the missing part and then closed with code 70,
   hours later. The end of the copy is now checked before anything is built, in less than a second on an SSD, and all the
   rest while the game is being built. If something is wrong the setup stops and says so, with how many MB are missing.
-  The game's own message says the same now; it said that the .nup had changed. Thanks to @flo-57, whose game closed at
+  The game's own message says the same now; it said that the .nup had changed. Thanks to flo-57, whose game closed at
   the last hit on Miasgayla: the last 214 MB of the .nup were empty (#105).
 
 ### Ultrawide (21:9 and 32:9)
@@ -90,16 +90,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The map no longer shows at both sides of a shop or of the device dispenser: the sides are black, as beside a movie.
   The game draws the map behind those pictures, where a 16:9 screen never shows it. Seen here in the armoury; my save
   does not reach the dispenser yet, whose picture is handled in the same way.
-- Both need the game to be built again. Thanks to @lustrousdragon for the two screenshots (#104).
+- Both need the game to be built again. Thanks to lustrousdragon for the two screenshots (#104).
 
 ## 0.4.4 (2026-12-13)
-
-### Can you send me a save from far into the story?
-- I finished the game on my Switch 2 last year and have no way to bring that save to the PC, so I cannot reach the
-  later battles to test them. If your save in Age of Decomp is far ahead, or the story is finished, close the game, open
-  **System → Folders → Saves** in the launcher (`work/saves/hwaoi196608` in the game folder), zip that folder and send
-  it to me on Discord: [icosisenpai](https://discord.com/users/562952705379926026). Please don't attach it to a public
-  issue. I only use it for tests and never share it. Thank you!
 
 ### Game
 - The picture no longer stops for good while the sound goes on. The game's threads share six console cores, and a
@@ -111,20 +104,20 @@ logs to find and fix problems: please report what you see, with the newest `game
   tenth of a second does. A test now runs those two threads: with 0.4.3's code they stopped within seconds each time, in
   the state two players' logs show (an RTX 3070 Laptop and an RX 9070 GRE), and with this version they go on. The
   game itself was not seen to stop here: if yours still does, please send the new log. Thanks to those two players on
-  RecompLauncher (2026-12-06 and 2026-12-10), and to @ApArtGirlBrock, whose log of a long shader build showed the same
+  RecompLauncher (2026-12-06 and 2026-12-10), and to ApArtGirlBrock, whose log of a long shader build showed the same
   loop ending as it should (#71).
 
 ### Ultrawide (21:9 and 32:9)
 - Enemies, allies, trees, doors and other objects no longer vanish at the sides of the picture. The game decided what
   is in view with a 16:9 view of its own, whatever the shape of the picture, so what stood past its 16:9 middle was
-  left out; it now decides for the whole picture, at every field of view. Thanks to @lustrousdragon, whose videos
-  showed it at 32:9 (#103), to @The-Gaymer, who saw it at 21:9 with a wide field of view (#85), and to a player on
+  left out; it now decides for the whole picture, at every field of view. Thanks to lustrousdragon, whose videos
+  showed it at 32:9 (#103), to The-Gaymer, who saw it at 21:9 with a wide field of view (#85), and to a player on
   RecompLauncher.
 - Menus no longer show parts of themselves a second time in the left side strip: the tutorials' list, the last row of
   the records and of the gallery, the spoils. The game keeps those parts just outside a 16:9 screen; they are now kept
-  outside the wider one. Thanks to @lustrousdragon for the five screenshots (#104).
+  outside the wider one. Thanks to lustrousdragon for the five screenshots (#104).
 - When the game fades to black, on the way into a scene for example, the sides go dark with the middle. Thanks to
-  @lustrousdragon (#103).
+  lustrousdragon (#103).
 
 ### 90 and 120 FPS
 - The story no longer gets stuck at 120 FPS. In the first battle X and Y stopped working and the next scene never came, a
@@ -139,7 +132,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The duel with the boss who stayed at 30 % goes on again too: it was stuck there for 45 seconds under attack, and went
   on as soon as the fix was switched on. A new game at 120 FPS was played here from the opening to that boss's defeat
   and into the battle after it.
-- Thanks to @PandaChung (#68), @jmancometh777 (#83) and @The-Gaymer (#85), and to the players on RecompLauncher who
+- Thanks to PandaChung (#68), jmancometh777 (#83) and The-Gaymer (#85), and to the players on RecompLauncher who
   reported it on 2026-12-06, 2026-12-11 and 2026-12-12, one of whom showed that it was gone at 60. It needs the game
   built again by this version.
 
@@ -151,12 +144,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   refusing every request, even the smallest. Radeon cards have the small pages again, with which that card played
   300,000 frames without one refusal. The choppy frames came from video memory being taken 128 MB at a time, as the player found out: on AMD's
   driver it is now always 256 MB (*Smaller video memory blocks* changes nothing there). It needs the game built again by
-  this version. Thanks to @ApArtGirlBrock (#71). Not tried on a Radeon here.
+  this version. Thanks to ApArtGirlBrock (#71). Not tried on a Radeon here.
 - The stop of up to two seconds early in the first fight is gone, on every card that keeps that block in small pages
   (Radeon, 4, 6 and 8 GB cards, GTX 10). The first attack of a certain kind took 1.3 to 3.4 GB of pages for a list of
   triangles of 6 MB, because its length was read from memory that the graphics card had not written yet; it now ends
   where the game's list ends, and in a battle the block holds about 250 MB of video memory instead of 2 GB. Thanks to
-  @ApArtGirlBrock (#71) and @bluedart (#102), whose logs show it.
+  ApArtGirlBrock (#71) and bluedart (#102), whose logs show it.
 - A refused memory request no longer ends the game while the whole copy holds gigabytes, on any card: the copy is given
   back, small pages take its place and the command that got no memory runs again. The same happens before anything is
   refused, when video memory or Windows' memory has been nearly used up for a second.
@@ -186,35 +179,35 @@ logs to find and fix problems: please report what you see, with the newest `game
   the first time it opens it, and it checked a movie of several hundred MB whole before the movie could start: 5.8 s
   for one on a Linux player's drive, the picture and the sound stopped meanwhile. Files of 32 MB or more are now
   checked by a thread of their own while the game already reads them; a file that fails still stops the game with the
-  reason. Thanks to @supermahars, whose logs and analysis showed it (#99), and to @ApArtGirlBrock (#71).
+  reason. Thanks to supermahars, whose logs and analysis showed it (#99), and to ApArtGirlBrock (#71).
 - The picture no longer stops for seconds on a 4 GB graphics card when a move's effect reaches the game's large block
   of graphics data. On such a card that block gets a copy in video memory made of small pages; an effect that reached
   more of it than the room for them bound pages until the memory ran out, then dropped the pages it had just bound and
   tried again, at every draw: 3 to 4 s with the game going on behind a still picture. That effect now reads the block
-  where it is at once. Thanks to @bluedart, whose log showed it (#102). Not tried on a 4 GB card here: a test goes
+  where it is at once. Thanks to bluedart, whose log showed it (#102). Not tried on a 4 GB card here: a test goes
   through that case, and a battle with the room set that small on purpose played normally.
 - Radeon graphics cards copy the game's large block of graphics data to video memory whole again, as up to 0.4.1. AMD's
   drivers say they take at most 2 GB at once, so 0.4.2 split the block into parts and gave it a copy of small pages,
   and an RX 6750 XT had about twice as many frames of 50 ms or more, that copy the likely reason. Thanks to
-  @ApArtGirlBrock (#71). Not tried on a Radeon.
+  ApArtGirlBrock (#71). Not tried on a Radeon.
 - A Radeon with 8 GB of RAM no longer stops right after a movie (staging buffer failed). When the driver refuses to
   share the large block with the card, the game keeps its own copy of it, and that copy had filled the 4 GB of system
   memory the driver gives the card; it now leaves room there and goes on in video memory the processor can reach (Smart
-  Access Memory), and the transfer buffers look for room elsewhere before giving up. Thanks to @Maximuslee911 (#93).
+  Access Memory), and the transfer buffers look for room elsewhere before giving up. Thanks to Maximuslee911 (#93).
   Not tried on a Radeon.
 - When Windows' memory is at 95 % of its commit limit or more, Automatic no longer counts on a page file that may
   still grow to make the 4.6 GB copy of the game's graphics data in video memory (that copy is charged to the same
   memory); it reads the data where it is, as the "System memory" choice of *Memory for the game's graphics data*
   does. A PC whose graphics card was lost during that copy, with its memory that full when it stopped, played with
-  "System memory" (@r3nfalcon, #94); whether Automatic now makes that choice there depends on how full the memory
+  "System memory" (r3nfalcon, #94); whether Automatic now makes that choice there depends on how full the memory
   was when the game started, which its log does not show.
 - When a file of the game's data fails its check, it is read again from the drive itself, past the system's file
   cache, and the game says which it was: the .nup differs on the drive (copy it again), the copy the system keeps in
   memory is damaged (restart the PC; if it comes back, test its memory), or one read went wrong (it plays on). Before,
-  the second read came from the same cache and could not tell. Thanks to @flo-57 (#105).
+  the second read came from the same cache and could not tell. Thanks to flo-57 (#105).
 - Steam Deck and other machines in the Automatic memory mode of an integrated graphics chip: a measurement that only
   helps development ran at every frame and took 54 to 70 ms of each one on a Steam Deck; it now runs only when asked
-  for (`trace = perf,mem`). Thanks to @6633and6633 (#92). Not tried on a Steam Deck.
+  for (`trace = perf,mem`). Thanks to 6633and6633 (#92). Not tried on a Steam Deck.
 - The infinite health cheat no longer gives a unit past the end of the battle's list its maximum health (found by this
   version's audit).
 
@@ -232,8 +225,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   "Extract all" leaves out files whose whole path is longer than 260 characters, and the package held the sources of
   the shader translator, which only the developer's PC needs, in deep folders. They are left out now (the translator
   itself and its licence are there), the longest path in the zip went from 159 to 142 characters, and a missing file
-  is named with a hint to extract into a short folder such as `C:\Games\AgeOfDecomp`. Thanks to @iSharKoS (#110), and
-  to @supermahars, who checked the zip for him.
+  is named with a hint to extract into a short folder such as `C:\Games\AgeOfDecomp`. Thanks to iSharKoS (#110), and
+  to supermahars, who checked the zip for him.
 
 ### Sound
 - On headphones and stereo speakers the game is about three times louder, as it should be. The game plays 5.1 sound,
@@ -247,11 +240,11 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Controls
 - The in-game menu's Controls page has the battle button rows the launcher has: Special move, Dodge, Attack, Strong
   attack, Special actions, Block, L and ZR in battle, each on its own button while the menus keep theirs, the same
-  for both players. Thanks to @The-Gaymer (#20).
+  for both players. Thanks to The-Gaymer (#20).
 
 ### Launcher
 - **System → Folders → Mods** opens the game folder's `mods` folder, where fan translations and other mods go as
-  `mods/<mod name>/romfs/…` (mods load from there since 0.4.0, and the README now says how). Thanks to @verter13 for
+  `mods/<mod name>/romfs/…` (mods load from there since 0.4.0, and the README now says how). Thanks to verter13 for
   asking (#109).
 - Stepping through the "Player 2 plays with" row no longer takes the keyboard from player 1 when it passes Keyboard:
   only the Controls page's "Use as player" buttons take a device from the other player. Player 1 no longer offers
@@ -268,8 +261,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   0.4.0's shader translator changed that fingerprint; it now finds it by the game's own name of that shader, which no
   translator change moves. On this PC (RTX 5070 Ti, 2560x1440) DLSS Quality, FSR 3.1 Quality and DLSS frame generation
   2x ran again, and DLSS looks as it did in 0.3.9. FSR 4 needs a Radeon RX 9000 card and was not tried here. It needs
-  the game built again by this version. Thanks to @JiangYunWeiShu, who reported it and checked that 0.3.9 was fine
-  (#82), and to @jmancometh777, whose log showed that FSR did not run either (#83).
+  the game built again by this version. Thanks to JiangYunWeiShu, who reported it and checked that 0.3.9 was fine
+  (#82), and to jmancometh777, whose log showed that FSR did not run either (#83).
 - Fewer long freezes the first time a move or an effect is used after an update or a new graphics driver. The game
   prepares its compute shaders when it loads them, minutes before a battle uses them, but it guessed only one of the
   two ways some of them are used: 11 of the 30 largest, which take the graphics driver up to 8 seconds each, were then
@@ -277,7 +270,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   Both ways are prepared now: of the shaders recorded in play on this PC, all 30 are prepared ahead, 19 before. Checked
   here (RTX 5070 Ti) in a story battle with the driver's cache left out: no compute shader was made at its first use
   any more, and the longest frame went from 22 seconds to a third of a second. Not tried on a Radeon. Thanks to
-  @The-Gaymer (#85) and @jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
+  The-Gaymer (#85) and jmancometh777 (#83), and to a player on RecompLauncher with an RX 9070 (2026-12-04). It needs
   the game built again by this version.
 - For the first battle that stops on NVIDIA's 591 drivers in one compute shader, while 621 plays it (#64): switches
   for a test run, to learn what the old driver does with that shader. In hwaoi.ini, `cs_test = e697777647454fab` (the
@@ -285,13 +278,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   optimiser), `reconverge` (built asking the driver to keep its threads together, VK_KHR_shader_maximal_reconvergence)
   or `skip` (its work left out, a test only), alone or joined with +. Without them nothing changes. Checked here (RTX
   5070 Ti, 621.47) in the training field: each mode runs, and Vulkan's validation found no error with noopt and
-  reconverge together. Thanks to @LeePoseidon for the runs on both drivers (#64).
+  reconverge together. Thanks to LeePoseidon for the runs on both drivers (#64).
 - The 3D picture stayed black, with only the menus and subtitles drawn, when the graphics driver refused to share the
   game's largest block of graphics data (about 5 GB) straight from system memory (seen on an RX 6800 XT with 8 GB of RAM
   and on an Intel Arc B580). The game now keeps its own copy of that block in memory the graphics card can read, and
   keeps the two in step. Checked here (RTX 5070 Ti) by making the driver's refusal happen on purpose: the picture is
   right, and the game runs at 60 frames per second there, as it does in a normal start. Not tried on a Radeon or an Arc.
-  Thanks to @Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
+  Thanks to Maximuslee911 (#93) and to a player on RecompLauncher with an Arc B580 (2026-12-04). It needs the game
   built again by this version.
 - On GeForce GTX 10 cards the game stopped with code 70 a few seconds after the logo: the graphics card was lost. The
   game shared its largest block of graphics data (about 5 GB) with the graphics driver in one piece, and kept its copy
@@ -301,8 +294,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   was lost right before a part of its work where that block is copied into video memory (#94). The block is now shared
   in parts within the driver's limit, and its copy in video memory is made of small pages. Checked here (RTX 5070 Ti,
   whose driver gives no limit, so nothing changes there) with the limit set to 4 GB on purpose, and to much smaller
-  parts: the picture is right, at the same frame rate. Not tried on a GTX 10 card. Thanks to @Water952 (#94) and
-  @RTFerraz (#26). It needs the game built again by this version.
+  parts: the picture is right, at the same frame rate. Not tried on a GTX 10 card. Thanks to Water952 (#94) and
+  RTFerraz (#26). It needs the game built again by this version.
 
 ### Game
 - When a file of the game's data fails its check (SHA-256) the first time it is opened, the game now reads it again
@@ -314,12 +307,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   when the game starts again). The characters of your team, the one you play and your partner, keep all their hearts in
   battle: hits still land and enemies fall as before. Checked here in a story battle among enemies that took hearts
   away with the cheat off: with it on, both characters stayed full for minutes, with either one played, while the
-  enemies were defeated as usual. Thanks to @GiseleLafontaine for the request (#65). It needs the game built again by
+  enemies were defeated as usual. Thanks to GiseleLafontaine for the request (#65). It needs the game built again by
   this version.
 - A third cheat, off by default: Infinite battery (Game settings, in the launcher and in RecompLauncher; it takes effect
   when the game starts again). Placing a Zonai device leaves the battery's cells as they are. Checked here in a story
   battle: with the cheat on, four fire devices placed one after the other left the battery full; with it off, two of
-  them took it from 900 to 542 (three cells are 900). Thanks to @GiseleLafontaine for the request (#65). It needs the
+  them took it from 900 to 542 (three cells are 900). Thanks to GiseleLafontaine for the request (#65). It needs the
   game built again by this version.
 
 ### Controllers
@@ -347,8 +340,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   newest `game-*.log`. It needs a graphics card and driver with Vulkan's sparse buffers (when they are missing, the
   log says "no partial mirror" and the block is read as before). If something looks
   wrong, Memory for the game's graphics data set to System memory goes back to the old way. It needs the game built
-  again by this version. Thanks to @felixchenxxx-sudo, whose analysis in #74 showed the cause, and to
-  @FredericVincent0 (#33, RTX 2060) and @resnato (#66, GTX 1660 SUPER), who reported it.
+  again by this version. Thanks to felixchenxxx-sudo, whose analysis in #74 showed the cause, and to
+  FredericVincent0 (#33, RTX 2060) and resnato (#66, GTX 1660 SUPER), who reported it.
 
 ### Launcher
 - The help of Memory for the game's graphics data says what Automatic does on a card with too little video memory.
@@ -362,13 +355,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   Folder button opens), the layout emulators use, and its files are played in place of the game's own, or added. A mod
   copied from an emulator together with its title ID folder works too. Mods load in name order, the first one keeps a file that two of them change, and the
   game's log lists what each one changes. A mod's `exefs` folder (code patches) is not loaded: the game's code is built
-  on your PC from your .nup. It needs the game built again by this version. Thanks to @tolmaksuper-dev for the
+  on your PC from your .nup. It needs the game built again by this version. Thanks to tolmaksuper-dev for the
   request (#67).
 - A cheat, off by default: Infinite rupees (Game settings, in the launcher and in RecompLauncher). Upgrading weapons,
   buying and the other costs leave your rupees as they are, and the rupees you earn are still added. Right after a
   purchase the forge's counter can still show the price taken, until it reads the rupees again. Checked here at the
   forge: with the cheat on, two weapon upgrades of 400 rupees left the 3164 rupees as they were and selling an alloy
-  then made them 3264; with it off, one upgrade took 400. Thanks to @GiseleLafontaine for the request (#65). It needs
+  then made them 3264; with it off, one upgrade took 400. Thanks to GiseleLafontaine for the request (#65). It needs
   the game built again by this version.
 
 ### Graphics
@@ -379,9 +372,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   light loop, which then never ended. The translator now does what the console's GPU does, so the check stays.
   This was shown with AMD's own shader compiler (from Radeon GPU Analyzer), which compiles the game's lighting shader
   the same way for RX 7000, RX 9000 and Radeon 890M graphics. It was not played on a Radeon here. NVIDIA cards and
-  Linux (RADV) draw the same as before. Thank you @xdrew760x: your step-by-step search through the light types in
-  #55 led straight to it. Thanks also to @hellknight0000, @copy1857 and @maioro (#10), @benkra66 (#16),
-  @spankyjnco (#49), @whiterise93 (#50), @troglol and @jmancometh777 (#54) and the players on RecompLauncher who
+  Linux (RADV) draw the same as before. Thank you xdrew760x: your step-by-step search through the light types in
+  #55 led straight to it. Thanks also to hellknight0000, copy1857 and maioro (#10), benkra66 (#16),
+  spankyjnco (#49), whiterise93 (#50), troglol and jmancometh777 (#54) and the players on RecompLauncher who
   sent logs from their RX 7900, RX 9070 and RX 9060 cards. It needs the game built again by this version, and the
   game's shaders are translated again once after that.
 - RTX 5060 Ti and RTX 5060 Laptop cards with NVIDIA's 591 drivers lost the device (code 70) when the first battle
@@ -392,25 +385,25 @@ logs to find and fix problems: please report what you see, with the newest `game
   a 591 driver here; on this PC's RTX 5070 Ti (driver 621.47) the title screen and a battle in the training field play
   as before. Players with the same cards on drivers 617 and 621 report on RecompLauncher that the game runs, so
   updating the NVIDIA driver is worth doing too.
-  Thanks to @LeePoseidon for the six logs and the test that skipped that one shader (#64), and to @calamitousage for
+  Thanks to LeePoseidon for the six logs and the test that skipped that one shader (#64), and to calamitousage for
   the first report (#45). It needs the game built again by this version.
 - Opening the in-game menu no longer stalls the game and can no longer crash it in AMD's driver. With a game
   resolution chosen in the settings (not Automatic), the menu worked out what Automatic would pick, for its Display
   page, by starting a second, short-lived Vulkan instance beside the game's. It now reads the card the game already uses. The
   log of the crash showed a 1.4 s stall and then the crash in `amdvlk64.dll`, both right after the menu opened. Not
-  run on a Radeon here. Thanks to @ApArtGirlBrock for the log (#71).
+  run on a Radeon here. Thanks to ApArtGirlBrock for the log (#71).
 - The in-game menu gets ready when the game starts, so it should open more often when the graphics card's memory
   fills up later (not yet tried on a card whose memory is really full).
 - If the menu still cannot open, the game keeps running with your controls, and a note says how to try again and what
   frees memory: at the top of the picture when it can be drawn, and in the window's title.
 - After a new window size, the menu keeps its letters when memory is too full to make new ones. Found while following
-  @ApArtGirlBrock's report (#71, thank you); whether this was what closed the game there is not known yet: a log from
+  ApArtGirlBrock's report (#71, thank you); whether this was what closed the game there is not known yet: a log from
   this version will tell.
 - With the graphics card's memory full, the picture no longer switches between two colour looks from frame to frame;
   its colours may look slightly off until memory frees up.
 - With DLSS or DLAA, turning the camera around a character, or a character moving across the picture, no longer leaves
   dark copies of its outline behind it. A character running in the dark still stays solid, as since 0.3.6. Found
-  reproducing @Shiko-Tre's report (#35, thank you) in the first mission's cave; a player on RecompLauncher saw the
+  reproducing Shiko-Tre's report (#35, thank you) in the first mission's cave; a player on RecompLauncher saw the
   trails with DLSS and not with FSR on 2026-11-28 (thank you). Checked in the scene of #35 too, the first scene of a new
   game with the camera circling Zelda: the copies were there before and are gone.
 - In a small window on a screen set to a large scale (1280 × 720 at 200 %), the in-game menu's tabs no longer run
@@ -424,25 +417,25 @@ logs to find and fix problems: please report what you see, with the newest `game
   right, instead of the 16:9 middle. Menus, movies, the world map and the names and markers over units are not
   moved. Middle, the game's way, is the default; a change shows from the next battle, and at 16:9 it changes nothing.
   Checked here in the training field and a story battle at 2560 × 1080, 3440 × 1440 and 5120 × 1440. Thanks to
-  @JiangYunWeiShu for the request (#44). It needs the game built again by this version.
+  JiangYunWeiShu for the request (#44). It needs the game built again by this version.
 
 ### Controllers
 - With the menus confirming with the bottom button (Xbox, PlayStation and other controllers, or Confirm button in
   menus: Bottom button), two places still showed the console's buttons. The Controls panel in the Options put Choose
   beside the right button and Back beside the bottom one, and the Enter hint beside a place on the map showed the
-  right button. Both now show the button that does it. Thanks to @The-Gaymer for the report (#18). It needs the game
+  right button. Both now show the button that does it. Thanks to The-Gaymer for the report (#18). It needs the game
   built again by this version.
 - Battle buttons of their own: Controls has a row for each battle action (dodge, attack, strong attack, special
   move, special actions, block, L and ZR, behind Show advanced options) that moves it to another button in battle
   only, so dodge can be on R while the bottom button still goes back in the menus. The buttons are named where a
   Switch controller has them. The list of hints at the side of the screen, the special actions wheel and the battle
-  HUD's button discs show the button you moved an action to. Thanks to @The-Gaymer for the request (#20). It needs
+  HUD's button discs show the button you moved an action to. Thanks to The-Gaymer for the request (#20). It needs
   the game built again by this version.
 - Camera speed goes up to 300 % in the launcher's Controls and in Age of Decomp's menu in the game: the right stick and
   the mouse turn the camera up to three times as fast. The setting now sets how fast the game turns the camera, at every
   stick position. Below 100 % it is now really that share of the speed: up to 0.3.9 it scaled the stick, and the game
   does not turn the camera until the stick is more than half way, so 60 % turned it far slower than that. Checked here:
-  at 200 % one push of the stick turns the camera as far as two pushes at 100 %. Thanks to @The-Gaymer for the request
+  at 200 % one push of the stick turns the camera as far as two pushes at 100 %. Thanks to The-Gaymer for the request
   (#19). It needs the game built again by this version.
 - The pictures in the game's tutorials show the buttons of the controller you use, or your keys, as the rest of the
   game does. They are screenshots of the game with its button discs in them: the hints under a menu, the item bar's
@@ -467,8 +460,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   the PC. The download is about 60 MB larger. Checked here on a Linux without GTK and WebKitGTK: the window opens and
   the file chooser works; not tried on a Steam Deck here. The window needs glibc 2.35 or newer (Ubuntu 22.04 and newer,
   SteamOS), as the libraries it brings do; on glibc 2.34 (RHEL, Rocky or Alma Linux 9) the AppImage says so instead of
-  opening it and points to RecompLauncher, whose setup and start need only 2.34. Thanks to @zetto32-hash, who reported
-  it (#51), and to @pyromancer5, who confirmed it on 0.3.9.
+  opening it and points to RecompLauncher, whose setup and start need only 2.34. Thanks to zetto32-hash, who reported
+  it (#51), and to pyromancer5, who confirmed it on 0.3.9.
 
 ## 0.3.9 (2026-12-02)
 
@@ -481,7 +474,7 @@ saves.
   HUD and the menus keep their shape and stay in the 16:9 middle, and movies have black bars at the sides, as at 21:9.
   The game drew its picture into a 3840 × 2160 image of its own, too narrow for 5120 pixels; that image is now made as
   wide as the screen. Automatic picks 5120 × 1440 on a screen of that size when a dedicated graphics card has 16 GB.
-  It needs the game built again by this version. Thanks to @ahmadsultan1990 for the request (#8).
+  It needs the game built again by this version. Thanks to ahmadsultan1990 for the request (#8).
 
 ### Graphics
 - The shader translator no longer counts a storage buffer's address from a multiple of 16 bytes on AMD Radeon cards
@@ -494,7 +487,7 @@ saves.
 ### In-game menu
 - Opening the game's menu could end the game in the graphics driver when the menu needed larger buffers for what it
   draws and the card could not give them: the menu then went on with memory it had already given back. Now that frame's
-  menu is left out and the game's log says why. The log @ApArtGirlBrock sent (#71, RX 6750 XT at 1440p, its video
+  menu is left out and the game's log says why. The log ApArtGirlBrock sent (#71, RX 6750 XT at 1440p, its video
   memory full) ends at that place: thank you. Not tested on a Radeon here.
 
 ### Linux and Steam Deck
@@ -511,10 +504,10 @@ saves.
 ### Diagnostics
 - When the graphics card stops answering (code 70), the game now stops at once with the card's report, instead of
   first finishing work the card never did. The log no longer shows "GPU QUADS indirect conversion not written" lines
-  then: they came from the crash, not before it. Found in the logs of @benkra66 (#16) and @LeePoseidon (#64). The
+  then: they came from the crash, not before it. Found in the logs of benkra66 (#16) and LeePoseidon (#64). The
   crashes themselves are still being worked on.
 - GitHub's report forms take the log file in their *Logs* box: drag the `game-*.log` into it. The box turned what was
-  written into a code block, and GitHub takes no files there. Thanks to @ApArtGirlBrock, who said so (#71).
+  written into a code block, and GitHub takes no files there. Thanks to ApArtGirlBrock, who said so (#71).
 
 ## 0.3.8 (2026-12-01)
 
@@ -531,7 +524,7 @@ saves.
   Ultra 7 265K, RTX 5070 Ti, 1080p with DLAA). A story mission played on it at 120, 1440p with DLAA and frame
   generation 6x, drew 48 to 108 frames a second most of the time, 61 in the middle. Two players, bosses and a whole
   playthrough are not tested at them yet: please report what moves at the wrong speed, and where. Setup's
-  *Experimental frame-rate profile* is gone, because every game is built with it now. Asked for by @Duppy316 (#22) and
+  *Experimental frame-rate profile* is gone, because every game is built with it now. Asked for by Duppy316 (#22) and
   by a player on RecompLauncher (2026-11-21): thank you.
 - The processor has about 0.5 ms less to do for each frame of a battle (a larger table of the shaders in use).
 - The game ends when its window is closed, also after a game with NVIDIA's frame generation: it could stay behind in
@@ -543,7 +536,7 @@ saves.
   where that saves 0.4 to 1.4 GiB of memory. Not run on Linux here: please say in a report how it goes.
 - *amiibo settings* in the game's title menu no longer ends the game with code 70. The game asks the console's clock
   whether the day's amiibo may be used, and Age of Decomp did not answer that question. Without an amiibo reader the
-  menu comes back to the title. The log @supermahars sent (#36) ends at the same place of the game: thank you.
+  menu comes back to the title. The log supermahars sent (#36) ends at the same place of the game: thank you.
 - The game needs less of the processor: the thread that prepares the graphics card's work did about 4 ms less a frame in
   a battle on the maintainer's PC (13.8 to 9.4 ms, Windows). Age of Decomp looked up a diagnostic switch in the system's
   environment at every draw; it now reads it once. It helps most where the processor holds the frame rate.
@@ -581,12 +574,12 @@ saves.
   had too many requests from your network, the launcher says to try again in an hour.
 - The performance log can be turned off: *Performance log* in the game's menu (Advanced, Diagnostics) and in the
   launcher's and RecompLauncher's settings (Diagnostics). It stays on by default, because it is what a bug report
-  needs. Before, the launcher always turned it on, and the menu's row was greyed out. Thanks to @sonic-un for the
+  needs. Before, the launcher always turned it on, and the menu's row was greyed out. Thanks to sonic-un for the
   report (#43).
 - The launcher keeps the 10 newest game logs, launch logs and setup logs and removes the older ones. Before, every Play
-  and every setup added one more and none was ever removed. Thanks to @sonic-un (#43).
+  and every setup added one more and none was ever removed. Thanks to sonic-un (#43).
 - The setup's `compiler.log` no longer holds 902 copies of one warning about the memory allocator's header, half of its
-  size. Seen in the log @Shiko-Tre sent (#35).
+  size. Seen in the log Shiko-Tre sent (#35).
 - Two libraries of the launcher updated for their security fixes: cookie 0.18.3 and url 2.5.9.
 
 ### Diagnostics
@@ -619,29 +612,29 @@ keeps your settings and saves.
 
 ### Graphics
 - With DLSS or DLAA, turning the camera around your character no longer leaves see-through copies of it and of the
-  units around it. Thanks to @Shiko-Tre for the report, the logs and the tests (#35).
+  units around it. Thanks to Shiko-Tre for the report, the logs and the tests (#35).
 - The game no longer stops with code 70 after a long session when a texture it had to drop for video memory was drawn
   again. Thanks to a player on RecompLauncher for the crash log (2026-11-27).
 - DLSS and DLAA now keep the image they rendered when NVIDIA Streamline warns that the video memory budget was exceeded.
-  Before, the first warning turned DLSS off for the rest of the session. Thanks to @satoshi-banjiu for the fix and for
+  Before, the first warning turned DLSS off for the rest of the session. Thanks to satoshi-banjiu for the fix and for
   testing it on an RTX 4060 Laptop GPU (#37).
 - At 3840x2160 the Gallery's Music list showed every title mixed with the others. The game draws those titles through
   one texture of its own, and at that size they no longer fit in it. They are now laid out there at the menus' own
-  size and scaled with the rest of the screen. Thanks to @The-Gaymer for the report and the screenshots (#23).
+  size and scaled with the rest of the screen. Thanks to The-Gaymer for the report and the screenshots (#23).
 - Game resolutions for 21:9 screens: 2560 × 1080, 3440 × 1440 and 3840 × 1600. Battles show more of the world at the
   sides, not stretched; the HUD and the menus keep their shape and stay in the 16:9 middle, and movies have black bars
   at the sides. Automatic picks them on a 21:9 screen of that size when a dedicated graphics card has the memory: 12 GB
   for 2560 × 1080, 16 GB for the other two. The window size list has 2560 × 1080 and 3440 × 1440 too. 32:9 screens are
-  not supported yet. Thanks to @ahmadsultan1990 for the request (#8).
+  not supported yet. Thanks to ahmadsultan1990 for the request (#8).
 - Field of view: a new setting (Display in the launcher, Picture in the game's menu) from 70 % to 140 % of the game's
   own view in battle. The names and markers over the units stay on them, and the character model in the Plus menu keeps
-  its size. Thanks to @The-Gaymer for the request (#21).
+  its size. Thanks to The-Gaymer for the request (#21).
 
 ### Diagnostics
 - With *Draw call markers* on, the log of a graphics card that stops answering (code 70) also names the game's compute
   passes, not only its draws, so a crash in one of them is no longer put on the draw before it. When the card stopped
   right after a draw, the log no longer says that draw had finished: it says the crash is in that draw or in what came
-  right after it. For the Radeon crashes reported by @hellknight0000 (#10) and @benkra66 (#16), and @copy1857's runs
+  right after it. For the Radeon crashes reported by hellknight0000 (#10) and benkra66 (#16), and copy1857's runs
   on a Radeon 8060S (#10).
 
 ## 0.3.5 (2026-11-26)
@@ -653,21 +646,21 @@ keeps your settings and saves.
 - With DS4Windows, DSX, Steam Input or another tool that turns a controller into keys or mouse motion, the menus kept
   going back to confirming with the right button and the button pictures to the keyboard's: the keys the tool sent
   together with the pad's own buttons made the game think the keyboard was in use. Keys or mouse motion that come
-  within a quarter of a second of the pad's own input now leave the pad the device in use. Thanks to @The-Gaymer for
+  within a quarter of a second of the pad's own input now leave the pad the device in use. Thanks to The-Gaymer for
   the report and the logs (#18).
 - Rumble and motion controls reach Joy-Cons and a handheld-mode controller too: the game asked for them with the
-  handle of another controller style and got nothing. Thanks to @bdzdq for the report
+  handle of another controller style and got nothing. Thanks to bdzdq for the report
   (Alano6678/hwaoi-recomp#33).
 - A burst of input while the game's own menu is busy no longer loses a button's release, which could leave a button
   held in the menu.
 - New setting *Camera speed* (Controls, in the launcher and in the game's menu): lower it to turn the camera more
   slowly with the right stick and the mouse, down to 60 % of the game's own speed. A camera faster than the game's
-  needs a change in the game itself and is still to come. Thanks to @The-Gaymer for asking (#19).
+  needs a change in the game itself and is still to come. Thanks to The-Gaymer for asking (#19).
 
 ### Launcher
 - The launcher speaks Simplified Chinese too: *System → Language → 简体中文*, or *Automatic* on a Chinese desktop
   (outside Taiwan, Hong Kong and Macau, as the game's own menu decides). The text is drawn with the system's Chinese
-  font. The game's own settings menu (Esc) already had Simplified Chinese. Thanks to @zerocreator0 for asking (#25).
+  font. The game's own settings menu (Esc) already had Simplified Chinese. Thanks to zerocreator0 for asking (#25).
 - Setup makes the temporary folder the compiler writes into when the one the system names does not exist, instead of
   failing with "unable to make temporary file" (RecompLauncher's setup step can name a folder it never made:
   elripalda/RecompLauncher#551).
@@ -679,7 +672,7 @@ keeps your settings and saves.
 - With *Draw call markers* on, the log of a graphics card that stops answering (code 70) also says what came between
   the last draws (a barrier inside the pass, a pass that ended and began again, a QUADS conversion) and which of its
   own targets a draw reads, so one log tells more about a crash. For the Radeon crash in a fight reported by
-  @benkra66 (#16).
+  benkra66 (#16).
 - New diagnostics setting *Draws that read their own picture*: *Restart pass* is a test for Radeon cards whose
   driver stops answering (code 70). If it keeps your game running, please tell us in a report (#16, #10).
 
@@ -698,10 +691,10 @@ keeps your settings and saves. Windows and Linux have the same version and the s
   missing.
 - Looking for your .nup, the launcher also searches the drives Linux mounts in /run/media and /media, such as a Steam
   Deck's SD card.
-- The Linux build follows the model of DKB Recomp's self-contained Linux release (@Lucas-blip-png): LLVM's own
+- The Linux build follows the model of DKB Recomp's self-contained Linux release (Lucas-blip-png): LLVM's own
   compiler and Valve's Steam Runtime 3 SDK, so the game it builds runs on SteamOS and on every distribution since.
-  Thanks to everyone who asked for an AppImage in Alano6678/hwaoi-recomp#14, among them @omegaxis64-pixel and
-  @alucardxs.
+  Thanks to everyone who asked for an AppImage in Alano6678/hwaoi-recomp#14, among them omegaxis64-pixel and
+  alucardxs.
 
 ### Controllers
 - In the launcher, the controller's left and right now move sliders (volumes, render scale and the others): they
@@ -752,11 +745,11 @@ keeps your settings and saves.
   counts the room Windows can still give by enlarging a page file it manages itself. Without the copy the card reads
   that data over PCIe on every draw. New: Performance → Memory for the game's graphics data, among the advanced
   settings: Video memory keeps the copy whatever Windows has free, System memory never makes it. Thanks to
-  @seeep1337 (#15), who sent the log and found that Video memory brings the game back to 30 fps and more.
+  seeep1337 (#15), who sent the log and found that Video memory brings the game back to 30 fps and more.
 
 ### Stability
 - A battle no longer ends with code 70 ("GPU QUADS indirect validation failed") when the graphics card leaves one
-  of the game's quad draws unconverted: that draw is skipped and the log says so. Thanks to @benkra66 (#16), whose
+  of the game's quad draws unconverted: that draw is skipped and the log says so. Thanks to benkra66 (#16), whose
   Radeon RX 9070 XT stopped there while fighting Beta Elite Constructs.
 
 ## 0.2.0 (2026-11-23)
@@ -781,7 +774,7 @@ we do not have.
 
 ### Picture
 - Above 1080p the game's menus, map and movies fill the picture instead of sitting small in the middle. Thanks to a
-  player on RecompLauncher who reported it on 2026-11-19, and to @ripps818, whose work it is
+  player on RecompLauncher who reported it on 2026-11-19, and to ripps818, whose work it is
   (Alano6678/hwaoi-recomp#22).
 - Fullscreen shows the whole picture from the start. Before, the game could open in fullscreen with the picture only
   in the top left corner, or with thin black bands, until F11 was pressed twice. Thanks to kenroark on RecompLauncher,
@@ -795,7 +788,7 @@ we do not have.
 - New: Upscaling (Display) with NVIDIA DLSS next to AMD FSR. Upscaling quality goes from DLAA, which only cleans the
   edges at full resolution, to Quality, Balanced and Performance, which draw the 3D scene smaller and scale it up for
   more speed. DLSS needs an RTX card and NVIDIA's own DLSS file, as DLAA did in 0.1.2; a saved DLAA setting becomes
-  DLSS with DLAA quality. Asked for upstream by @lustrousdragon (Alano6678/hwaoi-recomp#29).
+  DLSS with DLAA quality. Asked for upstream by lustrousdragon (Alano6678/hwaoi-recomp#29).
 - New: Frame generation (Display) on GeForce RTX 40 and 50 cards. NVIDIA DLSS draws extra frames between the game's
   own, from 2x up to 6x: on an RTX 5070 Ti at 1440p the game's 60 frames per second reach the screen as 237 at 4x and
   359 at 6x. A factor your card cannot do is brought down to the highest it can. The game itself still runs at 60,
@@ -806,7 +799,7 @@ we do not have.
   generation. The frame rate overlay shows the frames shown and the ones drawn. A player on RecompLauncher asked for
   more than 60 frames per second on 2026-11-21: this is how far it goes while the game's own speed is tied to 60.
   Thank you.
-- New from upstream, thanks to @ripps818: AMD FSR 3.1 and FSR 4 upscaling (Alano6678/hwaoi-recomp#25), SMAA edge
+- New from upstream, thanks to ripps818: AMD FSR 3.1 and FSR 4 upscaling (Alano6678/hwaoi-recomp#25), SMAA edge
   smoothing (#23) and HDR10 output (#24).
 - New: HDR output is in the launcher and in RecompLauncher too (Picture), with its three brightness values. It was
   only in the game's own menu. It gives an HDR screen an HDR picture, so the desktop's HDR does not dim or wash out
@@ -924,7 +917,7 @@ we do not have.
 ### Game
 - New: Bonuses for other games' saves (Settings → Game). It tells the game you have Age of Calamity and Tears of the
   Kingdom save data, so it gives the bonus items it has for them as the story goes on. On unless you turn it off.
-  Thanks to @Konia1234-Pega for asking (#1).
+  Thanks to Konia1234-Pega for asking (#1).
 - A game folder that has no save yet takes the save of the folder this PC used before: the standalone launcher's game
   folder when you move to RecompLauncher, or the folder you built into until now. It is copied the first time you
   press Play there, and nothing is deleted or overwritten. The copy goes into place only when all of it is there: one
@@ -939,8 +932,8 @@ we do not have.
 - The game no longer stops with code 70 at the start of the main mission Purging the Shadows, about 70% into the story
   ("required NVN2 stage 1 of program 1538 could not be lowered"). Its effect uses four kinds of graphics instructions
   the engine could not translate yet. All 101,235 shaders of the game went through the engine's translation to find
-  every other one like it: 26 more translate now, the ones of that mission among them. Thanks to @seeep1337 (#13), who
-  found the instruction in the shader, and to @DracoBogard, who reported the same stop upstream
+  every other one like it: 26 more translate now, the ones of that mission among them. Thanks to seeep1337 (#13), who
+  found the instruction in the shader, and to DracoBogard, who reported the same stop upstream
   (Alano6678/hwaoi-recomp#27).
 - With NVIDIA DLSS on, the game's log no longer fills with one Streamline error four times a frame ("Cannot have
   undefined format": 220,000 lines and 37 MB in half an hour of play). A Streamline message that repeats is written
@@ -949,10 +942,10 @@ we do not have.
   graphics driver from a thread of their own. With that thread the card could stop answering ("device lost") and the
   game ended with code 70, at start or minutes into play; DKB Recomp, which this engine comes from, saw the same and
   ended it this way. A fault in how that thread passed its work on is closed too: it was found and measured by
-  @tibor-stick in MKW Recomp (adriadam10/mkw-recomp#281). This is not tried on a Radeon here and may not end every
+  tibor-stick in MKW Recomp (adriadam10/mkw-recomp#281). This is not tried on a Radeon here and may not end every
   loss: one tester's RX 9070 XT stopped at the same place with the thread off. Performance → Graphics driver calls on
   their own thread turns it back on for more speed in crowded scenes, or off on any other card. Thanks to
-  @hellknight0000 and @maioro (#10) and to the players on RecompLauncher who sent their reports and logs between
+  hellknight0000 and maioro (#10) and to the players on RecompLauncher who sent their reports and logs between
   2026-11-19 and 2026-11-22.
 - New: Diagnostics → Draw call markers, for a graphics card that stops answering. With it on, the log names the draw
   calls the card was working on, with their shaders: what is needed to find the cause on a card we do not have. Off
@@ -989,11 +982,11 @@ we do not have.
 ### Still being worked on
 Thank you for these reports too:
 - Ultrawide screens (21:9 and 32:9). The game draws everything for a 16:9 screen, so the camera and each part of the
-  picture have to be changed one by one: @ahmadsultan1990 (#8) and a player on RecompLauncher (2026-11-21).
+  picture have to be changed one by one: ahmadsultan1990 (#8) and a player on RecompLauncher (2026-11-21).
 - Code 70 on AMD Radeon cards where this version's change is not enough, like the place in the first battle where an
-  RX 9070 XT stops: @hellknight0000 and @maioro (#10) and players on RecompLauncher. A report made with Diagnostics →
+  RX 9070 XT stops: hellknight0000 and maioro (#10) and players on RecompLauncher. A report made with Diagnostics →
   Draw call markers turned on is what helps most.
-- Code 70 when pressing Play on a Ryzen Z1 Extreme handheld: @Ostarion77 (#12) and a player on RecompLauncher
+- Code 70 when pressing Play on a Ryzen Z1 Extreme handheld: Ostarion77 (#12) and a player on RecompLauncher
   (2026-11-19). This version's change for AMD's own driver applies to its Radeon graphics too; the log of a start with
   this version says whether that was the cause.
 - The enemies' dots missing from the zoomed minimap above 1080p, while the whole-map view shows them. This version
@@ -1036,17 +1029,17 @@ Build the game again once after installing this version. Setup keeps your settin
 - New: NVIDIA DLAA (Display → Anti-aliasing) smooths jagged, shimmering edges at Native 3D resolution on RTX cards. It
   needs NVIDIA's own DLSS file, which Age of Decomp cannot include: the launcher downloads it from NVIDIA once you
   accept NVIDIA's licence, or uses a copy you choose, and RecompLauncher offers it during setup. DLAA is not used in
-  split screen. The setting matches the one in @ripps818's FSR work upstream (Alano6678/hwaoi-recomp#25).
+  split screen. The setting matches the one in ripps818's FSR work upstream (Alano6678/hwaoi-recomp#25).
 - 3D resolution → Console (1080p) now draws the picture the game's own way: a 1600×900 scene that the game's upscaler
   brings to 1080p.
 - A colour profile chosen in the launcher or in RecompLauncher now changes the picture.
 - Frame rate offers 30 and 60 FPS. 90 and 120 sped up the whole game, so a saved 90 or 120 now plays at 60.
 - The Field of view setting is gone: this game version has no field of view patch, so it did nothing.
-- Split screen copes with more depth and stencil copies. Thanks to @Waloumi and everyone who reported the split-screen
+- Split screen copes with more depth and stencil copies. Thanks to Waloumi and everyone who reported the split-screen
   crash upstream (Alano6678/hwaoi-recomp#19).
 
 ### Sound
-- Master volume now changes the game's sound, up to 300%. Thanks to @Scaw14001, who asked for higher volume upstream
+- Master volume now changes the game's sound, up to 300%. Thanks to Scaw14001, who asked for higher volume upstream
   (Alano6678/hwaoi-recomp#17).
 - New: Mute in the background, and Audio buffer for sound that crackles or drops out.
 - The game plays without sound when Windows has no audio output, instead of closing.
@@ -1076,20 +1069,20 @@ Build the game again once after installing this version. Setup keeps your settin
 ### Still being worked on
 Thank you for these reports too:
 - Code 70 on AMD Radeon RX 9070 and RX 9070 XT cards, likely the AMD problem followed upstream
-  (Alano6678/hwaoi-recomp#21): @hellknight0000 (#10) and players on RecompLauncher (2026-11-19 and 2026-11-20).
+  (Alano6678/hwaoi-recomp#21): hellknight0000 (#10) and players on RecompLauncher (2026-11-19 and 2026-11-20).
 - A game that does not start on a Ryzen Z1 Extreme handheld: a player on RecompLauncher (2026-11-19). This version's
   log will help find out why.
 - Player 2 in split screen, who never joins, and then code 70: kenroark on RecompLauncher.
 - Menus and map that shrink to the middle of the screen above 1080p: a player on RecompLauncher (2026-11-19).
-- Ultrawide screens (21:9 and 32:9): @ahmadsultan1990 (#8).
-- The bonuses for Age of Calamity and Tears of the Kingdom save data: @Konia1234-Pega (#1).
+- Ultrawide screens (21:9 and 32:9): ahmadsultan1990 (#8).
+- The bonuses for Age of Calamity and Tears of the Kingdom save data: Konia1234-Pega (#1).
 - A short freeze in the first Sync skill scene: a player on RecompLauncher (2026-11-20), who also wrote that the game
   runs smoothly on an RTX 3080 Ti, as another player did for an RTX 5070.
 
 ## 0.1.1 (2026-11-19)
 - The in-game menu, the game window and the system report show Age of Decomp's own name, and the game shows the same
   version as the launcher.
-- Discrete AMD Radeon RDNA 3 cards (RX 7000) get the Vulkan recorder thread off by default, from @PrimeWalkerVN's pull
+- Discrete AMD Radeon RDNA 3 cards (RX 7000) get the Vulkan recorder thread off by default, from PrimeWalkerVN's pull
   request upstream (Alano6678/hwaoi-recomp#20). Thank you!
 - Updates in System → Updates download without a GitHub account.
 - RecompLauncher: Easy Setup, direct Play and 44 settings.

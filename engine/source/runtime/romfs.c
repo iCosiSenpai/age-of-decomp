@@ -306,8 +306,11 @@ static uint64_t nup_empty_end(void) {
 // 70, with nothing else to go on). It is hashed again: the same wrong bytes twice are what the file holds, a right hash
 // the second time is a read that went wrong once (the drive, its cable or the memory), and a third hash says that the
 // bytes change at every read. The log says which file the bytes came from, the player's .nup or the build's
-// cache.bin (the game's compressed files, unpacked by the setup), and what to do; only the first case plays on.
-static void verify_failed(Entry e, const char *expected, const char *first) {
+// cache.bin (the game's compressed files, unpacked by the setup), and what to do; only the first case plays on, and a
+// damaged movie: the game shows it as far as it goes. A player's copy without its last 214 MB played everywhere but in the
+// film after a boss, where the game ended and the battle with it; the same copy went on in an emulator, which checks
+// nothing (GitHub #105). Returns what entry_verified becomes: 1 right after all, 3 damaged and played on with.
+static int verify_failed(Entry e, const char *expected, const char *first) {
     int cache = e.offset >= ROMFS_NUP_SIZE;
     const char *from = cache ? "the build's cache.bin" : "the .nup";
     char again[65];
@@ -331,7 +334,7 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
         }
         rt_log("RomFS: %s was read right the second time%s: one read of %s returned wrong bytes (the drive, its cable "
                "or the memory); playing on", entry_name(e), direct ? ", from the disk" : "", from);
-        return;
+        return 1;
     }
     if (strcmp(again, first))
         rt_fatal("RomFS entry %s failed SHA-256: every read of it from %s gives other bytes, so the drive, its cable or "
@@ -342,34 +345,46 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
                  entry_name(e));
     // The index's SHA-256 is the .nup's own for this file: the setup did not read the file itself up to 0.4.4.
     uint64_t empty = nup_empty_end();
-    if (empty >= 1 << 20 && e.offset + e.size > ROMFS_NUP_SIZE - empty)
+    int cut = empty >= 1 << 20 && e.offset + e.size > ROMFS_NUP_SIZE - empty;
+    static const uint8_t webm[4] = {0x1a, 0x45, 0xdf, 0xa3};
+    uint8_t head[4];
+    if (e.size > sizeof head && read_at(image, head, sizeof head, e.offset) == sizeof head && !memcmp(head, webm, sizeof head)) {
+        rt_log("RomFS: the movie %s is %s in the .nup; the game plays it as far as it goes. Copy the .nup again from your dump",
+               entry_name(e), cut ? "cut off" : "damaged");
+        return 3;
+    }
+    if (cut)
         rt_fatal("RomFS entry %s failed SHA-256: the .nup was not copied to its end, its last %.0f MB are empty: copy the "
                  ".nup again from your dump", entry_name(e), empty / 1048576.0);
     rt_fatal("RomFS entry %s failed SHA-256: the .nup is damaged at this file (its copy went wrong, or the drive damaged "
              "it): copy the .nup again from your dump", entry_name(e));
+    return 0;
 }
 
-// Hashes entry i and compares it with the index (verify_failed when it differs). Under the entry's stripe lock.
-static void hash_entry(uint64_t i, const char *how) {
+// Hashes entry i and compares it with the index (verify_failed when it differs). Under the entry's stripe lock. Returns
+// what entry_verified becomes.
+static uint8_t hash_entry(uint64_t i, const char *how) {
     Entry e = entry(i);
     char expected[65], actual[65];
     hex32(entry_hashes + i * 32, expected);
     double t0 = now_s();
     sha_range(image, e.offset, e.size, actual, 0);
-    if (strcmp(expected, actual)) verify_failed(e, expected, actual);
+    int state = strcmp(expected, actual) ? verify_failed(e, expected, actual) : 1;
     int64_t ns = (int64_t)((now_s() - t0) * 1e9);
     int64_t total_ns = plat_add64(&verify_ns, ns), total = plat_add64(&verify_bytes, (int64_t)e.size);   // new totals
     int64_t count = plat_add64(&verify_count, 1);
     if (ns >= 100000000)
         rt_log("RomFS: %s of %s (%.1f MiB) took %.0f ms; this run %lld entries, %.2f GiB in %.1f s", how,
                entry_name(e), e.size / 1048576.0, ns / 1e6, (long long)count, total / 1073741824.0, total_ns / 1e9);
+    return (uint8_t)state;
 }
 
 // An entry of VERIFY_ASYNC_MB MiB or more (default 32; TOTK_ROMFS_VERIFY_ASYNC_MB, 0 = none) is hashed by a thread of its
 // own below normal priority, while the game already reads it: its open does not wait. Hashed at its open, a movie of
 // 577 MiB held the thread that opened it for 5.8 s at 95 MiB/s, the picture and the sound with it (GitHub #99, Linux;
 // GitHub #71: 1 s on Windows), the first time each movie played after a build. A wrong hash still ends the game with
-// verify_failed's message, from that thread. entry_verified: 0 not yet, 1 verified, 2 waiting for the thread.
+// verify_failed's message, from that thread. entry_verified: 0 not yet, 1 verified, 2 waiting for the thread, 3 a damaged
+// movie, which the next start looks at again.
 #define VERIFY_QUEUE 256
 static uint64_t vq[VERIFY_QUEUE];
 static unsigned vq_head, vq_tail;
@@ -390,8 +405,8 @@ static void verify_async_main(void *arg) {
         }
         PlatMutex *m = &verify_stripes[i % VERIFY_STRIPES];
         plat_mutex_lock(m);
-        hash_entry(i, "background verification");
-        __atomic_store_n(&entry_verified[i], 1, __ATOMIC_RELEASE);
+        uint8_t state = hash_entry(i, "background verification");
+        __atomic_store_n(&entry_verified[i], state, __ATOMIC_RELEASE);
         plat_mutex_unlock(m);
         verified_save();
     }
@@ -433,8 +448,8 @@ static void verify_entry(uint64_t i, int at_open) {
     plat_mutex_lock(m);
     int fresh = 0;
     if (!entry_verified[i]) {
-        hash_entry(i, "first-open verification");
-        __atomic_store_n(&entry_verified[i], 1, __ATOMIC_RELEASE);
+        uint8_t state = hash_entry(i, "first-open verification");
+        __atomic_store_n(&entry_verified[i], state, __ATOMIC_RELEASE);
         fresh = 1;
     }
     plat_mutex_unlock(m);

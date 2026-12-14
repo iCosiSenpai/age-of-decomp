@@ -28,7 +28,8 @@ from hwaoi_romfs import prepare, romfs_inventory, select_romfs  # noqa: E402
 from hwrecomp.nup import Nup  # noqa: E402
 import romfs_index  # noqa: E402
 
-PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024,
+PAYLOADS = {"movie.bin": bytes.fromhex("1a45dfa3") + b"film" * 5000,   # sorted, as a .nup lists them
+            "raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024,
             "zz.bin": bytes(range(1, 252)) * 12533}   # 3 MiB, uncompressed, the last one in the .nup
 
 # romfs.c reads through fixture_pread (compiled with -Dplat_file_pread=fixture_pread): the platform's own read, then,
@@ -172,6 +173,18 @@ class RomfsVerify(unittest.TestCase):
                       done.stdout)
         done = self.run_fixture("raw.bin")   # a file before the missing part still opens
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_damaged_movie_does_not_end_the_game(self):
+        row = self.rows["movie.bin"]
+        self.assertEqual(row["storage"], "nup")
+        self.damage(self.nup, row["offset"] + 9000)
+        for _ in range(2):   # the next start looks at it again: it is not recorded as right
+            done = self.run_fixture("movie.bin")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("the movie movie.bin is damaged in the .nup; the game plays it as far as it goes", done.stdout)
+            self.assertIn("file movie.bin ", done.stdout)
+        self.damage(self.nup, row["offset"] + 1)   # no movie any more by its first bytes
+        self.assertEqual(self.run_fixture("movie.bin").returncode, 70)
 
     def test_a_changed_cache_says_to_build_again(self):
         row = self.rows["z.bin"]
