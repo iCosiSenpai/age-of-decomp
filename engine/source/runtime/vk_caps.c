@@ -46,6 +46,8 @@ void vk_caps_driver(VkPhysicalDevice p) {
     vk_caps.amd_sc = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(drv.driverInfo, "shader compiler");
     // AMD's own driver, whatever the card's generation (vk_rec.c keeps the recorder thread off there).
     vk_caps.amd_own = vk_caps.amd && drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+    vk_caps.llpc = drv.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+                   (drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(drv.driverInfo, "LLPC"));
     // Its vkGetPipelineCacheData faults while another thread builds a pipeline into the same cache (vk_pipeline.c).
     vk_caps.intel_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
 }
@@ -121,6 +123,11 @@ void vk_caps_init(VkCtx *c) {
     gfx_shader_set_geometry_host(geometry_told);
     gfx_shader_set_demote_host(c->has_demote);
     if (gather) rt_log("vk caps: gather coordinates biased for %u sub-texel bits (TOTK_GATHER_BIAS)", gather);
+
+    // LLPC loses conditions that rest on a word of shared memory (spirv_shared_uniform.h, GitHub #81).
+    vk_caps.shared_uniform = env_u32("TOTK_VK_SHARED_UNIFORM", vk_caps.llpc) && (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                             (sg.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
+    if (vk_caps.shared_uniform) rt_log("vk caps: compute shaders' shared words read once a subgroup (%s)", vk_caps.llpc ? "LLPC" : "TOTK_VK_SHARED_UNIFORM");
 
     char dv[32];
     driver_version(dv, sizeof dv, c->props.vendorID, c->props.driverVersion);

@@ -60,10 +60,12 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int amd_own;                       // an AMD GPU on AMD's own driver (Adrenalin on Windows), both branches: not RADV
+    int llpc;                          // AMD's driver with LLPC as its compiler: RDNA 3 and 4 on Windows, AMDVLK
+    int shared_uniform;                // compute modules go through spirv_shared_uniform.h (llpc; TOTK_VK_SHARED_UNIFORM)
     int intel_win;                     // Intel's Windows driver (igvk64): the pipeline cache copy waits for builds
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, amd_own
+void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, amd_own, llpc
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (TOTK_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature.
@@ -600,7 +602,7 @@ typedef struct VkPipeState {
     ds_st ds;
     uint32_t vattr[16];                    // OP_BIND_VATTR: va_st words; attribute i feeds vertex shader Location i
     vs_st vstream[16];                     // OP_BIND_VSTREAM
-    // Keep the legacy fields above byte-for-byte stable for pipeline-key records.
+    // Keep the legacy fields above byte-for-byte stable for pipeline-key records (and vk_known_list.h).
     const GfxShader *gs;                   // experimental ordinary GS; NULL keeps the existing VS/FS paths
 } VkPipeState;
 void vk_pipe_state_defaults(VkPipeState *s);   // NVN defaults of every state object (shaders and formats left 0)
@@ -648,6 +650,7 @@ VkPipeline vk_pipeline_graphics(const VkPipeState *s, const VkPipeInfo **info);
 VkPipeline vk_pipeline_graphics_async(const VkPipeState *s, const VkPipeInfo **info, int *pending, uint32_t wait_ms);
 // rt_boot calls it unless --shot is given; TOTK_PIPE_SYNC=1 makes it a no-op. Probes never call it.
 void vk_pipeline_async_enable(void);
+void vk_pipeline_known(const VkPipeState *s);   // builds s in the background, for a draw that will come (vk_known.c)
 int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics shaders are translated in the background too
 // Boot prewarm, before the guest runs (rt_boot): loads the shaders pipeline-keys.bin names, translating the ones not
 // cached under the current translator from their stored inputs, and builds every recorded pipeline, on all cores.

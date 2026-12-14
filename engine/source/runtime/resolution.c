@@ -62,7 +62,8 @@ static struct {
 // memory, since the render targets and the texture pool grow with the picture (2560x1440 with DLAA used about
 // 8.4 GiB of video memory on a 16 GiB card). 2560x1440 wants a discrete card with 12 GiB, 3840x2160 one with
 // 16 GiB; a 21:9 or 32:9 screen of a preset's size gets that preset with the memory of the next 16:9 size above its
-// pixel count (2560x1080 as 2560x1440, 3440x1440, 3840x1600 and 5120x1440 as 3840x2160), else what a 16:9 screen of
+// pixel count (2560x1080 as 2560x1440, 3440x1440, 3840x1600 and 5120x1440 as 3840x2160; 5120x2160 wants 24 GiB, and gets
+// 3840x1600, nearly its shape, with 16), else what a 16:9 screen of
 // its height gets; a screen smaller than 1920x1080 gets 1280x720; everything else 1920x1080, the game's own. Found
 // once: the allocations are made at start.
 static const char *auto_output(void) {
@@ -75,6 +76,7 @@ static const char *auto_output(void) {
     int wide21 = screen && ((w == 2560 && h == 1080) || (w == 3440 && h == 1440) || (w == 3840 && h == 1600));
     int wide32 = screen && w == 5120 && h == 1440;
     if (screen && (w < 1920 || h < 1080)) p = "1280x720";
+    else if (screen && w == 5120 && h == 2160 && card && discrete && mib >= 15000) p = mib >= 23000 ? "5120x2160" : "3840x1600";
     else if (wide21 && w == 2560 && card && discrete && mib >= 11000) p = "2560x1080";
     else if (wide21 && w == 3440 && card && discrete && mib >= 15000) p = "3440x1440";
     else if (wide21 && w == 3840 && card && discrete && mib >= 15000) p = "3840x1600";
@@ -157,7 +159,7 @@ uint64_t res_heap_extra_bytes(void) {
             rt_fatal("resolution: invalid HWAoI native output/diagnostic scene preset");
         hwaoi_display_window(out, window);
         if (!hwaoi_display_pool_plan(scene, window, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
-            rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
+            rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..8704");
         return extra;
     }
     return ((res_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull;
@@ -286,7 +288,7 @@ static void wide_cull_page(uint8_t *page, const unsigned out[2]) {
 // The 2D layer on a canvas wider than 16:9. Set hwaoi_wide_parked (GitHub #104), page +0x750: the render-target panes
 // the menus keep past the edges of a 16:9 screen move out by half the canvas's extra width. Set hwaoi_wide_fade (GitHub
 // #103), page +0x770: the pane the game fades to black with gets the canvas's width. Set hwaoi_wide_frame (GitHub #104),
-// page +0x780: the world map's frame stands at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
+// page +0x780 and +0x8c0: the world map's frame and the preparations' bars stand at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
 // map is left out behind a full-screen picture. A pane is known by its name hash. Set hwaoi_wide_onscreen (GitHub
 // #104) takes dx from there: what lies that far past the 16:9 screen counts as on the screen. All are off at 16:9.
 static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
@@ -305,6 +307,14 @@ static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
                0x731798d4u, 0xa7e08fbfu,   // 02_00_worldmap_parts_map_tab_area, NULL_frame_side
                0x9290be5eu, 0};            // NULL_worldmap_size
     memcpy(page + 0x780, &map, sizeof map);
+    // The preparations before a battle: the shade on the left (1584 wide around x = -168) decides the factor. The shade
+    // behind the map's lists is 600 wide from the 16:9 screen's left edge.
+    struct { uint32_t part[8]; float wide, shade, unused[2]; uint32_t left[4]; }
+        ready = {{0x8f0666dau, 0xe0f89d86u, 0x0e614eedu, 0xbf0b258cu,    // PIC_base_header, PIC_base, PIC_bg_btl_preparation, WIN_base_bk
+                  0xafd2ec8au, 0xf5db3c94u, 0xc2b6e189u, 0xa448bf68u},   // PIC_base_green, PIC_base_zonau, PIC_eff_wave_00, _01
+                 ((float)canvas_w * 0.5f - 168.0f) / 792.0f, ((float)canvas_w * 0.5f - 360.0f) / 600.0f, {0.0f, 0.0f},
+                 {0x77ef0219u, 0x77ef0219u, 0x77ef0219u, 0x77ef0219u}};   // PIC_cmn_bg_gra_l
+    memcpy(page + 0x8c0, &ready, sizeof ready);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_fade"));
@@ -329,7 +339,7 @@ void res_init(void) {
             const char *value = output_setting();
             if (!hwaoi_display_dimensions(value, cfg_get("TOTK_SCENE_RES"), size, scene))
                 rt_fatal("resolution: HWAoI OUTPUT_RES=%s unsupported; choose auto, 1280x720, 1920x1080, 2560x1440, "
-                         "3840x2160, 2560x1080, 3440x1440, 3840x1600 or 5120x1440", value);
+                         "3840x2160, 2560x1080, 3440x1440, 3840x1600, 5120x2160 or 5120x1440", value);
             // Temporal upscaling: the scene below the output by HWAOI_FSR_QUALITY, scaled back by FSR in place of the
             // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The pool plan stays the output's
             // (res_heap_extra_bytes), which a smaller scene never exceeds.
@@ -385,7 +395,7 @@ void res_init(void) {
             uint64_t texture_pool, texture_parent, application_extra;
             const char *pool_test = cfg_get("TOTK_DISPLAY_POOL_TEST");
             if (!hwaoi_display_pool_plan(scene, window, pool_test, &texture_pool, &texture_parent, &application_extra))
-                rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..7680");
+                rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..8704");
             if (application_extra && mem_layout()->pool < (UINT64_C(9) << 30) + application_extra)
                 rt_fatal("resolution: enlarged native scene requires a larger application pool; remove the APP_POOL override");
             memcpy(page + 0x98, &texture_pool, sizeof texture_pool);

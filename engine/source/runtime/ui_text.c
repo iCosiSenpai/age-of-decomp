@@ -185,6 +185,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "HDR interface brightness", [UI_MENU_HDR_UI_DESC] = "Brightness of white in this menu and the performance overlay, in nits.",
     [UI_MENU_HDR_NO_SCREEN] = "Turn on HDR for this screen in the system's display settings first.",
     [UI_MENU_NEEDS_HDR] = "Turn on HDR output first.",
+    [UI_MENU_MOVIE_SMOOTH] = "Smoother movies",
+    [UI_MENU_MOVIE_SMOOTH_DESC] = "The story's movies have 30 pictures a second. On: the game makes one more between "
+                                 "each two, so they move as smoothly as the rest at 60 FPS. Their speed and sound stay "
+                                 "the same. Starts with the next movie; does nothing at 30 FPS.",
     [UI_MENU_FPS_LIMIT] = "Target frame rate",
 #if RT_TARGET_HWAOI
     [UI_MENU_FPS_LIMIT_DESC] = "60 FPS is the game's normal speed. 30 FPS saves power. 90 and 120 FPS are experimental and "
@@ -563,6 +567,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "Яркость интерфейса HDR", [UI_MENU_HDR_UI_DESC] = "Яркость белого в этом меню и индикаторе производительности, в нитах.",
     [UI_MENU_HDR_NO_SCREEN] = "Сначала включите HDR для этого экрана в настройках дисплея системы.",
     [UI_MENU_NEEDS_HDR] = "Сначала включите «Вывод HDR».",
+    [UI_MENU_MOVIE_SMOOTH] = "Плавные ролики",
+    [UI_MENU_MOVIE_SMOOTH_DESC] = "В роликах сюжета 30 кадров в секунду. Вкл.: игра создаёт ещё один кадр между каждыми "
+                                 "двумя, и ролики идут так же плавно, как остальная игра при 60 FPS. Скорость и звук не "
+                                 "меняются. Действует со следующего ролика; при 30 FPS ничего не меняет.",
     [UI_MENU_FPS_LIMIT] = "Ограничение частоты кадров",
 #if RT_TARGET_HWAOI
     [UI_MENU_FPS_LIMIT_DESC] = "60 FPS — обычная скорость игры. 30 FPS экономит энергию. 90 и 120 FPS — экспериментальный "
@@ -992,6 +1000,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI_DESC] = "此菜单和性能面板中白色的亮度，单位为尼特。",
     [UI_MENU_HDR_NO_SCREEN] = "请先在系统的显示设置中为此屏幕开启 HDR。",
     [UI_MENU_NEEDS_HDR] = "请先开启“HDR 输出”。",
+    [UI_MENU_MOVIE_SMOOTH] = "更流畅的过场影片",
+    [UI_MENU_MOVIE_SMOOTH_DESC] = "剧情影片每秒 30 帧。开启后，游戏会在每两帧之间生成一帧，使影片像 60 FPS 下的游戏画面一样流畅。影片的速度和声音不变。从下一段影片开始生效；30 FPS "
+                                 "时不起作用。",
     [UI_MENU_FPS_LIMIT] = "目标帧率",
 #if RT_TARGET_HWAOI
     [UI_MENU_FPS_LIMIT_DESC] = "60 FPS 是游戏的正常速度。30 FPS 更省电。90 和 120 FPS 属于实验功能，需要较快的处理器。",
@@ -1497,6 +1508,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_COLOR_SATURATION_DESC] = "Intensità dei colori rispetto al grigio; 100 % non cambia nulla.",
     [UI_MENU_COLOR_GAMMA] = "Gamma",
     [UI_MENU_COLOR_GAMMA_DESC] = "Sotto 1 schiarisce i toni scuri e medi, sopra 1 li scurisce; 1 non cambia nulla.",
+    [UI_MENU_MOVIE_SMOOTH] = "Filmati più fluidi",
+    [UI_MENU_MOVIE_SMOOTH_DESC] = "I filmati della storia hanno 30 immagini al secondo. Attivo: il gioco ne crea una in "
+                                 "più tra ogni coppia, così scorrono fluidi come il resto a 60 FPS. Velocità e audio "
+                                 "restano uguali. Vale dal prossimo filmato; a 30 FPS non fa nulla.",
     [UI_MENU_FPS_LIMIT] = "Frame rate",
 #if RT_TARGET_HWAOI
     [UI_MENU_FPS_LIMIT_DESC] = "60 FPS è la velocità normale del gioco. 30 FPS risparmia energia. 90 e 120 FPS sono "

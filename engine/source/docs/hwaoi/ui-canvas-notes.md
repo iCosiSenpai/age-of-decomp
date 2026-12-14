@@ -170,8 +170,11 @@ Checked on 2026-11-26 (RTX 5070 Ti, a copy of a save each run, 23 runs, no fatal
 - 2560x1440 and 3840x2160 match the shots of 0263011 (mean difference 0.2-1.4).
 - Seen once and not again: the world map zoomed in at 2560x1080, with terrain past its frame.
 
-Not checked: rectangles and lines (`hwaoi_ui_shapes`, the zoomed minimap's dots), which the training field does not
-draw. If the game places them for 1920 as well, they need the same dx.
+Rectangles and lines (`hwaoi_ui_shapes`, the enlarged minimap's dots) need the same dx, as the game places them for 1920
+too: without it the player's and the enemies' dots fell left of the minimap and were clipped away (GitHub #136, seen at
+3440x1440 in mission 2.1 with the left stick's click). Since 0.4.5 the four rectangle sites main+af43d8, af43e8, af43f8
+and af4408 add page +0xc0 (s3, loaded at af43d8) after the scale, and the line site main+af3b74 adds it to both ends' x
+(s17). Right at 3440x1440 and, with `HUD_POSITION=edges`, at 5120x1440; at 16:9 the value is 0.
 
 ## 32:9 output (2026-12-02)
 
@@ -254,6 +257,15 @@ in the running game first showed how it would look. The set does it where a pane
 side moves to the canvas's edge, what is as wide as the screen is drawn as wide as the canvas. Those bars are pictures of
 one strip each (2048 texels, clamped), so they are stretched: 2 times at 32:9, 1.34 at 21:9. The labels, the key
 guide and the cards stay in the 16:9 middle.
+
+**The preparations before a battle (set hwaoi_wide_frame, 2026-12-14, GitHub #104).** Its 3D scene fills a wider picture;
+the bars (`PIC_base_header`, `PIC_base` under `NUL_keyguide`), the shade on the left (`PIC_bg_btl_preparation`, 1584x1080
+around x -168) and the band of a tutorial (`WIN_base_bk`, `PIC_base_green`, `PIC_base_zonau`, `PIC_eff_wave_00`, `_01`,
+at y -240) were made for 1920 units and ended in the picture. They share one factor, the one that brings the shade's left
+edge to the canvas's, and only a pane over 1500 wide gets it: other layouts have small panes of the same names. The same
+bars stand above and below the shops, whose sides stay black. The band itself was not seen here (the finished save has no
+tutorials left); its names and sizes were read in memory. The shade behind the map's lists (`PIC_cmn_bg_gra_l`, 600 wide
+from x -960) drew a line down the map where it began: it now begins at the canvas's edge and ends where it did.
 
 **What counts as on the screen (set hwaoi_wide_onscreen, 2026-12-13, GitHub #104).** The first try lost the map's orange pointer to
 the mission on another layer, which stands beside the strip. It is a marker of its own layout, placed every frame by

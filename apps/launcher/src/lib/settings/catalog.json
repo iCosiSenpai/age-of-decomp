@@ -14,7 +14,7 @@
     {
       "key": "output_res", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Game resolution", "default": "auto",
-      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads.",
+      "help": "The size the game draws its picture in. Automatic takes your screen's size when a dedicated graphics card has the memory for it: 12 GB for 1440p and 2560 × 1080, 16 GB for 4K, 3440 × 1440, 3840 × 1600 and 5120 × 1440, 24 GB for 5120 × 2160. A 21:9 or 32:9 size shows more of the world at the sides, while the menus stay in the 16:9 middle, and the battle HUD too unless HUD position is Edges. A size your card has too little memory for can stop the game while it loads.",
       "tip": "Recommended: Automatic. If the graphics card cannot keep up, use Upscaling before a smaller size.",
       "choices": [
         { "value": "auto", "label": "Automatic" },
@@ -25,6 +25,7 @@
         { "value": "2560x1080", "label": "2560 × 1080 (21:9)" },
         { "value": "3440x1440", "label": "3440 × 1440 (21:9)" },
         { "value": "3840x1600", "label": "3840 × 1600 (21:9)" },
+        { "value": "5120x2160", "label": "5120 × 2160 (21:9)" },
         { "value": "5120x1440", "label": "5120 × 1440 (32:9)" }
       ]
     },
@@ -68,10 +69,15 @@
       ]
     },
     {
+      "key": "movie_smooth", "section": "frame rate", "group": "display", "kind": "toggle",
+      "label": "Smoother movies", "default": "0",
+      "help": "The story's movies have 30 pictures a second. On: the game makes one more between each two, so they move as smoothly as the rest at 60 FPS. Their speed and sound stay the same. Starts with the next movie; does nothing at 30 FPS."
+    },
+    {
       "key": "vk_present", "section": "display", "group": "display", "kind": "choice",
       "label": "Screen sync", "default": "mailbox", "when": { "frame_gen": "off" },
       "help": "How finished frames reach the screen. Fast shows the newest frame without tearing. V-Sync waits for the screen. Off has the least delay and can tear.",
-      "tip": "Recommended: Fast. It does not tear and does not wait for the screen.",
+      "tip": "Recommended: Fast. It does not tear and does not wait for the screen. Where the graphics driver has no Fast, as AMD's on Windows, V-Sync is used.",
       "choices": [
         { "value": "mailbox", "label": "Fast" },
         { "value": "fifo", "label": "V-Sync" },

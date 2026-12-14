@@ -2458,16 +2458,18 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
 // svc_runtime_limit() workers, one per translator child. A job owns copies of the control section and the code, so the
 // guest may free or rewrite its program while the job waits. A key stays in X.waits while its job is queued or running,
 // and for good when the translation failed, so a failing shader is not sent again on every draw.
-// Three queues, the first one that holds a job is served: what a draw or a dispatch asked for, what a recorded command
-// list will ask for when it is replayed (gfx_shader_ahead), and the guesses made when the game registers a program
-// (gfx_shader_prefetch).
-enum { XQ_DEMAND, XQ_AHEAD, XQ_GUESS, XQ_COUNT };
+// Four queues, the first one that holds a job is served: what a draw or a dispatch asked for, what a recorded command
+// list will ask for when it is replayed (gfx_shader_ahead), what real play is known to use (gfx_shader_known), and the
+// guesses made when the game registers a program (gfx_shader_prefetch). The guesses are made for known programs too: the
+// list may know a program only from a dispatch with nothing bound.
+enum { XQ_DEMAND, XQ_AHEAD, XQ_KNOWN, XQ_GUESS, XQ_COUNT };
 
 // The stages of one recorded draw (gfx_shader_ahead), translated by as many workers at once: the one that finishes last
 // hands them to the pipeline side (gfx_shader_ahead_ready).
 typedef struct {
     volatile int32_t left, failed;
     const GfxShader *s[GFX_AHEAD_STAGES];
+    int tag;                                               // gfx_shader_known's, else -1
 } AheadDraw;
 
 typedef struct XJob {
@@ -2538,6 +2540,7 @@ static int also_needed(const GfxShader *s, const GfxShaderAnswers *also, const G
 // (gfx_shader_ahead): it builds their libraries. Weak: builds without them do nothing.
 __attribute__((weak)) void gfx_shader_prefetched(const GfxShader *s, int soon) { (void)s, (void)soon; }
 __attribute__((weak)) void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs) { (void)vs, (void)fs; }
+__attribute__((weak)) void vk_known_made(const GfxShader *vs, const GfxShader *fs, int tag) { (void)vs, (void)fs, (void)tag; }
 
 // Caller holds X.lock.
 static void queue_put(XJob *j) {
@@ -2571,8 +2574,10 @@ static void ahead_stage(AheadDraw *d, int i, const GfxShader *s) {
         else if (t && t->stage == GFX_STAGE_VS) vs = t;
         else if (t && t->stage == GFX_STAGE_FS) fs = t;
     }
+    int tag = d->tag;
     free(d);
-    if (vs || fs) gfx_shader_ahead_ready(vs, fs);
+    if ((vs || fs) && tag >= 0) vk_known_made(vs, fs, tag);
+    else if (vs || fs) gfx_shader_ahead_ready(vs, fs);
 }
 
 static void draws_tell(XDraw *d, const GfxShader *s) {
@@ -2603,7 +2608,7 @@ static void job_free(XJob *j) {
 static void job_run(XJob *j) {
     const GfxShader *s = translate(&j->r, j->stage, j->control, j->code, &j->a);
     alt_put(j->r.code_hash, &j->a, s);
-    if (j->queue == XQ_GUESS && s && j->stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);
+    if (j->queue >= XQ_KNOWN && s && j->stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);
     plat_mutex_lock(&X.lock);
     XDraw *draws = wait_done(j->r.key, !s);
     plat_mutex_unlock(&X.lock);
@@ -2618,7 +2623,7 @@ static void job_run(XJob *j) {
 // Queued jobs of this code that no draw or dispatch asked for are dropped with their wait entries: a request with the
 // real answers is about to translate it, and the queued copy would repeat seconds of work on the backlog.
 static _Thread_local int t_queue;                          // XQ_* of the job get_async_one queues
-static _Thread_local const GfxShaderAnswers *t_also;      // gfx_shader_prefetch's second guess, for the job it queues
+static _Thread_local const GfxShaderAnswers *t_also;      // gfx_shader_prefetch's second guess, until a job has it
 static _Thread_local AheadDraw **t_draw;                  // raw_run's draw: the entry of its shader takes it
 static _Thread_local int t_draw_stage;
 static void drop_prefetched(const uint8_t code_hash[32]) {
@@ -2713,11 +2718,14 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (s) return shader_matches_request(s, &r) ? (plat_inc64(&n_hits), s) : fail("cached stage contract differs from request", NULL);
     plat_mutex_lock_shared(&X.lock);
     XWait *w = *wait_slot(r.key);
-    int failed = w && w->failed, join = w && !failed && (t_draw || (w->job && w->job->queue > t_queue));
+    int failed = w && w->failed, join = w && !failed && (t_draw || t_also || (w->job && w->job->queue > t_queue));
     plat_mutex_unlock_shared(&X.lock);
     if (join) {
         plat_mutex_lock(&X.lock);
-        if ((w = *wait_slot(r.key))) wait_join(w), failed = w->failed;
+        if ((w = *wait_slot(r.key))) {
+            wait_join(w), failed = w->failed;
+            if (t_also && w->job && !w->job->has_also) w->job->also = *t_also, w->job->has_also = 1, t_also = NULL;
+        }
         plat_mutex_unlock(&X.lock);
         if (!w && (s = mem_find(r.key))) return plat_inc64(&n_hits), s;   // it came in between
     }
@@ -2740,8 +2748,8 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (queued) {
         memcpy(ctl, control, CONTROL_SIZE), memcpy(cd, code, r.length);
         *j = (XJob){.stage = stage, .r = r, .control = ctl, .code = cd, .a = *a, .queue = t_queue,
-                    .has_also = t_queue == XQ_GUESS && t_also};
-        if (j->has_also) j->also = *t_also;
+                    .has_also = t_also != NULL};
+        if (j->has_also) j->also = *t_also, t_also = NULL;
         j->r.c1 = cd + (r.length - r.c1_len);
         memcpy(e->key, r.key, 32);
         e->job = j, *slot = e;
@@ -2805,10 +2813,11 @@ int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, 
     const GfxShaderAnswers *was_also = t_also;
     t_queue = XQ_GUESS, t_also = also;
     const GfxShader *s = get_async_one(r, stage, control, code, a, &pending);
+    int left = pending && t_also;                          // a worker has the first one in hand already (vk_known.c's job)
     t_queue = was, t_also = was_also;
     alt_put(r.code_hash, a, s);
     if (s && stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);   // already translated: its pipeline can be built now
-    if (also_needed(s, also, a)) pending |= gfx_shader_prefetch(stage, control, code, code_size, also, NULL);
+    if (left || also_needed(s, also, a)) pending |= gfx_shader_prefetch(stage, control, code, code_size, also, NULL);
     return pending;
 }
 
@@ -2827,7 +2836,7 @@ static void raw_run(XJob *j) {
                 j->a.local[k] = (uint16_t)(l ? l : 1);
             }
         if (req_init(&r, j->stage, ctl, code, length, NULL, &j->a)) {
-            t_queue = XQ_AHEAD, t_draw = &j->draw, t_draw_stage = j->draw_stage;
+            t_queue = j->queue, t_draw = &j->draw, t_draw_stage = j->draw_stage;
             const GfxShader *s = get_async_one(r, j->stage, ctl, code, &j->a, &pending);
             t_queue = XQ_DEMAND, t_draw = NULL;
             if (s) alt_put(r.code_hash, &j->a, s), ahead_stage(j->draw, j->draw_stage, s), j->draw = NULL;
@@ -2836,9 +2845,9 @@ static void raw_run(XJob *j) {
     job_free(j);
 }
 
-void gfx_shader_ahead(GfxAheadStage *st, int n) {
+static void raw_queue(GfxAheadStage *st, int n, int queue, int tag) {
     AheadDraw *d = n > 0 && n <= GFX_AHEAD_STAGES ? calloc(1, sizeof *d) : NULL;
-    if (d) d->left = n;
+    if (d) d->left = n, d->tag = tag;
     for (int i = 0; i < n; i++) {
         XJob *j = d ? calloc(1, sizeof *j) : NULL;
         if (!j) {
@@ -2847,13 +2856,26 @@ void gfx_shader_ahead(GfxAheadStage *st, int n) {
             continue;
         }
         *j = (XJob){.stage = st[i].stage, .control = st[i].control, .code = st[i].code, .a = st[i].a,
-                    .queue = XQ_AHEAD, .raw = 1, .draw = d, .draw_stage = i};
+                    .queue = queue, .raw = 1, .draw = d, .draw_stage = i};
         plat_mutex_lock(&X.lock);
         int run = workers_run();
         if (run) queue_put(j), plat_cond_signal(&X.work);
         plat_mutex_unlock(&X.lock);
         if (!run) job_free(j);
     }
+}
+
+void gfx_shader_ahead(GfxAheadStage *st, int n) { raw_queue(st, n, XQ_AHEAD, -1); }
+void gfx_shader_known(GfxAheadStage *st, int n, int tag) { raw_queue(st, n, XQ_KNOWN, tag); }
+
+_Static_assert(GFX_ANSWERS_PACKED == GS_ANS_PACKED, "the recorded answers' size");
+void gfx_shader_answers_unpack(const uint8_t packed[GFX_ANSWERS_PACKED], GfxShaderAnswers *a) { unpack_geometry_answers(packed, a); }
+
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, uint8_t out[32]) {
+    Req r;
+    if (!req_init(&r, stage, control, code, code_size, NULL, NULL)) return 0;
+    memcpy(out, r.code_hash, 32);
+    return 1;
 }
 
 uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }

@@ -485,6 +485,7 @@ static void dummies_init(void) {
     for (int i = 0; i < DV_COUNT; i++)
         make_dummy(i, VK_FORMAT_R8G8B8A8_UNORM, &Z.img[i].image, &Z.img[i].alloc, &Z.img[i].view, &Z.img[i].sview);
     Z.ready = 1;
+    vk_quad_warm();   // the first drawing of the run: the converter is there before a battle needs it
 }
 
 static void twins_release(VkCtx *c);

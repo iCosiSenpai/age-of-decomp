@@ -20,7 +20,11 @@
 // Pacing: the game shows one decoded frame per game frame, which plays a 30 fps movie at 30 fps only at 30 fps. So
 // decoded frames are handed over when their presentation time is due, counted from the first frame (movie_tick, at every
 // present on the presenting guest thread), at most one per present. When the game falls behind, a frame more than 1.5
-// periods late is dropped if the next one is due too, so the picture keeps time with the movie's sound.
+// periods late is dropped if the next one is due too, so the picture keeps time with the movie's sound. Not while the
+// game still has pictures of its own to show: HWAoI's player takes as many as it gets, shows each at its time and starts
+// seconds after its first, so by this count every one is late and every second one of MOVIE_SMOOTH's would go.
+// MOVIE_SMOOTH=1 (GitHub #36): a picture made halfway between each two (movie_smooth.c) is handed over between them, so
+// a 30 fps movie moves at 60. The worker makes it when it has decoded the second one, which is well before it is due.
 // TOTK_MOVIE_PACE=0 hands every decoded frame over at the next present; TOTK_MOVIE_HOST=0 leaves every decoder to the
 // library (which aborts at the first movie).
 #include <emmintrin.h>
@@ -34,9 +38,10 @@
 #include "cfg.h"
 #include "host.h"
 #include "movie.h"
+#include "movie_smooth.h"
 #include "platform/platform.h"
 
-enum { IN_BUFS = 4, IN_CAP = 2 << 20, OUT_BUFS = 8, MAX_MOVIES = 16, VPX_THREADS = 4 };
+enum { IN_BUFS = 4, IN_CAP = 2 << 20, OUT_BUFS = 8, OUT_MAX = 12, MAX_MOVIES = 16, VPX_THREADS = 4, SMOOTH_THREADS = 4 };   // OUT_MAX: with pictures in between
 enum { ST_OK = 0, ST_ERROR = 0x1000, ST_NULL = 0x100b, ST_NO_OUTPUT = 0x100e, ST_NO_INPUT = 0x1011,
        ST_UNSUPPORTED = 0x2001, ST_NOT_CONFIGURED = 0x2002 };
 
@@ -64,20 +69,26 @@ typedef struct {
     int in_free[IN_BUFS], nin_free;
     Pending pending[IN_BUFS];                // sent, not decoded yet (the worker takes them in order)
     int npending;
-    uint8_t *out[OUT_BUFS];                  // NV12 frames
-    int out_bytes[OUT_BUFS], out_held[OUT_BUFS];
-    Ready decoded[OUT_BUFS];                 // decoded, not due yet
+    int nout;                                // OUT_BUFS, or OUT_MAX with smooth
+    uint8_t *out[OUT_MAX];                   // NV12 frames
+    int out_bytes[OUT_MAX], out_held[OUT_MAX];
+    Ready decoded[OUT_MAX];                  // decoded, not due yet
     int ndecoded;
-    Ready ready[OUT_BUFS];                   // handed over: AcquireOutputBufferIndex returns these
+    Ready ready[OUT_MAX];                    // handed over: AcquireOutputBufferIndex returns these
     int nready;
     unsigned owed;                           // events to signal on the next guest thread (bit per MOVIE_EV_*)
     uint64_t t0;                             // host time of the first frame handed over (pacing)
     int64_t pts0;                            // its presentation time (us)
+    MovieSmooth *smooth;                     // NULL: the pictures as they are. The worker's while busy, as vpx is
+    int smooth_fresh;                        // its last picture does not belong to the next one (start, seek)
+    int64_t smooth_time;                     // that picture's time (us)
+    uint64_t smooth_ns, smooth_made, smooth_asked;
     MovieStats st;
     PlatMutex mu;
     PlatCond work, idle;
     PlatThread *thread;
     int busy, quit;
+    int reserved;                            // output slots the worker keeps for what it decodes (while busy)
     uint64_t gen;                            // bumped by Flush, Stop, Reset, destruction: a decode in flight is dropped
 } Movie;
 
@@ -88,6 +99,7 @@ static Movie *g_movies[MAX_MOVIES];
 static volatile int32_t g_count;                // live host decoders: movie_tick returns at once when 0
 static PlatMutex g_lock = PLAT_MUTEX_INIT;        // lock order: g_lock, then Movie.mu
 static uint64_t (*g_clock)(void) = kern_now_ns;
+double frame_step_limit_hz(void);              // frame_rate.c
 static int g_pace = -1;
 
 void movie_set_clock(uint64_t (*clock)(void)) { g_clock = clock ? clock : kern_now_ns; }
@@ -244,17 +256,17 @@ static void to_nv12(const vpx_image_t *img, uint8_t *dst, int w, int h) {
 }
 
 static int free_out(const Movie *m) {
-    for (int i = 0; i < OUT_BUFS; i++)
+    for (int i = 0; i < m->nout; i++)
         if (!m->out_held[i]) return i;
     return -1;
 }
 static int free_outs(const Movie *m) {
     int n = 0;
-    for (int i = 0; i < OUT_BUFS; i++) n += !m->out_held[i];
+    for (int i = 0; i < m->nout; i++) n += !m->out_held[i];
     return n;
 }
 static int can_take(const Movie *m, const Pending *p) {
-    int want = (p->size > 0) + ((p->flags & MOVIE_FLAG_EOS) && !m->eos_in);
+    int want = (p->size > 0 ? m->smooth ? 2 : 1 : 0) + ((p->flags & MOVIE_FLAG_EOS) && !m->eos_in);
     return free_outs(m) >= want;
 }
 static void push_decoded(Movie *m, int slot, unsigned flags, int64_t time, int bytes) {
@@ -271,6 +283,32 @@ static int vpx_open(Movie *m) {
     return 1;
 }
 
+// Pictures in between are for movies of 20 to 40 pictures a second.
+enum { SMOOTH_MIN_US = 25000, SMOOTH_MAX_US = 50000 };
+
+// Off when the game presents no more pictures than the movie has (30 FPS), or the size is not served.
+static void smooth_open(Movie *m) {
+    const char *e = cfg_value("TOTK_MOVIE_SMOOTH");
+    double hz = frame_step_limit_hz();
+    m->nout = OUT_BUFS;
+    if (!e || strcmp(e, "1") || (hz > 0 && hz < 50)) return;
+    uint32_t cpus = plat_cpu_count();
+    m->smooth = movie_smooth_new(m->w, m->h, cpus >= 2 * SMOOTH_THREADS ? SMOOTH_THREADS : 2);
+    if (!m->smooth) { rt_log("movie: no pictures in between at %dx%d", m->w, m->h); return; }
+    m->nout = OUT_MAX, m->smooth_fresh = 1;
+    m->smooth_ns = m->smooth_made = m->smooth_asked = 0;
+}
+// A PC that needs most of a movie picture's time for decoding and for this has none left for the game: after a second of
+// it the movie goes on as it is. m->mu held; the worker's.
+static void smooth_measure(Movie *m, int made, uint64_t ns) {
+    m->smooth_asked++, m->smooth_made += (uint64_t)made, m->smooth_ns += ns;
+    if (m->smooth_asked != 30) return;
+    double each = (double)m->smooth_ns / 30 + (double)m->st.decode_ns / (double)(m->st.frames ? m->st.frames : 1);
+    if (each < 20e6) return;
+    rt_log("movie: pictures in between off for this movie: %.1f ms a picture, too long for this processor", each / 1e6);
+    movie_smooth_free(m->smooth), m->smooth = NULL;
+}
+
 // The worker: takes inputs in order, decodes them outside the lock into a reserved output slot, publishes the frame.
 static void worker(void *arg) {
     Movie *m = arg;
@@ -281,11 +319,14 @@ static void worker(void *arg) {
         if (m->quit) break;
         Pending p = m->pending[0];
         memmove(m->pending, m->pending + 1, (size_t)--m->npending * sizeof *m->pending);
-        int slot = -1;
+        int slot = -1, between = -1;
         if (p.size > 0) {
             slot = free_out(m);
             m->out_held[slot] = 1;   // reserved: in no queue, so the game cannot release it
+            if (m->smooth) between = free_out(m), m->out_held[between] = 1;
         }
+        int fresh = m->smooth_fresh;
+        m->reserved = (slot >= 0) + (between >= 0);
         uint64_t gen = m->gen, dt = 0;
         int got = 0, w = m->w, h = m->h;
         uint8_t *dst = slot >= 0 ? m->out[slot] : NULL;
@@ -307,10 +348,28 @@ static void worker(void *arg) {
             }
             dt = kern_now_ns() - t0;
         }
+        int made = 0;
+        uint64_t smooth_ns = 0;
+        if (between >= 0 && got && !bad) {
+            int64_t step = p.time - m->smooth_time;
+            if (fresh || step < SMOOTH_MIN_US || step > SMOOTH_MAX_US) movie_smooth_reset(m->smooth);
+            uint64_t t0 = kern_now_ns();
+            made = movie_smooth_next(m->smooth, dst, m->out[between]);
+            smooth_ns = kern_now_ns() - t0;
+        }
         plat_mutex_lock(&m->mu);
         m->busy = 0;
         plat_cond_broadcast(&m->idle);
+        m->reserved = 0;
         if (m->gen != gen) continue;   // flushed, stopped or reset meanwhile: the queues were reset after this
+        if (between >= 0) {
+            m->out_held[between] = 0;
+            if (made) push_decoded(m, between, 0, m->smooth_time + (p.time - m->smooth_time) / 2, frame_bytes(m));
+            if (got && !bad) {   // a packet may show nothing: the next picture then still has to start afresh
+                m->smooth_fresh = 0, m->smooth_time = p.time;
+                smooth_measure(m, made, smooth_ns);
+            }
+        }
         m->in_free[m->nin_free++] = p.index;
         m->owed |= 1u << MOVIE_EV_INPUT;
         if (p.size > 0) {
@@ -338,8 +397,11 @@ static void worker(void *arg) {
                 push_decoded(m, slot, 0, p.time, frame_bytes(m));
                 m->st.frames++;
                 if (m->st.frames % 600 == 0)
-                    rt_log("movie: %llu frames, decode %.2f ms per frame (max %.2f)", (unsigned long long)m->st.frames,
-                           m->st.decode_ns / 1e6 / (double)m->st.frames, m->st.max_ns / 1e6);
+                    rt_log("movie: %llu frames, decode %.2f ms per frame (max %.2f); %llu made in between, %.2f ms each; "
+                           "%llu handed over, %llu dropped", (unsigned long long)m->st.frames,
+                           m->st.decode_ns / 1e6 / (double)m->st.frames, m->st.max_ns / 1e6, (unsigned long long)m->smooth_made,
+                           m->smooth_asked ? m->smooth_ns / 1e6 / (double)m->smooth_asked : 0.0,
+                           (unsigned long long)m->st.handed, (unsigned long long)m->st.dropped);
             }
         }
         if (p.flags & MOVIE_FLAG_EOS && !m->eos_in) {
@@ -376,6 +438,7 @@ static void reset_queues(Movie *m) {
     memset(m->out_held, 0, sizeof m->out_held);
     m->npending = m->nready = m->ndecoded = 0;
     m->eos_in = 0;
+    m->smooth_fresh = 1;
     m->t0 = 0;
 }
 static void release_codec(Movie *m) {   // m->mu held, worker quiesced
@@ -387,7 +450,12 @@ static void release_codec(Movie *m) {   // m->mu held, worker quiesced
         if (m->in[i]) mem_kernel_free(m->in[i], IN_CAP);
         m->in[i] = NULL;
     }
-    for (int i = 0; i < OUT_BUFS; i++) {
+    if (m->smooth) {
+        rt_log("movie: %llu pictures made in between, %.2f ms each", (unsigned long long)m->smooth_made,
+               m->smooth_asked ? m->smooth_ns / 1e6 / (double)m->smooth_asked : 0.0);
+        movie_smooth_free(m->smooth), m->smooth = NULL;
+    }
+    for (int i = 0; i < OUT_MAX; i++) {
         free(m->out[i]);
         m->out[i] = NULL;
     }
@@ -401,6 +469,12 @@ static uint64_t due_at(const Movie *m, const Ready *d) {
     if (ahead < 0) ahead = 0;
     return m->t0 + (uint64_t)ahead * 1000;
 }
+// Pictures the game has taken and not given back.
+static int with_game(const Movie *m) {
+    int n = -m->ndecoded - m->nready - m->reserved;
+    for (int i = 0; i < m->nout; i++) n += m->out_held[i];
+    return n;
+}
 // One present: drop leading frames more than 1.5 periods late while the next one is due too, then hand over at most one
 // due frame (end of stream right after the last frame).
 static void release_due(Movie *m, uint64_t now) {
@@ -412,7 +486,7 @@ static void release_due(Movie *m, uint64_t now) {
         m->owed |= 1u << MOVIE_EV_OUTPUT;
         return;
     }
-    while (m->ndecoded > 1 && m->t0 && !(m->decoded[0].flags & MOVIE_FLAG_EOS) &&
+    while (m->ndecoded > 1 && m->t0 && with_game(m) < 2 && !(m->decoded[0].flags & MOVIE_FLAG_EOS) &&
            !(m->decoded[1].flags & MOVIE_FLAG_EOS)) {
         uint64_t due = due_at(m, &m->decoded[0]), next = due_at(m, &m->decoded[1]);
         if (now < next || now - due <= (next - due) * 3 / 2) break;
@@ -573,15 +647,16 @@ static void ov_configure(Cpu *c) {
     m->h = h;
     if (!vpx_open(m)) rt_fatal("movie: libvpx VP9 decoder initialisation");
     for (int i = 0; i < IN_BUFS; i++) m->in[i] = mem_kernel_alloc(IN_CAP, 0x1000);
-    for (int i = 0; i < OUT_BUFS; i++)
+    smooth_open(m);
+    for (int i = 0; i < m->nout; i++)
         if (!(m->out[i] = malloc((size_t)frame_bytes(m)))) rt_fatal("movie: output buffers");
     reset_queues(m);
     m->format_sent = 0;
     m->configured = 1;
     m->last_error = 0;
     unlock_back(m, away);
-    rt_log("movie: configured %dx%d VP9, %d input buffers of %d KiB, %d output frames of %d bytes", w, h, IN_BUFS,
-           IN_CAP >> 10, OUT_BUFS, frame_bytes(m));
+    rt_log("movie: configured %dx%d VP9, %d input buffers of %d KiB, %d output frames of %d bytes%s", w, h, IN_BUFS,
+           IN_CAP >> 10, m->nout, frame_bytes(m), m->smooth ? ", a picture made between each two" : "");
     ret_x(c, ST_OK);
 }
 
@@ -786,7 +861,7 @@ static int get_output(Cpu *c, Movie *m, int index, uint64_t buf) {
     uint64_t cap = rt_call(c, G.buf_capacity, 1, buf);
     int st = ST_ERROR, bytes = 0;
     plat_mutex_lock_shared(&m->mu);
-    if (index >= 0 && index < OUT_BUFS && m->out_held[index]) {
+    if (index >= 0 && index < m->nout && m->out_held[index]) {
         bytes = m->out_bytes[index];
         if (!bytes) st = ST_OK;
         else if (dst && cap >= (uint64_t)bytes) {
@@ -832,7 +907,7 @@ static void ov_release_output(Cpu *c) {
     Signals s = {0};
     plat_mutex_lock(&m->mu);
     int st = ST_ERROR;
-    if (index >= 0 && index < OUT_BUFS && m->out_held[index]) {
+    if (index >= 0 && index < m->nout && m->out_held[index]) {
         int queued = 0;
         for (int i = 0; i < m->nready; i++) queued |= m->ready[i].index == index;
         for (int i = 0; i < m->ndecoded; i++) queued |= m->decoded[i].index == index;
@@ -859,7 +934,7 @@ static void ov_get_last_error(Cpu *c) {
 
 static int output_format(Cpu *c, Movie *m, int index, uint64_t md) {
     plat_mutex_lock_shared(&m->mu);
-    int ok = index >= 0 && index < OUT_BUFS && m->out_held[index], w = m->w, h = m->h;
+    int ok = index >= 0 && index < m->nout && m->out_held[index], w = m->w, h = m->h;
     plat_mutex_unlock_shared(&m->mu);
     if (!ok) return ST_ERROR;
     set_format(c, w, h, md);

@@ -74,6 +74,19 @@ site hwaoi_display main 01af1af8 d28a0109 @page:x9 f9405129
 site hwaoi_display main 01af1afc f2a77409 d503201f
 site hwaoi_display main 01af1b00 f2c00029 d503201f
 
+# The colours of the 3D pictures the menus show (Age of Decomp, GitHub #98): with the scene as large as the output, the
+# Plus menu's characters were washed out, with a hard-edged stain of light around what glows. A menu's 3D view draws
+# into a picture of its own (an output set, main+1c98960, 1920x1080 units) that is read linearly: of a texture's two
+# views, the first (NVN format 0x25) and the sRGB one (0x38), bit 15 of the flags picks the second. At the game's own
+# scale the scene is smaller, and the view's output step (main+590a44) makes a second picture of the scene's size
+# with the render target's colour mode (+0x6c, 1 = sRGB), which is the one the menu shows. With equal sizes there is
+# no second picture: the menu read linearly what was written as sRGB. Once the set's first picture is loaded its
+# reads now take its render target's mode, as the game does for another picture at main+566984..5669b8.
+# x8 = the resource; +0xb0 what it hands out to read (views at +8 and +0x10, flags at +0x32; a copy of the part at the
+# texture's +0x10), +0xb8 the texture, its render target at +0x50. No flags, no branch: where one of them is missing
+# the words come from and go to a block of zeros at page +0x800. x9-x13 are dead there.
+site hwaoi_display main 01c98b68 f94016e8 f94016e8 @page:x13 912001ad dac01109 d346fd29 cb0903e9 8a0901a9 aa080129 a94b2d2a dac01149 d346fd29 cb0903e9 8a0901a9 aa09014a dac01169 d346fd29 cb0903e9 8a0901a9 aa09016b f940296b dac01169 d346fd29 cb0903e9 8a0901a9 aa09016b b9406d6b 5200016b 5ac0116b 53057d6b f940094c dac0118c d346fd8c 0a2c016b 7940654c 2a0b3d8c 7900654c
+#
 # 2D layer canvas (set hwaoi_ui_canvas). The game lays its 2D layer out on a
 # 1920x1080 canvas. The layer setup at main+576f80 takes the layer's screen size
 # from its config (+0x88 -> output {w,h}, else 1920x1080) and builds screen
@@ -118,16 +131,19 @@ site hwaoi_ui_quads main 00af42f0 a9002428 d503201f
 # They are a set of their own, on only with hwaoi_ui_canvas (runtime/patches.c), so a player can turn them off alone
 # (GitHub #23 shows white bars behind the lines of description text at 3440x1440 and none at 1920x1080; on 2026-11-26
 # the Music list at 3840x2160 looked the same with and without them).
+# Both are placed for a 1920-wide screen like the quads above: at 3440x1440 the dots of the zoomed minimap, the player's
+# and the enemies', stood 440 px to the left of it and were clipped away (GitHub #136). Their x takes the same dx (page
+# +0xc0) after the scale, in s3 for a rectangle (free there: both callers load s0..s3 again) and in s17 for a line.
 set hwaoi_ui_shapes TOTK_UI_SHAPES 1
-site hwaoi_ui_shapes main 00af43d8 bd400040 @page:x9 bd40b922 bd400040 1e220800
+site hwaoi_ui_shapes main 00af43d8 bd400040 @page:x9 bd40b922 bd40c123 bd400040 1e220800 1e232800
 site hwaoi_ui_shapes main 00af43e0 bd400440 bd400440 1e220800
-site hwaoi_ui_shapes main 00af43e8 bd400840 bd400840 1e220800
+site hwaoi_ui_shapes main 00af43e8 bd400840 bd400840 1e220800 1e232800
 site hwaoi_ui_shapes main 00af43f0 bd400440 bd400440 1e220800
-site hwaoi_ui_shapes main 00af43f8 bd400040 bd400040 1e220800
+site hwaoi_ui_shapes main 00af43f8 bd400040 bd400040 1e220800 1e232800
 site hwaoi_ui_shapes main 00af4400 bd400c40 bd400c40 1e220800
-site hwaoi_ui_shapes main 00af4408 bd400840 bd400840 1e220800
+site hwaoi_ui_shapes main 00af4408 bd400840 bd400840 1e220800 1e232800
 site hwaoi_ui_shapes main 00af4410 bd400c40 bd400c40 1e220800
-site hwaoi_ui_shapes main 00af3b74 f94202a8 @page:x9 bd40b930 1e30098c 1e30096b 1e30094a 1e300929 1e300908 f94202a8
+site hwaoi_ui_shapes main 00af3b74 f94202a8 @page:x9 bd40b930 bd40c131 1e30098c 1e30096b 1e30094a 1e300929 1e300908 1e31298c 1e31294a f94202a8
 
 # The shared text texture (set hwaoi_ui_text; Age of Decomp, GitHub #23). Text panes the game draws through a texture of
 # their own (the Gallery's Music list titles, which scroll when they are long, and other menu rows) share one texture:
@@ -367,12 +383,21 @@ site hwaoi_wide_fade main 00affc9c 2d5ed666 2d5ed666 @page:x11 911dc16b b940c26c
 #   before): the parts as wide as the screen (under NULL_frame_updown and NULL_appline, the four PIC_appline_*, the
 #   scanning line, the letters' light and the blue glow) get the canvas's width. x11..x14 and v22..v26 are free there. A
 #   root pane has no parent: it stands in for its own.
+# The screen of preparations before a battle (GitHub #104 again) stands before a 3D scene that fills the picture, but its
+# bars, the shade on its left and the band of a tutorial were 1920 wide: at the second site eight more names (the bars
+# PIC_base_header and PIC_base, the shade PIC_bg_btl_preparation, the band's WIN_base_bk, PIC_base_green, PIC_base_zonau
+# and PIC_eff_wave_00, _01) are widened when the pane is over 1500 wide (other layouts have a small PIC_base and
+# WIN_base_bk). Their factor is the one that brings the shade's left edge (-960, 1584 wide, its middle at -168) to the
+# canvas's; the others go past the picture's edges with it.
+# The shade behind the map's lists (PIC_cmn_bg_gra_l, 600 wide from x = -960) began at the 16:9 screen's left edge, a line
+# down the map: it moves by dx at the first site like the strip and gets (600 + dx) / 600 of its width at the second.
 # A pane is known by its name hash (+0xc0), compared four at a time. Page +0x780: {dx = (canvas width - 1920) / 2, canvas
 # width / 1920}, +0x790 the corners, +0x7a0 and +0x7b0 the wide parts, +0x7c0 the wide parts' parents, +0x7e0 the strip
-# and NULL_frame_side. Flag-free.
+# and NULL_frame_side. +0x8c0 the eight names of the preparations, +0x8e0 their factor,
+# +0x8e4 the shade's, +0x8f0 its name, four times. Flag-free.
 set hwaoi_wide_frame TOTK_WIDE_FRAME 1
-site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
-site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 b9003d09
+site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 4e040d90 3dc05d71 6eb18e11 6eb0aa30 1e26020f 2a0f01ce 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
+site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 ad4a6979 6eb98ed9 6eba8eda 4eba1f39 6eb0ab39 1e26032c 7941e26d 5280bb8e 4b0d01cd 531f7dad 4b0d03ed 0a0d018c 1e270199 bd41617a 1e2e1018 2e781f59 1e3908c6 b940c26c b941716d 4a0d018c 5ac0118c 53057d8c 4b0c03ec 1e270199 bd41657a 2e781f59 1e3908c6 b9003d09
 
 # What counts as on the screen for a marker (set hwaoi_wide_onscreen; Age of Decomp, GitHub #104). The game places its
 # markers (the map's pointer to a mission on another layer, the markers of a battle) in a screen of 1920x1080 whose x

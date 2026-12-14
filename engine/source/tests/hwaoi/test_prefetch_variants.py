@@ -184,6 +184,29 @@ int main(int argc, char **argv) {
     memcpy(q.code_hash, other, 32);
     CHECK(alt_get(&q, &buffers) == one);
 
+    // 5. A program the game is known to use is queued by vk_known.c, before the guesses. A guess for the same answers is
+    // that job, and its second guess goes with it; when a worker has the job in hand already, the second one is queued.
+    X.started = 1;                                         // workers that never come: the jobs stay where they are
+    uint8_t known[64];
+    program(known, 50);
+    learn(known, 1u << 0);
+    Req k = request(known, &buffers);
+    int pending = 0;
+    t_queue = XQ_KNOWN;
+    CHECK(get_async_one(k, GFX_STAGE_CS, control, known, &buffers, &pending) == NULL && pending == 1);
+    t_queue = XQ_DEMAND;
+    XJob *kj = X.head[XQ_KNOWN];
+    CHECK(kj && !kj->has_also && !X.head[XQ_GUESS]);
+    CHECK(gfx_shader_prefetch(GFX_STAGE_CS, control, known, 64, &buffers, &typed) == 1);
+    CHECK(X.head[XQ_KNOWN] == kj && kj->has_also && !memcmp(&kj->also, &typed, sizeof typed) && !X.head[XQ_GUESS]);
+    kj->has_also = 0;
+    plat_mutex_lock(&X.lock);                              // as a worker takes it
+    queue_cut(XQ_KNOWN, NULL), (*wait_slot(k.key))->job = NULL;
+    plat_mutex_unlock(&X.lock);
+    CHECK(gfx_shader_prefetch(GFX_STAGE_CS, control, known, 64, &buffers, &typed) == 1);
+    XJob *second = X.head[XQ_GUESS];
+    CHECK(second && !second->has_also && !memcmp(&second->a, &typed, sizeof typed) && !second->next && !t_also);
+
     printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

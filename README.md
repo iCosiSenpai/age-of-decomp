@@ -51,19 +51,13 @@
 > (NCM 196608)**. The game is built **on your PC**; the result is for your own use and must not be shared.
 
 > [!TIP]
-> **Help make it better.** Age of Decomp is early, and three things help most:
+> **Help make it better.** Age of Decomp is early, and two things help most:
 > - **Share anonymous diagnostics** when the launcher asks at its first start (or in *System → Anonymous
 >   diagnostics*). It sends only counts: the version, the system family, the kind of crash or build failure and the
 >   frame rate rounded to 5. They go only to the developer, to find what to fix. Your logs, files, names and addresses
 >   stay on your PC ([what is sent](docs/DIAGNOSTICS.md)).
 > - **Send the log with your report.** On RecompLauncher, leave the log attached when you write a report. On GitHub,
 >   attach the newest `game-*.log` from the game folder's `logs`.
-> - **Send me a save from far into the story.** I finished the game on my Switch 2 last year and have no way to bring
->   that save to the PC, so I cannot reach the later battles to test them. If your save in Age of Decomp is far ahead, or
->   the story is finished, close the game, open *System → Folders → Saves* in the launcher (`work/saves/hwaoi196608` in
->   the game folder), zip that folder and send it to me on Discord:
->   **[icosisenpai](https://discord.com/users/562952705379926026)**. Please don't attach it to a public issue. I only use
->   it for tests and never share it.
 
 ## What it is
 
@@ -103,15 +97,14 @@ RecompLauncher integration.
 Early. The game builds, boots, plays its opening and reaches exploration and combat at 60 FPS on tested PCs. Known
 limits: a full playthrough is not verified yet. The game itself runs at 30 or 60 FPS; 90 and 120 FPS are experimental
 and need a fast processor. On GeForce RTX 40 and 50 cards NVIDIA frame generation shows more frames than that. Menus
-and movies fill the picture at 1440p and 4K; 4K needs a graphics card with 16 GB of video memory (it started and
-played its opening here on one).
+and movies fill the picture at 1440p and 4K; 4K needs a graphics card with 16 GB of video memory. Ultrawide sizes go up
+to 5120x2160 (21:9) and 5120x1440 (32:9), and the story's movies can move at 60 FPS (*Smoother movies*).
 
-AMD Radeon: on RX 7000 and RX 9000 cards the game can end with code 70 when the graphics card stops answering
-("device lost", [HWAoI Recomp issue #21](https://github.com/Alano6678/hwaoi-recomp/issues/21)). Since 0.2.0 the game
-no longer hands its drawing commands to AMD's own driver from a thread of their own, which caused part of these
-stops, and *Diagnostics → Draw call markers* makes the log name what the card was working on. None of it could be tried on a Radeon here: a report with
-its log helps a lot. On Intel GPUs the first start could stop after two seconds; 0.1.2 fixes it (tested on an Intel
-Xe iGPU).
+AMD Radeon: I have none, so players test it. Their logs show the game playing on RX 6000 and RX 9000 cards and on a
+handheld with Radeon graphics. 0.4.0 fixed the stop a few minutes into play ("device lost", code 70) on RX 7000 and
+RX 9000 cards, 0.4.4 the stops at the start on cards whose driver limits memory, and 0.4.5 the characters' lamps, which
+gave no light. If something is wrong on yours, a report with its log helps a lot. On Intel GPUs the first start could
+stop after two seconds; 0.1.2 fixes it (tested on an Intel Xe iGPU).
 
 Linux: the AppImage builds the game from your `.nup` with nothing installed (tested in a bare Ubuntu 22.04 container)
 and plays it (tested under WSL with a software renderer); speed on real Linux PCs and on the Steam Deck is not tested

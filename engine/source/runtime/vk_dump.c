@@ -43,6 +43,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "tex.h"
 #include "nvn_program_source.h"
 #include "platform/platform.h"
 
@@ -646,7 +647,30 @@ static void describe_bindings(Str *b, const VkExec *ex, const VkPipeInfo *info) 
         char dt[24], fn[16];
         if (bd->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || bd->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
             // bound as a texel buffer view of its storage, or the zero view when it has none (vk_exec_draw.c texel_view)
-            sp(b, "    %s %s slot %d: buffer texture\n", stn[st], img ? "img" : "tex", r->slot);
+            uint64_t ba, bh = handle_of(ex, st, r->slot, img);
+            int bf;
+            uint32_t bn;
+            VkMemSpan bs;
+            TexVkFormat tf;
+            vk_texture_lock();
+            int known = bh && vk_texture_slot_buffer_locked(&ex->tex_pool, (int)NVN_HANDLE_TEX(bh), &ba, &bf, &bn);
+            vk_texture_unlock();
+            if (!known) { sp(b, "    %s %s slot %d: buffer texture, not bound\n", stn[st], img ? "img" : "tex", r->slot); continue; }
+            int mapped = tex_vk_format(bf, &tf);
+            sp(b, "    %s %s slot %d: buffer texture addr %#llx nvn-fmt %#x%s%s elements %u", stn[st], img ? "img" : "tex", r->slot,
+               (unsigned long long)ba, bf, mapped ? " " : "", mapped ? fmt_name(tf.vk, fn) : "", bn);
+            if (dump_ubo && vk_mem_resolve(ba, 1, &bs)) {   // its storage from there on, 16 bytes each, as floats and as they are
+                uint64_t n = (uint64_t)bn * 16 < bs.avail ? (uint64_t)bn * 16 : bs.avail;
+                const float *f = (const float *)(uintptr_t)ba;
+                const uint32_t *u = (const uint32_t *)(uintptr_t)ba;
+                for (uint64_t k = 0; k < 64 && (k + 1) * 16 <= n; k++)
+                    sp(b, "%s[%llu] %g %g %g %g", k % 4 ? " " : "\n      ", (unsigned long long)k, f[4 * k], f[4 * k + 1], f[4 * k + 2],
+                       f[4 * k + 3]);
+                for (uint64_t k = 0; k < 16 && (k + 1) * 16 <= n; k++)
+                    sp(b, "%s{%llu} %x %x %x %x", k % 4 ? " " : "\n      ", (unsigned long long)k, u[4 * k], u[4 * k + 1], u[4 * k + 2],
+                       u[4 * k + 3]);
+            }
+            sp(b, "\n");
             continue;
         }
         for (uint32_t k = 0; k < (bd->count ? bd->count : 1u); k++) {

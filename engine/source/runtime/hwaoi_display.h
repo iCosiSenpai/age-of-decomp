@@ -22,7 +22,7 @@ static inline int hwaoi_display_size(const char *value, unsigned size[2]) {
         {"1280x720", 1280, 720}, {"1920x1080", 1920, 1080},
         {"2560x1440", 2560, 1440}, {"3840x2160", 3840, 2160},
         {"2560x1080", 2560, 1080}, {"3440x1440", 3440, 1440}, {"3840x1600", 3840, 1600},
-        {"5120x1440", 5120, 1440},
+        {"5120x2160", 5120, 2160}, {"5120x1440", 5120, 1440},
     };
     for (unsigned i = 0; i < sizeof presets / sizeof *presets; i++) {
         if (value && !strcmp(value, presets[i].name)) {
@@ -45,7 +45,8 @@ static inline int hwaoi_display_dimensions(const char *output, const char *scene
 
 // The size of the presented window's textures (set hwaoi_display, page +0x90): the game makes them 3840x2160, its
 // largest window, whatever the output, and presents the output's crop of them, so an output wider or higher than that
-// gets textures as wide or as high as itself (5120x2160 at 5120x1440); every 16:9 and 21:9 size keeps the game's own.
+// gets textures as wide or as high as itself (5120x2160 at 5120x1440); every 16:9 size and the 21:9 ones up to 3840 wide keep
+// the game's own.
 static inline void hwaoi_display_window(const unsigned out[2], unsigned window[2]) {
     window[0] = out[0] > 3840 ? out[0] : 3840;
     window[1] = out[1] > 2160 ? out[1] : 2160;
@@ -95,7 +96,8 @@ static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigne
     // The render targets scale with the scene's pixel count: 838 MiB more per extra 1080p worth of pixels (3840x2160 is
     // 3 extra: 7169 MiB; 5632 MiB failed loading a stage and 6144 MiB was full after 15-20 minutes, when a movie's
     // 2 MiB surface found 1 MiB free in 27 blocks). The pool is address space until used (resident memory does not
-    // grow); the ceiling is the guest heap window (memory.c HEAP_CAP 12 GiB, 9 GiB of it the base application pool).
+    // grow); the ceiling is the guest heap window (memory.c HEAP_CAP 13 GiB, 9 GiB of it the base application pool).
+    // 5120x2160 is the largest: 8318 MiB.
     // A window larger than the game's 3840x2160 (hwaoi_display_window) adds its three textures' extra pixels, 4 bytes
     // each (format 0x38): 32 MiB at 5120x2160. Which pool they come from was not looked for; reserving them here only
     // costs address space.
@@ -104,7 +106,7 @@ static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigne
     if (px > base_px) bytes += ((UINT64_C(838) * (px - base_px)) / base_px) << 20;
     uint64_t window_px = window ? (uint64_t)window[0] * window[1] : 0, game_window_px = UINT64_C(3840) * 2160;
     if (window_px > game_window_px) bytes += ((window_px - game_window_px) * 3 * 4 + 0xfffff) & ~UINT64_C(0xfffff);
-    if (bytes > (UINT64_C(7680) << 20)) bytes = UINT64_C(7680) << 20;
+    if (bytes > (UINT64_C(8704) << 20)) bytes = UINT64_C(8704) << 20;
     if (override) {
         if (!strcmp(override, "1")) bytes = UINT64_C(6) << 30;
         else if (!strcmp(override, "0")) bytes = HWAOI_TEXTURE_POOL_BASE;
@@ -113,7 +115,7 @@ static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigne
             for (const unsigned char *p = (const unsigned char *)override; *p; p++) {
                 if (*p < '0' || *p > '9') return 0;
                 mib = mib * 10 + (*p - '0');
-                if (mib > 7680) return 0;   // the 12 GiB guest heap window (memory.c HEAP_CAP) minus the 9 GiB base pool
+                if (mib > 8704) return 0;   // the 13 GiB guest heap window (memory.c HEAP_CAP) minus the 9 GiB base pool
             }
             if (mib < 4655) return 0;
             bytes = (uint64_t)mib << 20;

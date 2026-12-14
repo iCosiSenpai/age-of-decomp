@@ -73,6 +73,15 @@ int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, 
 #define GFX_AHEAD_STAGES 2
 typedef struct { int stage; uint8_t *control, *code; GfxShaderAnswers a; } GfxAheadStage;
 void gfx_shader_ahead(GfxAheadStage *st, int n);
+// The same for stages the game is known to use one day (vk_known.c): behind the recorded command lists' ones too.
+// tag 0 or more: vk_known_made gets the two shaders instead of gfx_shader_ahead_ready (weak: does nothing).
+void gfx_shader_known(GfxAheadStage *st, int n, int tag);
+void vk_known_made(const GfxShader *vs, const GfxShader *fs, int tag);
+// Answers as the recorded files keep them (shader-answers.bin), and the code hash those files name a program by: an
+// NVN 1 control section and its code. 0 when the control section is bad.
+#define GFX_ANSWERS_PACKED 148
+void gfx_shader_answers_unpack(const uint8_t packed[GFX_ANSWERS_PACKED], GfxShaderAnswers *a);
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, uint8_t out[32]);
 // As gfx_shader_get_async, but a shader still queued for translation is translated by the calling thread (on a spare
 // translator), one a worker is translating is waited for. NULL when the translation failed.
 const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,

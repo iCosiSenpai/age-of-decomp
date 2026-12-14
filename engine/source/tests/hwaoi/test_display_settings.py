@@ -71,7 +71,7 @@ class A64:
             if memory:
                 address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
                 for a in args:
-                    width = 1 if op.endswith("b") else size[a[0]]
+                    width = {"b": 1, "h": 2}.get(op[-1], size[a[0]])
                     block, off = self.at(address, width)
                     if op.startswith("ld"):
                         data = bytes(block[off:off + width])
@@ -80,7 +80,7 @@ class A64:
                         else:
                             self.put(a, int.from_bytes(data, "little"))
                     else:
-                        assert op == "str" and a[0] in "wx", line
+                        assert op in ("str", "strh") and a[0] in "wx", line
                         block[off:off + width] = self.reg(a).to_bytes(width, "little")
                     address += width
             elif op == "dup":
@@ -110,10 +110,14 @@ class A64:
                 self.put(args[0], (32 if args[1][0] == "w" else 64) - self.reg(args[1]).bit_length())
             elif op == "neg":
                 self.put(args[0], -self.reg(args[1]))
-            elif op in ("add", "sub", "and", "orr", "eor", "lsr"):
+            elif op == "mov" and imm is not None:
+                self.put(args[0], imm)
+            elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
                 a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
+                if args[-1].startswith("lsl #"):
+                    b <<= int(args[-1][5:])
                 self.put(args[0], {"add": a + b, "sub": a - b, "and": a & b, "orr": a | b, "eor": a ^ b,
-                                   "lsr": a >> b}[op])
+                                   "lsr": a >> b, "bic": a & ~b}[op])
             else:
                 raise AssertionError(f"the test's interpreter does not know: {line}")
 
@@ -271,23 +275,26 @@ class DisplaySettingsTests(unittest.TestCase):
 
     def test_ui_canvas_rectangles_and_lines_scale_by_page_factor(self):
         # main+af43d0 turns a rectangle (x0 y0 x1 y1 at x2) into four corners at x1 with eight ldr s0 / str s0 pairs:
-        # each load is followed by FMUL s0, s0, s2, with s2 the f32 at page +0xb8 loaded before the first one. The
-        # stores stay the original's. main+af3b24 (a line) multiplies its five kept arguments s12..s8 where the batch
-        # has a target, before the instruction it displaces.
+        # each load is followed by FMUL s0, s0, s2, with s2 the f32 at page +0xb8 loaded before the first one, and an x
+        # by FADD s0, s0, s3, the dx at page +0xc0 (GitHub #136: without it the zoomed minimap's dots stood left of it at
+        # 21:9). The stores stay the original's. main+af3b24 (a line) multiplies its five kept arguments s12..s8 where the
+        # batch has a target and moves both x (s12, s10), before the instruction it displaces.
         table = self.table()
         rows = table.for_module("main", 0x7000000000)
 
-        def page_load(pc, adrp, ldr, reg):
+        def page_load(pc, adrp, scale, dx, regs):
             self.assertEqual(adrp & 0x9f00001f, 0x90000009)                  # ADRP x9
             imm = ((adrp >> 5) & 0x7ffff) << 2 | (adrp >> 29) & 3
             imm -= (imm >> 20 & 1) << 21
             self.assertEqual((pc & ~0xfff) + (imm << 12), table.page)
-            self.assertEqual(ldr & 0xffc00000, 0xbd400000)                   # LDR s<reg>, [x9, #0xb8]
-            self.assertEqual(((ldr >> 5) & 31, ldr & 31, ((ldr >> 10) & 0xfff) * 4), (9, reg, 0xb8))
+            for ldr, reg, at in ((scale, regs[0], 0xb8), (dx, regs[1], 0xc0)):
+                self.assertEqual(ldr & 0xffc00000, 0xbd400000)               # LDR s<reg>, [x9, #at]
+                self.assertEqual(((ldr >> 5) & 31, ldr & 31, ((ldr >> 10) & 0xfff) * 4), (9, reg, at))
 
-        def fmul(word):                                                      # FMUL s<d>, s<n>, s<m> -> (d, n, m)
-            self.assertEqual(word & 0xffe0fc00, 0x1e200800)
+        def three(word, kind):                                               # F<op> s<d>, s<n>, s<m> -> (d, n, m)
+            self.assertEqual(word & 0xffe0fc00, kind)
             return word & 31, (word >> 5) & 31, (word >> 16) & 31
+        fmul, fadd = (lambda w: three(w, 0x1e200800)), (lambda w: three(w, 0x1e202800))
 
         loads = {0xaf43d8: 0, 0xaf43e0: 4, 0xaf43e8: 8, 0xaf43f0: 4, 0xaf43f8: 0, 0xaf4400: 12, 0xaf4408: 8, 0xaf4410: 12}
         for off, disp in loads.items():
@@ -296,17 +303,20 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertEqual(((original >> 10) & 0xfff) * 4, disp)
             words = rows[0x7000000000 + off][1]
             if off == 0xaf43d8:
-                page_load(0x7000000000 + off, words[0], words[1], 2)
-                words = words[2:]
-            self.assertEqual(len(words), 2)
+                page_load(0x7000000000 + off, *words[:3], (2, 3))
+                words = words[3:]
+            self.assertEqual(len(words), 3 if disp in (0, 8) else 2)         # an x moves, a y does not
             self.assertEqual(words[0], original)
             self.assertEqual(fmul(words[1]), (0, 0, 2))
+            if disp in (0, 8):
+                self.assertEqual(fadd(words[2]), (0, 0, 3))
         words = rows[0x7000000000 + 0xaf3b74][1]
         self.assertEqual(table.sites["main"][0xaf3b74][2], 0xf94202a8)       # LDR x8, [x21, #0x400]
-        self.assertEqual(len(words), 8)
-        page_load(0x7000000000 + 0xaf3b74, words[0], words[1], 16)
-        self.assertEqual([fmul(w) for w in words[2:7]], [(r, r, 16) for r in (12, 11, 10, 9, 8)])
-        self.assertEqual(words[7], 0xf94202a8)
+        self.assertEqual(len(words), 11)
+        page_load(0x7000000000 + 0xaf3b74, *words[:3], (16, 17))
+        self.assertEqual([fmul(w) for w in words[3:8]], [(r, r, 16) for r in (12, 11, 10, 9, 8)])
+        self.assertEqual([fadd(w) for w in words[8:10]], [(12, 12, 17), (10, 10, 17)])
+        self.assertEqual(words[10], 0xf94202a8)
 
     def test_confirm_swap_asks_for_the_other_action(self):
         """hwaoi_confirm: the game's button check (main+141debc) reads the row of action 10 (back) when the game asks
@@ -647,6 +657,47 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(int(adrp.split("#")[1], 16), table.page)
         return table, [t for t in text if t is not adrp]
 
+    def test_menu_pictures_are_read_as_they_were_written(self):
+        """GitHub #98: the picture a menu's 3D view draws into is read through its sRGB view when its render target
+        writes sRGB (main+1c98b68, set hwaoi_display). The site's words run here on a small memory of their own: the
+        resource with its picture, a linear one, one without a sRGB view, and nothing loaded."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table, site = self.table(), 0x1c98b68
+        k, _, word = table.sites["main"][site]
+        self.assertEqual((table.sets[k][0], word), ("hwaoi_display", 0xf94016e8))
+        _, words = table.for_module("main", 0x7000000000)[0x7000000000 + site]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site + 4 * n)]
+        self.assertEqual(len(text), len(words))
+        self.assertEqual(text[1], f"adrp x13, #{table.page:#x}")
+        del text[1]
+
+        def run(obj=True, reads=True, texture=True, target=True, mode=1, srgb=0x7100, flags=0x0400):
+            """x23's resource -> its object -> what it hands out to read (+0xb0) and the texture (+0xb8), whose render
+            target (+0x50) has the colour mode: the flags afterwards. Nothing else may change."""
+            memory = {a: bytearray(0x100) for a in (0x1000, 0x2000, 0x3000, 0x4000, 0x6000)}
+            memory[self.PAGE] = bytearray(0x1000)
+            put = lambda a, form, value: struct.pack_into(form, memory[a & ~0xfff], a & 0xfff, value)
+            put(0x1028, "<Q", 0x2000 if obj else 0)
+            put(0x20b0, "<Q", 0x3000 if reads else 0)
+            put(0x20b8, "<Q", 0x4000 if texture else 0)
+            put(0x3010, "<Q", srgb)
+            put(0x3032, "<H", flags)
+            put(0x4050, "<Q", 0x6000 if target else 0)
+            put(0x606c, "<I", mode)
+            before = {a: bytes(b) for a, b in memory.items()}
+            cpu = A64(memory, {13: self.PAGE, 23: 0x1000})
+            cpu.run(text)
+            self.assertEqual(cpu.x[8], 0x2000 if obj else 0)       # what the original instruction loads
+            after = struct.unpack_from("<H", memory[0x3000], 0x32)[0]
+            put(0x3032, "<H", flags)
+            self.assertEqual({a: bytes(b) for a, b in memory.items()}, before)
+            return after
+        self.assertEqual((run(), run(flags=0x8400)), (0x8400, 0x8400))
+        self.assertEqual([run(mode=0), run(mode=2), run(srgb=0), run(target=False), run(texture=False), run(reads=False),
+                          run(obj=False)], [0x0400] * 7)
+
     def test_wide_culling_opens_only_the_left_and_right_planes(self):
         """hwaoi_wide_cull (GitHub #103, #85): before each of the six calls that build the game's culling frustum from
         its scene view's matrix (main+952c44), x1 becomes a copy of the matrix with its clip x scaled by page +0x740."""
@@ -755,10 +806,20 @@ class DisplaySettingsTests(unittest.TestCase):
         frames = int(re.search(r"#define MAP_FRAMES (\d+)", source).group(1))
         page = bytearray(0x1000)
         struct.pack_into("<2f2I23II", page, 0x780, (canvas_w - 1920) / 2, canvas_w / 1920, frames, 0, *hashes, 0)
+        self.assertIn("struct { uint32_t part[8]; float wide, shade, unused[2]; uint32_t left[4]; }", body)
+        self.assertIn("((float)canvas_w * 0.5f - 168.0f) / 792.0f, ((float)canvas_w * 0.5f - 360.0f) / 600.0f, "
+                      "{0.0f, 0.0f},", body)
+        self.assertIn("memcpy(page + 0x8c0, &ready, sizeof ready);", body)
+        block = re.sub(r"//.*", "", body[body.index(" ready = {"):body.index("memcpy(page + 0x8c0")])
+        hashes = [int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", block)]
+        self.assertEqual(len(hashes), 8 + 4)
+        struct.pack_into("<8I4f4I", page, 0x8c0, *hashes[:8], (canvas_w / 2 - 168) / 792, (canvas_w / 2 - 360) / 600,
+                         0.0, 0.0, *hashes[8:])
         return page, frames
 
-    def pane(self, name_hash, parent=None, alpha=255, children=0):
+    def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
         pane = bytearray(0x210)
+        struct.pack_into("<h", pane, 0xf0, width)
         struct.pack_into("<I", pane, 0x38, children)
         struct.pack_into("<I", pane, 0xc0, name_hash)
         struct.pack_into("<Q", pane, 0xd0, parent or 0)
@@ -771,7 +832,10 @@ class DisplaySettingsTests(unittest.TestCase):
            "NULL_appline": 0x8aef819d, "PIC_appline_u": 0xc173c2ca, "PIC_appline_sh_d": 0xb6576819,
            "PIC_scanning_line": 0x14010fb3, "PIC_main_parts_eff_sheikahblue": 0xd8cabc49, "WIN_glow_blue": 0x00d73117,
            "shop": 0x900306d6, "PIC_bg_minus": 0x785aacab, "PIC_bg_sky": 0x974f56dc, "NULL_worldmap_size": 0x9290be5e,
-           "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26}
+           "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26, "PIC_base_header": 0x8f0666da, "PIC_base": 0xe0f89d86,
+           "PIC_bg_btl_preparation": 0x0e614eed, "WIN_base_bk": 0xbf0b258c, "PIC_base_green": 0xafd2ec8a,
+           "PIC_base_zonau": 0xf5db3c94, "PIC_eff_wave_00": 0xc2b6e189, "PIC_eff_wave_01": 0xa448bf68,
+           "PIC_cmn_bg_gra_l": 0x77ef0219}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -797,11 +861,11 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertEqual(moved[1:], (7.0, 0.0, 1.0))
             return x - anchor + moved[0]
 
-        def width(name, parent, canvas):
+        def width(name, parent, canvas, units=1920):
             root = parent is None
             matrix = bytearray(0x40)
             cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x11896829)),
-                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), None if root else self.PARENT),
+                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), None if root else self.PARENT, width=units),
                        self.MATRIX: matrix},
                       {8: self.MATRIX, 9: 0x3f800000, 11: self.PAGE, 19: self.PANE},
                       {6: struct.pack("<f", 1.0).ljust(16, b"\0")})
@@ -828,6 +892,18 @@ class DisplaySettingsTests(unittest.TestCase):
             for name, parent in (("a stone", "NULL_frame_side"), ("NULL_frame_updown", "NULL_all"), ("another", None),
                                  ("PIC_fade", "NULL_root")):
                 self.assertEqual(width(name, parent, canvas), 1.0)
+            # the preparations before a battle, and the shade behind the map's lists: read in the game as (x, width)
+            for name, x, units in (("PIC_base_header", 0, 1920), ("PIC_base", 0, 1920), ("PIC_bg_btl_preparation", -168, 1584),
+                                   ("WIN_base_bk", 0, 1962), ("PIC_base_green", 0, 1920), ("PIC_base_zonau", 0, 2048),
+                                   ("PIC_eff_wave_00", 0, 2048), ("PIC_eff_wave_01", 0, 2048)):
+                half = units / 2 * width(name, "NULL_top", canvas, units)
+                self.assertLessEqual(x - half, -canvas / 2 + 1e-3)          # from the left edge
+                self.assertGreater(x + half, 900 if units == 1584 else canvas / 2)
+            for name, units in (("PIC_base", 256), ("PIC_base", 1500), ("WIN_base_bk", 260), ("another", 1920)):
+                self.assertEqual(width(name, "NULL_btn", canvas, units), 1.0)
+            left = place("PIC_cmn_bg_gra_l", "NULL_bg", -960.0, canvas)     # its left edge, and its right one as it was
+            self.assertEqual(left, -canvas / 2)
+            self.assertAlmostEqual(left + 600 * width("PIC_cmn_bg_gra_l", "NULL_bg", canvas, 600), -360.0, places=3)
         self.assertEqual((place("NULL_lt", "NULL_all", -960.0, 1920), width("PIC_appline_u", "NULL_all", 1920)),
                          (-960.0, 1.0))
 
@@ -992,11 +1068,11 @@ class DisplaySettingsTests(unittest.TestCase):
 #include <assert.h>
 #include "hwaoi_display.h"
 int main(void) {
- const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600","5120x1440"};
- unsigned widths[]={1280,1920,2560,3840,2560,3440,3840,5120}, heights[]={720,1080,1440,2160,1080,1440,1600,1440};
- unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592,3840};   // 1080 high, the output's shape
+ const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600","5120x1440","5120x2160"};
+ unsigned widths[]={1280,1920,2560,3840,2560,3440,3840,5120,5120}, heights[]={720,1080,1440,2160,1080,1440,1600,1440,2160};
+ unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592,3840,2560};   // 1080 high, the output's shape
  unsigned size[2], canvas[2], window[2]; float scale;
- for(unsigned i=0;i<8;i++) { assert(hwaoi_display_size(names[i],size));
+ for(unsigned i=0;i<9;i++) { assert(hwaoi_display_size(names[i],size));
   hwaoi_display_window(size,window);   // the game's own 3840x2160 while the output fits in it, else as wide as the output
   assert(window[0]==(i<7?3840:5120) && window[1]==2160 && window[0]>=size[0] && window[1]>=size[1]);
   assert(size[0]==widths[i] && size[1]==heights[i]);
@@ -1012,7 +1088,7 @@ int main(void) {
  { unsigned tall[2]={3840,2400},w2[2]; hwaoi_display_window(tall,w2); assert(w2[0]==3840&&w2[1]==2400); }
  unsigned odd[2]={2561,1080}; hwaoi_display_canvas(odd,canvas,&scale); assert(canvas[0]==2562);   // even widths
  unsigned none[2]={0,0}; hwaoi_display_canvas(none,canvas,&scale); assert(canvas[0]==1920&&canvas[1]==1080&&scale==1.0f);
- const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x2160","-1920x1080"," 1920x1080"};
+ const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x2161","-1920x1080"," 1920x1080"};
  for(unsigned i=0;i<sizeof bad/sizeof *bad;i++) {size[0]=111;size[1]=222;
   assert(!hwaoi_display_size(bad[i],size));assert(size[0]==111&&size[1]==222);}
  unsigned output[2],scene[2];uint64_t child,parent,extra;
@@ -1040,6 +1116,12 @@ int main(void) {
  hwaoi_display_window(output,window);
  assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
  assert(child==0x1aac00000ull&&parent==0x1c3705008ull&&extra==0x87e00000ull);
+ // 5120x2160, the largest: 3631 MiB and the window's 32, with room left under the guest heap's 13 GiB
+ assert(hwaoi_display_dimensions("5120x2160",NULL,output,scene));
+ hwaoi_display_window(output,window);
+ assert(window[0]==5120&&window[1]==2160);
+ assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
+ assert(child==(8318ull<<20)&&extra==(3664ull<<20)&&(9ull<<30)+extra<(13ull<<30));
  unsigned game_window[2]={3840,2160};   // the game's own window adds nothing
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
  assert(hwaoi_display_pool_plan(scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);
