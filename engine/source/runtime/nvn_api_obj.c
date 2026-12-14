@@ -576,7 +576,6 @@ static int prog_set_shaders(prog_t *o, int n, const NVNshaderData *sd) {
     uint32_t ctl_size[6] = {0}, code_size[6] = {0};
     uint8_t portable[6] = {0}, headers[6][0x48];
     size_t raw_bytes = 0, portable_bytes = 0;
-    int known = 0;
     if (n && !plat_mem_read((uintptr_t)sd, next, (size_t)n * sizeof *sd)) return 0;
     for (int i = 0; i < n; i++) {
         const uint8_t *ctl = next[i].control;
@@ -616,7 +615,7 @@ static int prog_set_shaders(prog_t *o, int n, const NVNshaderData *sd) {
             // Registration retains inputs, not a completed translation. Lower
             // only the stage actually requested by the rendering backend.
             gfx_shader_nvn2_dump(saved_ctl, saved_code);
-            known |= vk_known_stage(saved_ctl, ctl_size[i], saved_code, code_size[i]);   // before the source is packed
+            vk_known_stage(saved_ctl, ctl_size[i], saved_code, code_size[i]);   // before the source is packed
         } else if (portable[i]) {
             uint8_t *saved_ctl = owned + (size_t)i * 0x880;
             if (!plat_mem_read((uintptr_t)ctl, saved_ctl, 0x880)) goto fail;
@@ -639,7 +638,7 @@ static int prog_set_shaders(prog_t *o, int n, const NVNshaderData *sd) {
     }
     o->serial = nvn_new_serial();
     NVN_LOG("ProgramSetShaders %p n=%d data0=%#llx", (void *)o, n, n ? (unsigned long long)next[0].data : 0ull);
-    if (!known) vk_exec_program_registered(o);             // else it is prepared with the state it is known to be used with
+    vk_exec_program_registered(o);
     return 1;
 fail:
     free(owned);

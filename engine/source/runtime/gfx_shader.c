@@ -2458,10 +2458,11 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
 // svc_runtime_limit() workers, one per translator child. A job owns copies of the control section and the code, so the
 // guest may free or rewrite its program while the job waits. A key stays in X.waits while its job is queued or running,
 // and for good when the translation failed, so a failing shader is not sent again on every draw.
-// Three queues, the first one that holds a job is served: what a draw or a dispatch asked for, what a recorded command
-// list will ask for when it is replayed (gfx_shader_ahead), and the guesses made when the game registers a program
-// (gfx_shader_prefetch).
-enum { XQ_DEMAND, XQ_AHEAD, XQ_GUESS, XQ_COUNT };
+// Four queues, the first one that holds a job is served: what a draw or a dispatch asked for, what a recorded command
+// list will ask for when it is replayed (gfx_shader_ahead), what real play is known to use (gfx_shader_known), and the
+// guesses made when the game registers a program (gfx_shader_prefetch). The guesses are made for known programs too: the
+// list may know a program only from a dispatch with nothing bound.
+enum { XQ_DEMAND, XQ_AHEAD, XQ_KNOWN, XQ_GUESS, XQ_COUNT };
 
 // The stages of one recorded draw (gfx_shader_ahead), translated by as many workers at once: the one that finishes last
 // hands them to the pipeline side (gfx_shader_ahead_ready).
@@ -2607,7 +2608,7 @@ static void job_free(XJob *j) {
 static void job_run(XJob *j) {
     const GfxShader *s = translate(&j->r, j->stage, j->control, j->code, &j->a);
     alt_put(j->r.code_hash, &j->a, s);
-    if (j->queue == XQ_GUESS && s && j->stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);
+    if (j->queue >= XQ_KNOWN && s && j->stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);
     plat_mutex_lock(&X.lock);
     XDraw *draws = wait_done(j->r.key, !s);
     plat_mutex_unlock(&X.lock);
@@ -2622,7 +2623,7 @@ static void job_run(XJob *j) {
 // Queued jobs of this code that no draw or dispatch asked for are dropped with their wait entries: a request with the
 // real answers is about to translate it, and the queued copy would repeat seconds of work on the backlog.
 static _Thread_local int t_queue;                          // XQ_* of the job get_async_one queues
-static _Thread_local const GfxShaderAnswers *t_also;      // gfx_shader_prefetch's second guess, for the job it queues
+static _Thread_local const GfxShaderAnswers *t_also;      // gfx_shader_prefetch's second guess, until a job has it
 static _Thread_local AheadDraw **t_draw;                  // raw_run's draw: the entry of its shader takes it
 static _Thread_local int t_draw_stage;
 static void drop_prefetched(const uint8_t code_hash[32]) {
@@ -2717,11 +2718,14 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (s) return shader_matches_request(s, &r) ? (plat_inc64(&n_hits), s) : fail("cached stage contract differs from request", NULL);
     plat_mutex_lock_shared(&X.lock);
     XWait *w = *wait_slot(r.key);
-    int failed = w && w->failed, join = w && !failed && (t_draw || (w->job && w->job->queue > t_queue));
+    int failed = w && w->failed, join = w && !failed && (t_draw || t_also || (w->job && w->job->queue > t_queue));
     plat_mutex_unlock_shared(&X.lock);
     if (join) {
         plat_mutex_lock(&X.lock);
-        if ((w = *wait_slot(r.key))) wait_join(w), failed = w->failed;
+        if ((w = *wait_slot(r.key))) {
+            wait_join(w), failed = w->failed;
+            if (t_also && w->job && !w->job->has_also) w->job->also = *t_also, w->job->has_also = 1, t_also = NULL;
+        }
         plat_mutex_unlock(&X.lock);
         if (!w && (s = mem_find(r.key))) return plat_inc64(&n_hits), s;   // it came in between
     }
@@ -2744,8 +2748,8 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (queued) {
         memcpy(ctl, control, CONTROL_SIZE), memcpy(cd, code, r.length);
         *j = (XJob){.stage = stage, .r = r, .control = ctl, .code = cd, .a = *a, .queue = t_queue,
-                    .has_also = t_queue == XQ_GUESS && t_also};
-        if (j->has_also) j->also = *t_also;
+                    .has_also = t_also != NULL};
+        if (j->has_also) j->also = *t_also, t_also = NULL;
         j->r.c1 = cd + (r.length - r.c1_len);
         memcpy(e->key, r.key, 32);
         e->job = j, *slot = e;
@@ -2809,10 +2813,11 @@ int gfx_shader_prefetch(int stage, const uint8_t *control, const uint8_t *code, 
     const GfxShaderAnswers *was_also = t_also;
     t_queue = XQ_GUESS, t_also = also;
     const GfxShader *s = get_async_one(r, stage, control, code, a, &pending);
+    int left = pending && t_also;                          // a worker has the first one in hand already (vk_known.c's job)
     t_queue = was, t_also = was_also;
     alt_put(r.code_hash, a, s);
     if (s && stage == GFX_STAGE_CS) gfx_shader_prefetched(s, 0);   // already translated: its pipeline can be built now
-    if (also_needed(s, also, a)) pending |= gfx_shader_prefetch(stage, control, code, code_size, also, NULL);
+    if (left || also_needed(s, also, a)) pending |= gfx_shader_prefetch(stage, control, code, code_size, also, NULL);
     return pending;
 }
 
@@ -2861,7 +2866,7 @@ static void raw_queue(GfxAheadStage *st, int n, int queue, int tag) {
 }
 
 void gfx_shader_ahead(GfxAheadStage *st, int n) { raw_queue(st, n, XQ_AHEAD, -1); }
-void gfx_shader_known(GfxAheadStage *st, int n, int tag) { raw_queue(st, n, XQ_GUESS, tag); }
+void gfx_shader_known(GfxAheadStage *st, int n, int tag) { raw_queue(st, n, XQ_KNOWN, tag); }
 
 _Static_assert(GFX_ANSWERS_PACKED == GS_ANS_PACKED, "the recorded answers' size");
 void gfx_shader_answers_unpack(const uint8_t packed[GFX_ANSWERS_PACKED], GfxShaderAnswers *a) { unpack_geometry_answers(packed, a); }

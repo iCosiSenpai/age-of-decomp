@@ -48,10 +48,10 @@ logs to find and fix problems: please report what you see, with the newest `game
   they are made from your own copy of the game. At a first start with nothing kept from before, the pictures of the way
   from the title into a battle and of its first minutes waited 53 times for a shader here, 2.4 seconds in all; now they
   do not wait once.
-- *Resonate* in the Depths: the game stopped when the emblem lit up, and the light of that moment came as one glaring
-  picture. The light is the game's and fades within a moment; the stop left only its brightest picture. It took 2.8
-  seconds here, for one very large shader that was prepared for another kind of data than it got. It is one of nine like
-  that, and all nine are prepared the right way now. Thanks to lustrousdragon (#129).
+- *Resonate* in the Depths: when an emblem lights up, streaks of light run across it for about a second and a half. The
+  game stopped just then, and all that was left of them was one glaring picture. It took 2.8 seconds here, for one very
+  large shader that was prepared for another kind of data than it got. It is one of nine like that, and all nine are
+  prepared the right way now. Thanks to lustrousdragon (#129).
 
 ### Graphics
 - The characters in the menus have their own colours again. Where the menus show them in 3D, as in the Plus menu, they
