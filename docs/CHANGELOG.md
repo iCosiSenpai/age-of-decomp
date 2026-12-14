@@ -42,8 +42,23 @@ logs to find and fix problems: please report what you see, with the newest `game
 
   Thanks to a player on RecompLauncher with an RX 9070 GRE, whose log showed one picture standing for 22.5 seconds
   (2026-12-13), and to lustrousdragon, whose log and video showed the pause at *Resonate* (#129).
+- Most of those shaders are now ready before you see them, also at the first start after an update. The game has 15,000
+  and a battle needs a few hundred, but nothing said which. I let it record them in every story mission, and Age of
+  Decomp carries that list now: numbers that name the shaders, nothing of the game itself. While the title screen loads,
+  they are made from your own copy of the game. At a first start with nothing kept from before, the pictures of the way
+  from the title into a battle and of its first minutes waited 53 times for a shader here, 2.4 seconds in all; now they
+  do not wait once.
+- *Resonate* in the Depths: the game stopped when the emblem lit up, and the light of that moment came as one glaring
+  picture. The light is the game's and fades within a moment; the stop left only its brightest picture. It took 2.8
+  seconds here, for one very large shader that was prepared for another kind of data than it got. It is one of nine like
+  that, and all nine are prepared the right way now. Thanks to lustrousdragon (#129).
 
 ### Graphics
+- The characters in the menus have their own colours again. Where the menus show them in 3D, as in the Plus menu, they
+  were washed out, and what glows on them had a stain of light with a hard edge around it. At the game's own 1600x900 the
+  menu shows a second picture it makes for that, and at every other resolution it read the first one without turning its
+  colours back. It needs the game built again by this version. Thanks to Kikotsu (#98) and to a player on RecompLauncher
+  with a GTX 1070 Ti (2026-12-14).
 - With *Performance overlay* on, the game could stop with code 70 a few seconds after
   its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn
   from, sometimes while the graphics card was still reading it. An RX 6750 XT stopped there in two of four starts. That
@@ -82,6 +97,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   rest while the game is being built. If something is wrong the setup stops and says so, with how many MB are missing.
   The game's own message says the same now; it said that the .nup had changed. Thanks to flo-57, whose game closed at
   the last hit on Miasgayla: the last 214 MB of the .nup were empty (#105).
+- A movie from the damaged part of a .nup no longer closes the game: it plays as far as it goes, and the game goes on
+  after it. The log says which file to copy again. Any other damaged file still stops the game, with its name.
 
 ### Ultrawide (21:9 and 32:9)
 - The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that
@@ -90,7 +107,16 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The map no longer shows at both sides of a shop or of the device dispenser: the sides are black, as beside a movie.
   The game draws the map behind those pictures, where a 16:9 screen never shows it. Seen here in the armoury; my save
   does not reach the dispenser yet, whose picture is handled in the same way.
-- Both need the game to be built again. Thanks to lustrousdragon for the two screenshots (#104).
+- The screen of preparations before a battle: the bars above and below and the shade on the left go to the edges of the
+  screen, as its scene does, and so do the bars of the shops. The band of a tutorial there is as wide; I could not see that
+  one here, my save has no tutorials left.
+- The shade behind the map's lists no longer begins with a line down the map.
+- All of these need the game to be built again. Thanks to lustrousdragon for the screenshots (#104).
+
+### Thank you
+This version comes from your reports, logs, videos and tests. Thank you flo-57, supermahars, lustrousdragon,
+ApArtGirlBrock, 6633and6633, Kikotsu, RTFerraz, youcia190, PandaChung, n8vchr28zb-ops, calamitousage and Ostarion77, the
+players who write on RecompLauncher, and the one who sent me a finished save: the shaders of every mission come from it.
 
 ## 0.4.4 (2026-12-13)
 
