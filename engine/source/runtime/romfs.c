@@ -283,6 +283,25 @@ static int sha_range_direct(const char *path, uint64_t offset, uint64_t size, ch
     return 1;
 }
 
+// How many bytes at the end of the .nup are zero: what is left of a copy that stopped before its end in a file made in
+// its full size first (GitHub #105: the last 214 MB, the film after a boss among them). Up to 4 GiB are looked at.
+static uint64_t nup_empty_end(void) {
+    enum { STEP = 1 << 20 };
+    uint8_t *buf = malloc(STEP);
+    uint64_t end = ROMFS_NUP_SIZE, empty = 0;
+    while (buf && end && empty < (4ull << 30)) {
+        uint32_t n = end < STEP ? (uint32_t)end : STEP;
+        if (plat_file_pread(image, buf, n, end - n) != n) break;
+        uint32_t k = n;
+        while (k && !buf[k - 1]) k--;
+        empty += n - k;
+        if (k) break;
+        end -= n;
+    }
+    free(buf);
+    return empty;
+}
+
 // An entry whose bytes did not give its SHA-256 (RecompLauncher report 176349: "RomFS entry ... failed SHA-256", code
 // 70, with nothing else to go on). It is hashed again: the same wrong bytes twice are what the file holds, a right hash
 // the second time is a read that went wrong once (the drive, its cable or the memory), and a third hash says that the
@@ -321,8 +340,13 @@ static void verify_failed(Entry e, const char *expected, const char *first) {
         rt_fatal("RomFS entry %s failed SHA-256: the build's cache.bin changed since the setup made it (a damaged "
                  "file or drive): build the game again (the launcher's setup, or RecompLauncher's Repair)",
                  entry_name(e));
-    rt_fatal("RomFS entry %s failed SHA-256: the .nup differs from the copy the game was built from at this file (it "
-             "changed, or the drive damaged it): copy the .nup again from your dump", entry_name(e));
+    // The index's SHA-256 is the .nup's own for this file: the setup did not read the file itself up to 0.4.4.
+    uint64_t empty = nup_empty_end();
+    if (empty >= 1 << 20 && e.offset + e.size > ROMFS_NUP_SIZE - empty)
+        rt_fatal("RomFS entry %s failed SHA-256: the .nup was not copied to its end, its last %.0f MB are empty: copy the "
+                 ".nup again from your dump", entry_name(e), empty / 1048576.0);
+    rt_fatal("RomFS entry %s failed SHA-256: the .nup is damaged at this file (its copy went wrong, or the drive damaged "
+             "it): copy the .nup again from your dump", entry_name(e));
 }
 
 // Hashes entry i and compares it with the index (verify_failed when it differs). Under the entry's stripe lock.

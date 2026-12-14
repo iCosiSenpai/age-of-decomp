@@ -189,6 +189,12 @@ class AppState {
       p.result = 'error';
       p.error = e.text ?? null;
       p.code = e.code ?? null;
+      if (e.code === 'copy-damaged') {
+        p.stage = 1; // "Checking the game files", whatever the engine was doing meanwhile
+        p.error = e.missing_mb
+          ? tr('Your .nup was not copied to its end: its last {mb} MB are empty. Copy it again from your dump, then press Continue the build.', { mb: String(e.missing_mb) })
+          : tr('Your .nup is damaged. Copy it again from your dump, then press Continue the build.');
+      }
       if (e.code === 'saves-not-back') {
         // The game is built: every stage is done, only the saves wait beside the folder (prepare.rs put_back_before_ready)
         p.stage = PREPARE_STAGES.length + 1;

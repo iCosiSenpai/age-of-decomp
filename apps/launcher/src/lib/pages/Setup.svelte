@@ -134,6 +134,8 @@
         return tr('Program code');
       case 'romfs':
         return tr('Game resources');
+      case 'end':
+        return tr('End of the copy');
       default:
         return id;
     }
@@ -149,6 +151,9 @@
   }
   let pct = $derived(Math.round(app.prepare.fraction * 100));
   let diskOk = $derived(disk ? disk.free_gb >= NEED_GB : true);
+
+  // The right game in a copy that is damaged or stopped before its end (aod-nup profile.rs, step "end").
+  let badCopy = $derived(!!report && !report.ok && report.steps.every((s) => s.ok || s.id === 'end'));
 
   // The game is built and only the saves set aside wait to go back (prepare.rs put_back_before_ready): amber, its own
   // caption, not the red of a failed build (round 7 of the 2026-12-03 audit).
@@ -237,7 +242,7 @@
       </div>
     {:else if step === 2}
       <h2>{tr('Checks')}</h2>
-      <p class="lead">{tr('Making sure this is the exact build the engine supports. Only the file list and the program code are read.')}</p>
+      <p class="lead">{tr('Making sure this is the exact build the engine supports. The file list, the program code and the last file are read; the rest of the copy is checked during the build.')}</p>
       {#if checking}
         <div class="checking"><span class="spinner"></span> {tr('Reading your file…')}</div>
       {:else if checkError}
@@ -255,7 +260,7 @@
         {#if report.ok}
           <div class="result ok"><Icon name="check" size={20} /> {tr('Everything matches. Build ID {id}.', { id: (report.build_id ?? '').slice(0, 16) })}</div>
         {:else}
-          <div class="result bad"><Icon name="warn" size={20} /> {tr('This file cannot be used as it is. The game needs the base game and update 1.0.3 (NCM 196608).')}</div>
+          <div class="result bad"><Icon name="warn" size={20} /> {badCopy ? tr('This is the right game, but the copy is damaged: copy the .nup again from your dump.') : tr('This file cannot be used as it is. The game needs the base game and update 1.0.3 (NCM 196608).')}</div>
         {/if}
       {/if}
       <div class="actions">

@@ -6,12 +6,13 @@
 
 use crate::config::Config;
 use crate::paths::{self, Paths};
+use aod_nup::payload::{self, Damage, Outcome, Piece};
 use serde::Serialize;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -43,17 +44,126 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta_s: Option<f64>,
     /// An error the launcher words itself, in the player's language (`text` stays the English one): "saves-not-back",
-    /// with `path`, the folder the saves wait in (the build itself is complete).
+    /// with `path`, the folder the saves wait in (the build itself is complete); "copy-damaged", the player's .nup,
+    /// with `missing_mb` when its end is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_mb: Option<u64>,
 }
 
 impl Event {
     fn new(kind: &'static str) -> Event {
-        Event { kind, stage: None, fraction: None, text: None, line: None, elapsed_s: None, eta_s: None, code: None, path: None }
+        Event {
+            kind, stage: None, fraction: None, text: None, line: None, elapsed_s: None, eta_s: None, code: None, path: None,
+            missing_mb: None,
+        }
     }
+}
+
+/// The files the game will read from the player's .nup while it plays (`aod_nup::payload`), which the engine leaves
+/// unread: the last of them is read before anything is built, the rest while the engine compiles. A copy that stopped
+/// before its end, or went bad on the drive, is then found here and not in the middle of a battle (GitHub #105). A copy
+/// read whole once is remembered in `nup-checked.json` and not read again while it stays the same file.
+struct CopyCheck {
+    nup: PathBuf,
+    pieces: Vec<Piece>,
+    record: PathBuf,
+    stamp: serde_json::Value,
+    /// The engine has read what it needs from the .nup: a hard disk is not asked for two things at once.
+    go: AtomicBool,
+    stop: AtomicBool,
+    done: AtomicU64,
+    whole: AtomicBool,
+    damage: Mutex<Option<Damage>>,
+}
+
+impl CopyCheck {
+    /// None: this very file was read whole before, or it cannot be listed (the engine then says what is wrong with it).
+    fn new(paths: &Paths, job: &Job) -> Option<CopyCheck> {
+        let nup = aod_nup::Nup::open(&job.nup).ok()?;
+        let update = job.update.as_ref().map(aod_nup::Nup::open).transpose().ok()?;
+        let pieces = payload::pieces(&nup, update.as_ref(), &aod_nup::profile::GameProfile::hwaoi()).ok()?;
+        let (record, stamp) = (paths.data.join("nup-checked.json"), copy_stamp(&nup)?);
+        let known = fs::read(&record).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        (!pieces.is_empty() && known.as_ref() != Some(&stamp)).then(|| CopyCheck {
+            nup: job.nup.clone(),
+            pieces,
+            record,
+            stamp,
+            go: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            done: AtomicU64::new(0),
+            whole: AtomicBool::new(false),
+            damage: Mutex::new(None),
+        })
+    }
+
+    fn read(&self, pieces: &[Piece], control: &Control, told: &mut dyn FnMut(f64)) -> Outcome {
+        payload::check(&self.nup, pieces, &mut |done, total| {
+            self.done.store(done, Ordering::SeqCst);
+            told(done as f64 / total.max(1) as f64);
+            !self.stop.load(Ordering::SeqCst) && !control.cancel.load(Ordering::SeqCst)
+        })
+    }
+
+    /// All but the last file, beside the engine, which is stopped when one is damaged.
+    fn read_rest(&self, control: &Control) {
+        while !self.go.load(Ordering::SeqCst) {
+            if self.stop.load(Ordering::SeqCst) || control.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        match self.read(&self.pieces[..self.pieces.len() - 1], control, &mut |_| {}) {
+            Outcome::Whole => self.whole.store(true, Ordering::SeqCst),
+            Outcome::Damaged(d) => {
+                *self.damage.lock().unwrap() = Some(d);
+                stop_engine(control);
+            }
+            Outcome::Stopped => {}
+        }
+    }
+
+    /// How much of `read_rest` is done.
+    fn share(&self) -> f64 {
+        let total: u64 = self.pieces[..self.pieces.len() - 1].iter().map(|p| p.size).sum();
+        self.done.load(Ordering::SeqCst) as f64 / total.max(1) as f64
+    }
+
+    fn remember(&self) {
+        // Not written: the copy is only read again the next time.
+        let _ = self.record.parent().map(fs::create_dir_all);
+        let _ = fs::write(&self.record, self.stamp.to_string());
+    }
+}
+
+/// What tells this file from another one, or from the same one copied again.
+fn copy_stamp(nup: &aod_nup::Nup) -> Option<serde_json::Value> {
+    let m = fs::metadata(nup.path()).ok()?;
+    let ns = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string())
+    };
+    #[cfg(unix)]
+    let file = { use std::os::unix::fs::MetadataExt; m.ino().to_string() };
+    #[cfg(not(unix))]
+    let file = ns(m.created()).unwrap_or_default();
+    let id = nup.identity();
+    Some(serde_json::json!({ "size": id.size, "header": id.header, "toc": id.toc, "modified": ns(m.modified())?, "file": file }))
+}
+
+/// The setup ends because the player's copy is damaged: `text` says how and what to do.
+fn copy_damaged(d: &Damage, stage: u32, log: &Mutex<fs::File>, sink: &mut dyn FnMut(Event)) -> Result<(), String> {
+    let _ = writeln!(log.lock().unwrap(), "Age of Decomp: {} ({}, {} bytes at the end are zero)", d.reason(), d.name, d.empty_end);
+    let mut e = Event::new("error");
+    e.text = Some(d.reason());
+    e.stage = Some(stage);
+    e.code = Some("copy-damaged");
+    e.missing_mb = d.missing_mb();
+    sink(e);
+    Err(d.reason())
 }
 
 pub struct Job {
@@ -477,10 +587,10 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     }
     let version = crate::config::prepare_version();
     let marker = job.output.join(format!("aod-ready-v{version}.json"));
-    match fs::remove_file(&marker) {
+    let finished = match fs::remove_file(&marker) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-        _ => {}
-    }
+        removed => removed.is_ok(),
+    };
     set_aside_early_files(paths, &job.output)?;
     let _put_back = PutBack(&job.output);
     std::fs::create_dir_all(paths.logs()).map_err(|e| e.to_string())?;
@@ -490,6 +600,44 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     for line in put_back_into_built_folder(&job.output) {
         let _ = writeln!(log.lock().unwrap(), "Age of Decomp: {line}");
         eprintln!("Age of Decomp: {line}");
+    }
+
+    let started = Instant::now();
+    let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
+    // The engine's share of the bar: (where it starts, how long it is).
+    let mut engine_share = (0.0f64, 1.0f64);
+    let mut emit_progress = |stage: u32, frac: f64, sink: &mut dyn FnMut(Event), force: bool| {
+        if !force && last_emit.elapsed().as_millis() < 150 {
+            return;
+        }
+        last_emit = Instant::now();
+        let elapsed = started.elapsed().as_secs_f64();
+        let mut e = Event::new("progress");
+        e.stage = Some(stage);
+        e.fraction = Some(frac);
+        e.text = Some(STAGE_TEXT[(stage - 1) as usize].to_string());
+        e.elapsed_s = Some(elapsed);
+        e.eta_s = (frac > 0.04).then(|| elapsed / frac * (1.0 - frac));
+        sink(e);
+    };
+    emit_progress(1, 0.0, &mut sink, true);
+
+    let check = CopyCheck::new(paths, job).map(Arc::new);
+    if let Some(c) = &check {
+        // A copy that stopped shows in its last file, before anything is built. The engine is done with a finished build
+        // in about ten seconds: there the whole copy is read first, and the bar is its progress.
+        let last = if finished { 0 } else { c.pieces.len() - 1 };
+        engine_share = if finished { (0.9, 0.1) } else { (0.0, 0.96) };
+        let outcome = c.read(&c.pieces[last..], &control, &mut |f| if finished { emit_progress(1, f * 0.9, &mut sink, false) });
+        match outcome {
+            Outcome::Whole => c.whole.store(finished, Ordering::SeqCst),
+            Outcome::Damaged(d) => return copy_damaged(&d, 1, &log, &mut sink),
+            Outcome::Stopped => {
+                control.cancel.store(false, Ordering::SeqCst);
+                sink(Event::new("cancelled"));
+                return Err("cancelled".into());
+            }
+        }
     }
 
     let mut cmd = Command::new(&python);
@@ -563,25 +711,11 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
         }
     });
 
-    let started = Instant::now();
+    let reader = check.clone().filter(|c| !c.whole.load(Ordering::SeqCst)).map(|c| {
+        let control = control.clone();
+        std::thread::spawn(move || c.read_rest(&control))
+    });
     let mut stage = 1u32;
-    let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
-    let mut emit_progress = |stage: u32, frac: f64, sink: &mut dyn FnMut(Event), force: bool| {
-        if !force && last_emit.elapsed().as_millis() < 150 {
-            return;
-        }
-        last_emit = Instant::now();
-        let elapsed = started.elapsed().as_secs_f64();
-        let mut e = Event::new("progress");
-        e.stage = Some(stage);
-        e.fraction = Some(frac);
-        e.text = Some(STAGE_TEXT[(stage - 1) as usize].to_string());
-        e.elapsed_s = Some(elapsed);
-        e.eta_s = (frac > 0.04).then(|| elapsed / frac * (1.0 - frac));
-        sink(e);
-    };
-    emit_progress(1, 0.0, &mut sink, true);
-
     let stdout = child.stdout.take().unwrap();
     let mut complete = false;
     for raw in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
@@ -590,9 +724,12 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
         let _ = writeln!(log.lock().unwrap(), "{line}");
         if let Some(s) = stage_of(&line) {
             stage = s;
-            emit_progress(stage, overall(stage, 0.0), &mut sink, true);
+            emit_progress(stage, engine_share.0 + engine_share.1 * overall(stage, 0.0), &mut sink, true);
+            if let Some(c) = check.as_ref().filter(|_| s >= 5) {
+                c.go.store(true, Ordering::SeqCst); // from the translation on the engine no longer reads the .nup
+            }
         } else if let Some(sub) = sub_progress(stage, &line) {
-            emit_progress(stage, overall(stage, sub), &mut sink, false);
+            emit_progress(stage, engine_share.0 + engine_share.1 * overall(stage, sub), &mut sink, false);
         }
         if line.starts_with("BUILD COMPLETE") {
             complete = true;
@@ -604,8 +741,29 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     let status = child.wait().map_err(|e| e.to_string())?;
     let _ = err_thread.join();
     control.pid.store(0, Ordering::SeqCst);
+    let built = status.success() && complete;
+    if let (Some(c), Some(t)) = (&check, reader) {
+        // The engine is usually the slower of the two; on a hard disk the copy can be.
+        c.stop.fetch_or(!built, Ordering::SeqCst);
+        c.go.store(true, Ordering::SeqCst);
+        while !t.is_finished() {
+            emit_progress(stage, engine_share.1 + (0.999 - engine_share.1) * c.share(), &mut sink, false);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = t.join();
+    }
     let cancelled = control.cancel.swap(false, Ordering::SeqCst);
-    if status.success() && complete {
+    if let Some(d) = check.as_ref().and_then(|c| c.damage.lock().unwrap().take()) {
+        return copy_damaged(&d, stage, &log, &mut sink);
+    }
+    // Stopped while the copy was still being read: the build is there, and the next run reads the copy again.
+    if built && check.as_ref().is_none_or(|c| c.whole.load(Ordering::SeqCst)) {
+        if let Some(c) = &check {
+            let read: u64 = c.pieces.iter().map(|p| p.size).sum();
+            let _ = writeln!(log.lock().unwrap(), "Age of Decomp: the copy of the game is whole: {} files in it, {:.1} GB, read and compared",
+                             c.pieces.len(), read as f64 / 1e9);
+            c.remember();
+        }
         // The saves go back before the build says it is ready: before, the marker and `done` came first and a save
         // that could not go back stayed in kept_dir behind an exit 0.
         match put_back_before_ready(&job.output) {
@@ -659,6 +817,10 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
 pub fn cancel(control: &Control) {
     // Kept also while the engine has not started yet: `run` stops it as soon as it has.
     control.cancel.store(true, Ordering::SeqCst);
+    stop_engine(control);
+}
+
+fn stop_engine(control: &Control) {
     let pid = control.pid.load(Ordering::SeqCst);
     if pid == 0 {
         return;
@@ -666,7 +828,9 @@ pub fn cancel(control: &Control) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000).status();
+        // Its words, in Windows' language and code page, are not for the launcher's own output (RecompLauncher reads it).
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000)
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     #[cfg(not(windows))]
     {

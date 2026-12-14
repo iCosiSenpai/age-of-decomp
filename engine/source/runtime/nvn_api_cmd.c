@@ -278,13 +278,19 @@ static uint32_t nzombies, cap_zombies;
 // prefix, so the handle (its address) and every prefix field stay valid. Whoever reads a copy (copy_touch, the
 // asynchronous submit, nvn_handle_bytes) makes it whole again first (copy_resident); a read while it is being packed
 // cancels the packing. Lock order: copy_lock, then pack_lock. TOTK_COPY_PACK=0 keeps copies in the heap.
+// Age of Decomp: no lock is held while a copy is compressed. Up to 0.4.4 the thread kept copy_lock shared for it, and
+// the game, which takes that lock alone for every recording it ends and all the control memory it adds, waited for a
+// whole pass: 20 to 86 ms every 250 ms while recordings of two seconds before were packed, one slow frame in 15 or 16.
+// A copy released meanwhile is the thread's to free (Pk.reading, Pk.gone).
 #define PACK_MIN (16u << 10)
-#define PACK_MAX (4u << 20)       // larger copies stay whole: packing holds copy_lock shared while it compresses
+#define PACK_MAX (4u << 20)       // larger copies stay whole
 #define PACK_PAGE 4096u
 #define PACK_IDLE_MS 2000u
 #define PACK_SCAN_MS 250u
 enum { PK_LIVE, PK_PACKING, PK_PACKED, PK_KEEP };   // PK_KEEP: did not compress to 70%, stays whole
-typedef struct { uint64_t serial, made_ms, last_ms; size_t alloc; uint8_t *blob; size_t blob_n; int state; } Pk;
+// reading: the packing thread reads the copy's pages without a lock. gone: the copy was released while it did, so the
+// pages and this record are freed by that thread. Both under pack_lock.
+typedef struct { uint64_t serial, made_ms, last_ms; size_t alloc; uint8_t *blob; size_t blob_n; int state, reading, gone; } Pk;
 typedef struct { uint64_t handle, serial; } PkQ;
 static PlatMutex pack_lock = PLAT_MUTEX_INIT;
 static nvn_hmap pk_map = {.klen = 8};   // handle -> Pk of a copy in its own pages
@@ -369,14 +375,17 @@ static void pk_register(uint64_t handle, size_t alloc) {
 }
 
 // Frees a copy (or a clone) of either kind once nothing can reach it: under the exclusive copy_lock, or after
-// release_copies took it out of copy_live (copy_garbage_free, possibly on the reclaim thread). Packing runs only on live
-// copies and holds copy_lock shared while it works, so it is done with this one.
+// release_copies took it out of copy_live (copy_garbage_free, possibly on the reclaim thread). The packing thread may
+// still be reading the pages of one that was live a moment ago: then they are left to it.
 static void copy_free(copy_prefix *pf) {
     uint64_t handle = (uintptr_t)(pf + 1);
     plat_mutex_lock(&pack_lock);
     Pk *k = pk_map.n ? nvn_hm_del(&pk_map, &handle) : NULL;
     if (k && k->state == PK_PACKED) pk_packed--, pk_raw -= k->alloc - PACK_PAGE, pk_blob -= k->blob_n;
+    int left = k && k->reading;
+    if (left) k->gone = 1;
     plat_mutex_unlock(&pack_lock);
+    if (left) return;
     if (!k) {
         free(pf);
         return;
@@ -415,8 +424,10 @@ static void copy_resident(uint64_t handle) {
 // Packs the copy at handle if it is still the queued one, live, idle and not read by a queued submission.
 // Returns 1 when it should go back in the queue (read recently).
 static int pack_one(uint64_t handle, uint64_t serial) {
+    static uint8_t *scratch;   // this thread's own: the compressed bytes before a copy gets a block of their size
+    static size_t scratch_cap;
     int again = 0;
-    plat_mutex_lock_shared(&copy_lock);   // the copy cannot be freed while this runs
+    plat_mutex_lock_shared(&copy_lock);   // the copy cannot be freed between the lookup and `reading`
     copy_prefix *pf = nvn_hm_get(&copy_live, &handle);
     uint64_t replayed = gfx_replayed_submits(), now = plat_now_ms();
     plat_mutex_lock(&pack_lock);
@@ -426,29 +437,40 @@ static int pack_one(uint64_t handle, uint64_t serial) {
                __atomic_load_n(&sync_replays, __ATOMIC_SEQ_CST) > 0))
         go = 0, again = 1;
     uint64_t used = go ? __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) : 0;
-    if (go) k->state = PK_PACKING;
+    if (go) k->state = PK_PACKING, k->reading = 1;
     plat_mutex_unlock(&pack_lock);
-    if (go) {
-        uint8_t *tail = (uint8_t *)pf + PACK_PAGE;
-        size_t n = sizeof *pf + pf->bytes - PACK_PAGE, bound = nvn_copy_pack_bound(n);
-        uint8_t *blob = malloc(bound);
-        size_t z = blob ? nvn_copy_pack(blob, bound, tail, n) : 0;
-        int small = z && z <= n / 10 * 7;
-        plat_mutex_lock(&pack_lock);
-        if (k->state == PK_PACKING && __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) == used && small &&
-            nvn_pack_pages_drop(tail, k->alloc - PACK_PAGE)) {
-            uint8_t *fit = realloc(blob, z);
-            k->blob = fit ? fit : blob, k->blob_n = z, k->state = PK_PACKED;
+    size_t n = go ? sizeof *pf + pf->bytes - PACK_PAGE : 0;
+    plat_mutex_unlock_shared(&copy_lock);
+    if (!go) return again;
+    // No lock from here on: the game records, submits and releases meanwhile.
+    uint8_t *tail = (uint8_t *)pf + PACK_PAGE, *blob = NULL;
+    size_t bound = nvn_copy_pack_bound(n);
+    if (bound > scratch_cap) {
+        free(scratch);
+        scratch = malloc(bound), scratch_cap = scratch ? bound : 0;
+    }
+    size_t z = scratch ? nvn_copy_pack(scratch, scratch_cap, tail, n) : 0;
+    int small = z && z <= n / 10 * 7;
+    if (small && (blob = malloc(z))) memcpy(blob, scratch, z);
+    plat_mutex_lock(&pack_lock);
+    k->reading = 0;
+    int gone = k->gone;   // released meanwhile: copy_free left the pages and the record here
+    if (!gone && k->state == PK_PACKING) {
+        if (blob && __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) == used && nvn_pack_pages_drop(tail, k->alloc - PACK_PAGE)) {
+            k->blob = blob, k->blob_n = z, k->state = PK_PACKED;
             pk_packed++, pk_raw += k->alloc - PACK_PAGE, pk_blob += z, pk_packs++;
             blob = NULL;
-        } else if (k->state == PK_PACKING) {
+        } else {
             k->state = small ? PK_LIVE : PK_KEEP;
             again = small;
         }
-        plat_mutex_unlock(&pack_lock);
-        free(blob);
     }
-    plat_mutex_unlock_shared(&copy_lock);
+    plat_mutex_unlock(&pack_lock);
+    free(blob);
+    if (gone) {
+        nvn_pack_pages_free(pf, k->alloc);
+        free(k);
+    }
     return again;
 }
 
@@ -502,11 +524,47 @@ static void zombie_add(copy_prefix *pf) {   // copy_lock held
     zombie_bytes += sizeof *pf + pf->bytes;
 }
 
-static void zombie_sweep(uint64_t replayed) {   // copy_lock held
+// Copies nothing can reach any more, linked through their payloads, to be freed once copy_lock is given back.
+typedef struct { copy_prefix *head; uint64_t copies, bytes, paged; } Garbage;
+
+static void garbage_add(Garbage *g, copy_prefix *pf) {
+    // Both public and replay lifetimes ended. Its retired payload can hold a free-list link; pending/zombie payloads
+    // stay intact.
+    memcpy((uint8_t *)(pf + 1), &g->head, sizeof g->head);
+    g->head = pf;
+    g->copies++;
+    g->bytes += sizeof *pf + pf->bytes;
+    g->paged += sizeof *pf + pf->bytes >= PACK_MIN;
+}
+
+static void copy_garbage_free(void *head) {
+    copy_prefix *entry = head;
+    while (entry) {
+        copy_prefix *next;
+        memcpy(&next, (const uint8_t *)(entry + 1), sizeof next);
+        copy_free(entry);   // a copy in its own pages goes back to the OS, packed or not
+        entry = next;
+    }
+}
+
+// Age of Decomp: a copy in its own pages costs the system about 0.2 ms to take back, and the game's control memory comes
+// round with hundreds of them at once, every two minutes or so in a battle: 175 ms on the game's thread (fewer than
+// 1024 copies, so they were freed there). More than a few such copies go to the reclaim thread too.
+#define GARBAGE_PAGED_MAX 4
+// Returns whether the reclaim thread took them. No lock held.
+static int garbage_free(Garbage *g) {
+    if (!g->head) return 0;
+    if ((g->copies >= 1024 || g->paged > GARBAGE_PAGED_MAX) &&
+        nvn_reclaim_submit(g->head, g->copies, g->bytes, copy_garbage_free)) return 1;
+    copy_garbage_free(g->head);
+    return 0;
+}
+
+static void zombie_sweep(uint64_t replayed, Garbage *g) {   // copy_lock held
     for (uint32_t i = 0; i < nzombies;) {
         if (zombies[i]->used_at <= replayed) {
             zombie_bytes -= sizeof *zombies[i] + zombies[i]->bytes;
-            copy_free(zombies[i]);
+            garbage_add(g, zombies[i]);
             zombies[i] = zombies[--nzombies];
         } else {
             i++;
@@ -620,26 +678,15 @@ static void copy_add(uintptr_t lo, uintptr_t hi, uint8_t *copy) {
 }
 
 // Adding control memory again retires every recording copy made in it (the driver's handle lived there).
-static void copy_garbage_free(void *head) {
-    copy_prefix *entry = head;
-    while (entry) {
-        copy_prefix *next;
-        memcpy(&next, (const uint8_t *)(entry + 1), sizeof next);
-        copy_free(entry);   // a copy in its own pages goes back to the OS, packed or not
-        entry = next;
-    }
-}
-
 static void release_copies(uintptr_t lo, uintptr_t hi) {
     if (hi <= lo) return;
     int diag = nvn_memory_diagnostics();
     uint64_t begin = diag ? plat_now_ns() : 0, released = 0, released_bytes = 0;
     uint64_t replayed = gfx_replayed_submits();
-    copy_prefix *garbage = NULL;
-    uint64_t garbage_count = 0, garbage_bytes = 0;
+    Garbage garbage = {0};
     plat_mutex_lock(&copy_lock);
     uint64_t locked = diag ? plat_now_ns() : 0;
-    if (nzombies) zombie_sweep(replayed);
+    if (nzombies) zombie_sweep(replayed, &garbage);
     // The index holds a record in its starting page only. A fixed-size control record can straddle the preceding
     // page, so inspect that page too when the new storage overlaps the tail of such a record.
     uintptr_t first = lo > CTL_PER_RECORDING - 1 ? lo - (CTL_PER_RECORDING - 1) : 0;
@@ -658,14 +705,7 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
             released++;
             released_bytes += sizeof *pf + pf->bytes;
             if (pf->used_at > replayed) zombie_add(pf);   // a queued submission still reads it
-            else {
-                // Both public and replay lifetimes ended. Its retired payload
-                // can hold a free-list link; pending/zombie payloads stay intact.
-                memcpy((uint8_t *)(pf + 1), &garbage, sizeof garbage);
-                garbage = pf;
-                garbage_count++;
-                garbage_bytes += sizeof *pf + pf->bytes;
-            }
+            else garbage_add(&garbage, pf);
             b->v[i] = b->v[--b->n];
         }
         if (!b->n) {
@@ -677,11 +717,7 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
     }
     uint64_t done = diag ? plat_now_ns() : 0;
     plat_mutex_unlock(&copy_lock);
-    int queued = 0;
-    if (garbage) {
-        if (garbage_count >= 1024) queued = nvn_reclaim_submit(garbage, garbage_count, garbage_bytes, copy_garbage_free);
-        if (!queued) copy_garbage_free(garbage);
-    }
+    int queued = garbage_free(&garbage);
     uint64_t finished = diag ? plat_now_ns() : 0;
     if (diag && released >= 1024)
         rt_log("copy-retire: copies=%llu bytes_mib=%.1f wait_ms=%.3f locked_ms=%.3f total_ms=%.3f reclaimer=%s",
@@ -1631,8 +1667,9 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     uint64_t now = __atomic_add_fetch(&nsubmits, 1, __ATOMIC_RELAXED);
     nvn_mode_trace(NVN_MODE_PREPARE, 0, 0, (uint32_t)n, now);
     uint64_t replayed = gfx_replayed_submits();
+    Garbage garbage = {0};
     plat_mutex_lock(&copy_lock);
-    if (nzombies) zombie_sweep(replayed);
+    if (nzombies) zombie_sweep(replayed, &garbage);
     for (int i = 0; i < n; i++) {
         uint64_t handle = handles[i];
         copy_prefix *pf = copy_find(handle);
@@ -1659,6 +1696,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
         }
     }
     plat_mutex_unlock(&copy_lock);
+    garbage_free(&garbage);
     wait_submission(out, n);
     for (int i = 0; i < n; i++) {
         if (((const copy_prefix *)(uintptr_t)out[i] - 1)->deferred == 1) continue;

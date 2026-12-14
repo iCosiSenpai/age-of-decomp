@@ -76,7 +76,6 @@ static uint32_t scan_period;
 
 static void pack_main(void *arg) {
     (void)arg;
-    plat_thread_priority(PLAT_PRIO_LOWEST);
     for (;;) {
         plat_sleep_ms(scan_period);
         scan_fn();
@@ -90,8 +89,13 @@ int nvn_pack_thread(void (*scan)(void), uint32_t period_ms) {
 
 size_t nvn_copy_pack_bound(size_t n) { return ZSTD_compressBound(n); }
 
+// Age of Decomp: the lowest priority for the compression alone. With it for the whole pass the thread could lose its
+// processor to the game while it held a lock the game waits for. (Linux lets no thread raise its priority again without
+// a privilege: there it stays low after the first copy, as it was.)
 size_t nvn_copy_pack(void *dst, size_t cap, const void *src, size_t n) {
+    plat_thread_priority(PLAT_PRIO_LOWEST);
     size_t z = ZSTD_compress(dst, cap, src, n, 1);
+    plat_thread_priority(PLAT_PRIO_NORMAL);
     return ZSTD_isError(z) ? 0 : z;
 }
 

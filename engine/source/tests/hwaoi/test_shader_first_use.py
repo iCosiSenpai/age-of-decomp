@@ -358,6 +358,8 @@ static void ready(const char *keys) {
     wait_for(&n_order, 6 + READY_SHADERS);                 // six guesses, and three of them again on the spare translator
     CHECK(n_order == 6 + READY_SHADERS && n_kids == 2);
     for (int i = 0; i < 5000 && S.warming; i++) plat_sleep_ms(1);
+    // The guesses' own inputs go too, but their workers delete them after the answers that n_order counts.
+    for (int i = 0; i < 5000 && count_files("", ".code"); i++) plat_sleep_ms(1);
     CHECK(!S.warming && count_files("", ".code") == 0);
     plat_xchg32(&gate, 1);                                 // the one worker's translator is busy
     uint8_t late[BIG];

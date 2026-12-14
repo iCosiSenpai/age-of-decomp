@@ -68,10 +68,12 @@ int main(int argc,char **argv){
  }else{
   int many=!strcmp(mode,"batches"),counts=!strcmp(mode,"counts");
   // Capacity values are synthetic reservations; payloads stay small/authored.
-  uint64_t bytes=many||counts?4096:UINT64_C(1)<<30;
+  // large: one batch far over the limit, the recordings of two minutes of a battle at 4K (Age of Decomp)
+  int large=!strcmp(mode,"large");
+  uint64_t bytes=many||counts?4096:UINT64_C(1)<<(large?34:30);
   uint64_t copies=counts?UINT64_C(1)<<20:1;
   CHECK(nvn_reclaim_submit(first,copies,bytes,release));CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
-  unsigned accepted=counts?1:many?64:2;
+  unsigned accepted=counts||large?1:many?64:2;
   for(unsigned i=1;i<accepted;i++)CHECK(nvn_reclaim_submit(payload(),1,bytes,release));
   NvnReclaimStats s;nvn_reclaim_stats(&s);CHECK(s.batches==accepted&&s.bytes==bytes*accepted&&!callbacks);
   void *extra=payload();CHECK(!nvn_reclaim_submit(extra,1,1,release));CHECK(((uint8_t*)extra)[0]==0xa5);free(extra);
@@ -96,7 +98,7 @@ class ReclaimQueueTests(unittest.TestCase):
                 exe=folder/'fixture.exe'
                 result=subprocess.run([str(CC),opt,'-Wall','-Wextra','-Werror','-I',str(ROOT/'runtime'),str(path),'-o',str(exe)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                for mode in ('bytes','batches','counts','off','low','unknown','thread-failure','malloc-failure'):
+                for mode in ('bytes','large','batches','counts','off','low','unknown','thread-failure','malloc-failure'):
                     with self.subTest(opt=opt,mode=mode):
                         result=subprocess.run([str(exe),mode],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=20)
                         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
