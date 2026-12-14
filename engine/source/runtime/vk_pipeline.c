@@ -2445,6 +2445,7 @@ typedef struct Job {
     uint32_t fs_off;
     uint8_t low;                       // in the low queue, or running at below-normal priority
     uint8_t prebuild, demanded;        // from the key file; a draw asked for it before it was ready
+    uint8_t known;                     // a prebuild of vk_pipeline_known: not one of the key file's records
     int worker;                        // running on A.thread[worker]; -1 queued
     VkPipeState s;
     GKey k;
@@ -2710,7 +2711,7 @@ static void pipe_worker(void *arg) {
             P.stats.failures++;
             rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
         }
-        if (j->prebuild) {
+        if (j->prebuild && !j->known) {
             if (pipe) K.built++;
             else K.failed++;
             K.promoted += j->demanded;
@@ -2803,8 +2804,8 @@ static void promote(Pipe *p) {
     }
 }
 
-// Enters a missing pipeline: built here (mode 0), or queued for a draw (1) or for the prebuild (2). Failures are
-// entered too. *queued: 1 when a job owns it. Caller holds P.lock.
+// Enters a missing pipeline: built here (mode 0), or queued for a draw (1), for the prebuild (2) or because the game is
+// known to use it (3, vk_pipeline_known). Failures are entered too. *queued: 1 when a job owns it. Caller holds P.lock.
 static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode, int *queued) {
     *queued = 0;
     const char *why = NULL;
@@ -2829,7 +2830,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     VkPipeline pipe = VK_NULL_HANDLE;
     Job *j = NULL;
     if (!why && mode && workers_start() && (j = calloc(1, sizeof *j))) {
-        *j = (Job){.l = l, .fs_off = fs_off, .low = mode == 2, .prebuild = mode == 2, .worker = -1, .s = *s, .k = *k};
+        *j = (Job){.l = l, .fs_off = fs_off, .low = mode >= 2, .prebuild = mode >= 2, .known = mode == 3, .worker = -1, .s = *s, .k = *k};
     } else if (!why && !(pipe = create_graphics(s, k, l, fs_off))) {
         why = "pipeline creation failed";
     }
@@ -2838,7 +2839,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
         rt_log("vk_pipeline: graphics pipeline not built: %s", why);
     } else if (!j) {
         P.stats.graphics++;
-        if (mode != 2) keys_note(s);
+        if (mode < 2) keys_note(s);
     }
     Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
     if (!j || !p) {
@@ -2847,12 +2848,12 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     }
     j->p = p;
     p->building = 1, p->job = j;
-    if (mode == 2) {
+    if (mode >= 2) {
         j->prev = A.low_tail;
         if (A.low_tail) A.low_tail->next = j;
         else A.low = j;
         A.low_tail = j;
-        K.left++;
+        if (mode == 2) K.left++;
     } else {
         if (A.tail) A.tail->next = j;
         else A.head = j;
@@ -2886,6 +2887,45 @@ static void job_lower(Job *j) {
 // A draw waits for pipeline s: its missing pre-rasterization and fragment shader libraries go to the head of the
 // worker queues (U), so they build in parallel on idle workers, and this thread sleeps until both are published or
 // end (now_ms) passes. A job no worker took within 1 ms (all busy) is built here. Caller holds P.lock.
+// Why a waiting draw's library is not there, for the log: the one thing that says whether preparing it earlier could have
+// helped (vk_known.c, vk_ahead.c). b: what lib_find gave for key. Caller holds P.lock.
+static void lib_why(const Lib *b, const void *key, char out[96]) {
+    if (b) {
+        snprintf(out, 96, "%s", !b->building ? "made" : b->job ? (b->job->ahead ? "still queued ahead" : "queued") : "being built");
+        return;
+    }
+    uint32_t kind;
+    memcpy(&kind, key, 4);
+    snprintf(out, 96, "not asked for before");
+    for (int i = 0; i < LIB_BUCKETS; i++)
+        for (const Lib *o = libs[i]; o; o = o->next) {
+            if (memcmp(o->key, &kind, 4)) continue;
+            if (kind == LIB_FS) {
+                const FsKey *a = key, *c = (const FsKey *)(const void *)o->key;
+                if (a->fs == c->fs) {
+                    snprintf(out, 96, "made for another state (dual source %d/%d, samples %d/%d, alpha to coverage %d/%d)", a->dsb, c->dsb,
+                             a->samples, c->samples, a->a2c, c->a2c);
+                    return;
+                }
+            } else {
+                const PrKey *a = key, *c = (const PrKey *)(const void *)o->key;
+                if (a->vs == c->vs) {
+                    snprintf(out, 96, "made for another state (missing %x/%x, clamp %d/%d, polygon %d/%d, -w %d/%d)", a->missing, c->missing,
+                             a->clamp, c->clamp, a->poly_mode, c->poly_mode, a->minus_w, c->minus_w);
+                    return;
+                }
+            }
+        }
+}
+
+static void lib_wait_log(double t0, char why[2][96]) {
+    static int logged;
+    double ms = now_ms() - t0;
+    if (ms < 4 || logged >= 100) return;
+    logged++;
+    rt_log("vk_pipeline: gpl: a draw waited %.1f ms for its libraries: vertex %s, fragment %s", ms, why[0], why[1]);
+}
+
 static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end) {
     ViKey vk_;
     PrKey pk;
@@ -2897,9 +2937,13 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     uint32_t size[2] = {sizeof pk, sizeof fk};
     Lib *b[2];
     int queued = 0;
+    char why[2][96];
+    double t0 = now_ms();
     for (int i = 0; i < 2; i++) {
         uint64_t h = key_hash(key[i], size[i]);
-        if ((b[i] = lib_find(h, key[i], size[i]))) {
+        b[i] = lib_find(h, key[i], size[i]);
+        lib_why(b[i], key[i], why[i]);
+        if (b[i]) {
             lib_demand(b[i]);
             continue;
         }
@@ -2919,10 +2963,14 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     if (queued) plat_cond_broadcast(&work_cv);
     double steal_at = now_ms() + 1.0;
     for (;;) {
-        if (!b[0]->building && !b[1]->building) return;
+        if (!b[0]->building && !b[1]->building) {
+            lib_wait_log(t0, why);
+            return;
+        }
         double now = now_ms();
         if (now >= end) {
             U.timeouts++;
+            lib_wait_log(t0, why);
             return;
         }
         Lib *q = b[0]->job ? b[0] : b[1]->job ? b[1] : NULL;
@@ -2984,6 +3032,20 @@ void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs) {
             plat_cond_signal(&work_cv);
         }
     }
+    plat_mutex_unlock(&P.lock);
+}
+
+// A pipeline the game is known to use whose stages cannot be prepared apart (vk_known.c): a pass that samples its own
+// attachment has no libraries (gpl_link), so a full-screen one stood for 50 ms a picture until the driver had made it
+// whole. Built on the workers below normal priority, after every draw's; not recorded as met in play.
+void vk_pipeline_known(const VkPipeState *s) {
+    if (!s->vs || !__atomic_load_n(&P.ready, __ATOMIC_ACQUIRE) || !A.on) return;
+    GKey k;
+    gkey_fill(s, &k);
+    uint64_t h = key_hash(&k, sizeof k);
+    int queued;
+    plat_mutex_lock(&P.lock);
+    if (!pipe_find(&k, sizeof k, h)) pipe_miss(s, &k, h, 3, &queued);
     plat_mutex_unlock(&P.lock);
 }
 

@@ -2468,6 +2468,7 @@ enum { XQ_DEMAND, XQ_AHEAD, XQ_GUESS, XQ_COUNT };
 typedef struct {
     volatile int32_t left, failed;
     const GfxShader *s[GFX_AHEAD_STAGES];
+    int tag;                                               // gfx_shader_known's, else -1
 } AheadDraw;
 
 typedef struct XJob {
@@ -2538,6 +2539,7 @@ static int also_needed(const GfxShader *s, const GfxShaderAnswers *also, const G
 // (gfx_shader_ahead): it builds their libraries. Weak: builds without them do nothing.
 __attribute__((weak)) void gfx_shader_prefetched(const GfxShader *s, int soon) { (void)s, (void)soon; }
 __attribute__((weak)) void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs) { (void)vs, (void)fs; }
+__attribute__((weak)) void vk_known_made(const GfxShader *vs, const GfxShader *fs, int tag) { (void)vs, (void)fs, (void)tag; }
 
 // Caller holds X.lock.
 static void queue_put(XJob *j) {
@@ -2571,8 +2573,10 @@ static void ahead_stage(AheadDraw *d, int i, const GfxShader *s) {
         else if (t && t->stage == GFX_STAGE_VS) vs = t;
         else if (t && t->stage == GFX_STAGE_FS) fs = t;
     }
+    int tag = d->tag;
     free(d);
-    if (vs || fs) gfx_shader_ahead_ready(vs, fs);
+    if ((vs || fs) && tag >= 0) vk_known_made(vs, fs, tag);
+    else if (vs || fs) gfx_shader_ahead_ready(vs, fs);
 }
 
 static void draws_tell(XDraw *d, const GfxShader *s) {
@@ -2827,7 +2831,7 @@ static void raw_run(XJob *j) {
                 j->a.local[k] = (uint16_t)(l ? l : 1);
             }
         if (req_init(&r, j->stage, ctl, code, length, NULL, &j->a)) {
-            t_queue = XQ_AHEAD, t_draw = &j->draw, t_draw_stage = j->draw_stage;
+            t_queue = j->queue, t_draw = &j->draw, t_draw_stage = j->draw_stage;
             const GfxShader *s = get_async_one(r, j->stage, ctl, code, &j->a, &pending);
             t_queue = XQ_DEMAND, t_draw = NULL;
             if (s) alt_put(r.code_hash, &j->a, s), ahead_stage(j->draw, j->draw_stage, s), j->draw = NULL;
@@ -2836,9 +2840,9 @@ static void raw_run(XJob *j) {
     job_free(j);
 }
 
-void gfx_shader_ahead(GfxAheadStage *st, int n) {
+static void raw_queue(GfxAheadStage *st, int n, int queue, int tag) {
     AheadDraw *d = n > 0 && n <= GFX_AHEAD_STAGES ? calloc(1, sizeof *d) : NULL;
-    if (d) d->left = n;
+    if (d) d->left = n, d->tag = tag;
     for (int i = 0; i < n; i++) {
         XJob *j = d ? calloc(1, sizeof *j) : NULL;
         if (!j) {
@@ -2847,13 +2851,26 @@ void gfx_shader_ahead(GfxAheadStage *st, int n) {
             continue;
         }
         *j = (XJob){.stage = st[i].stage, .control = st[i].control, .code = st[i].code, .a = st[i].a,
-                    .queue = XQ_AHEAD, .raw = 1, .draw = d, .draw_stage = i};
+                    .queue = queue, .raw = 1, .draw = d, .draw_stage = i};
         plat_mutex_lock(&X.lock);
         int run = workers_run();
         if (run) queue_put(j), plat_cond_signal(&X.work);
         plat_mutex_unlock(&X.lock);
         if (!run) job_free(j);
     }
+}
+
+void gfx_shader_ahead(GfxAheadStage *st, int n) { raw_queue(st, n, XQ_AHEAD, -1); }
+void gfx_shader_known(GfxAheadStage *st, int n, int tag) { raw_queue(st, n, XQ_GUESS, tag); }
+
+_Static_assert(GFX_ANSWERS_PACKED == GS_ANS_PACKED, "the recorded answers' size");
+void gfx_shader_answers_unpack(const uint8_t packed[GFX_ANSWERS_PACKED], GfxShaderAnswers *a) { unpack_geometry_answers(packed, a); }
+
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, uint8_t out[32]) {
+    Req r;
+    if (!req_init(&r, stage, control, code, code_size, NULL, NULL)) return 0;
+    memcpy(out, r.code_hash, 32);
+    return 1;
 }
 
 uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
