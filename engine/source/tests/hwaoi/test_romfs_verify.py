@@ -28,7 +28,8 @@ from hwaoi_romfs import prepare, romfs_inventory, select_romfs  # noqa: E402
 from hwrecomp.nup import Nup  # noqa: E402
 import romfs_index  # noqa: E402
 
-PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024}
+PAYLOADS = {"raw.bin": b"raw fixture bytes", "z.bin": b"compressed fixture" * 1024,
+            "zz.bin": bytes(range(1, 252)) * 12533}   # 3 MiB, uncompressed, the last one in the .nup
 
 # romfs.c reads through fixture_pread (compiled with -Dplat_file_pread=fixture_pread): the platform's own read, then,
 # for reads that cover FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte at that offset into the
@@ -156,9 +157,21 @@ class RomfsVerify(unittest.TestCase):
         self.damage(self.nup, row["offset"] + 3)
         done = self.run_fixture("raw.bin")
         self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
-        self.assertIn("fatal RomFS entry raw.bin failed SHA-256: the .nup differs from the copy the game was built "
-                      "from", done.stdout)
+        self.assertIn("fatal RomFS entry raw.bin failed SHA-256: the .nup is damaged at this file", done.stdout)
         self.assertIn("from the .nup) read with SHA-256", done.stdout)
+
+    def test_a_copy_that_stopped_before_its_end_says_how_much_is_missing(self):
+        row = self.rows["zz.bin"]
+        self.assertEqual(row["storage"], "nup")
+        whole = self.nup.read_bytes()
+        cut = row["offset"] + (1 << 20)
+        self.nup.write_bytes(whole[:cut] + bytes(len(whole) - cut))
+        done = self.run_fixture("zz.bin")
+        self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
+        self.assertIn("fatal RomFS entry zz.bin failed SHA-256: the .nup was not copied to its end, its last 2 MB are empty",
+                      done.stdout)
+        done = self.run_fixture("raw.bin")   # a file before the missing part still opens
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_changed_cache_says_to_build_again(self):
         row = self.rows["z.bin"]

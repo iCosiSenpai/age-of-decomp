@@ -2,8 +2,10 @@
 //! <https://github.com/a55uka/nup/blob/main/SPEC.md>, v1.0-draft). Every offset is bounds-checked, the TOC hash is
 //! verified before anything in it is trusted, and file names are labels, never paths.
 //!
-//! Also holds the Age of Decomp game-profile check ([`profile`]): the exact build the engine supports.
+//! Also holds the Age of Decomp game-profile check ([`profile`]): the exact build the engine supports, and the check
+//! of the files the game reads from the player's copy while it plays ([`payload`]).
 
+pub mod payload;
 pub mod profile;
 
 use sha2::{Digest, Sha256};

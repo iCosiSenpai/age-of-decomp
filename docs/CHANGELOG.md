@@ -10,6 +10,18 @@ logs to find and fix problems: please report what you see, with the newest `game
 ## 0.4.5 (unreleased)
 
 ### Fewer and shorter stops
+- The small, regular stutters in battles are gone. They had nothing to do with the PC's power: three jobs the game does on
+  the side kept it waiting.
+  - Four times a second it packs old drawing lists to save RAM, and everything else had to wait until it was done: one
+    picture in 15 or 16 stood still for 50 to 155 ms while that went on.
+  - When the game wrote into memory that had not changed for a while, it asked Windows about that memory first, and Windows
+    went through several GB to answer: about 11 ms each time, often enough to miss a picture. It now keeps its own note.
+    The game also starts faster: the title came after 57 seconds here instead of 73.
+  - Every two minutes or so it gave the drawing lists of those minutes back to Windows, all at once: 175 ms.
+
+  The same battle at 3840x2160 with DLSS, two and a half minutes on an RTX 5070 Ti: 46 and 38 pictures of 50 ms or more
+  before, none now, and the longest in almost seven minutes took 31 ms. The logs of other players show the same stops:
+  thanks to @flo-57 (#105) and @supermahars (#99).
 - The first time a move or an effect is seen, the game no longer stands still for long while its shaders are made.
   A shader is a small program for the graphics card, and each has to be translated for the PC before the game can draw
   with it. That takes milliseconds, but the wait around it was much longer, up to seconds for each:
@@ -61,6 +73,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   with the first and 17 to 30 ms with the second. The game also asks the system far less often which parts of the block
   have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to @6633and6633
   (#92). Not tried on a Steam Deck.
+
+### Setup
+- A copy of the game that is damaged, or was not copied to its end, is found by the setup. The setup read only the list at
+  the start of the .nup, so the game played until it needed a file from the missing part and then closed with code 70,
+  hours later. The end of the copy is now checked before anything is built, in less than a second on an SSD, and all the
+  rest while the game is being built. If something is wrong the setup stops and says so, with how many MB are missing.
+  The game's own message says the same now; it said that the .nup had changed. Thanks to @flo-57, whose game closed at
+  the last hit on Miasgayla: the last 214 MB of the .nup were empty (#105).
 
 ### Ultrawide (21:9 and 32:9)
 - The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that

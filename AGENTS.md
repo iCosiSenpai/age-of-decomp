@@ -287,7 +287,10 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   [--resolution WxH] [--fetch-frame-gen --accept-nvidia-license]` (the last two together: NVIDIA's
   `nvngx_dlssg.dll` from NVIDIA into `<data>/ngx` before the build; a failed download does not stop it) → stdout `progress <0..1> <text>` (RecompLauncher protocol), engine output on
   stderr; on success writes the versioned `<dir>/aod-ready-v<prepare.version>.json` and the launcher config. Exit: 0 ok, 2 arguments, 3 wrong game
-  or DLC file (named first on stdout as `wrong-input nup|dlc <reason>`), 4 build failed, 5 cancelled. The GUI runs the same code (`src-tauri/src/prepare.rs`, Tauri event `prepare`).
+  or DLC file or a damaged .nup (named first on stdout as `wrong-input nup|dlc <reason>`), 4 build failed, 5 cancelled.
+  The engine leaves the .nup's uncompressed files unread and the index takes their SHA-256 from the .nup's own table, so
+  the launcher reads them (`crates/aod-nup/src/payload.rs`, `prepare.rs CopyCheck`, GitHub #105): the last one first, the
+  rest from the engine's stage 4 on, all of them first when the game is already built; `<data>/nup-checked.json` remembers a whole copy. The GUI runs the same code (`src-tauri/src/prepare.rs`, Tauri event `prepare`).
   `AgeOfDecomp.exe` has no console: PowerShell neither pipes nor waits for it (`$LASTEXITCODE` stays the last
   command's), so test `AgeOfDecomp.exe cli …` from bash or with Python's subprocess and pipes, as RecompLauncher's
   `run_prepare` starts it (stdout and stderr piped, CREATE_NO_WINDOW), or run `aod-cli.exe` in a console.

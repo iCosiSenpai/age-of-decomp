@@ -1,7 +1,9 @@
 //! The exact game build the engine supports, and the check of a player's NUP against it. Mirrors the engine's own
 //! `verified_game` (tools/hwaoi_romfs.py): newest update shadows the base by path; ExeFS module hashes and the RomFS
-//! inventory must match. The RomFS inventory is computed from the TOC's per-file SHA-256, so no resource is read.
+//! inventory must match. The RomFS inventory is computed from the TOC's per-file SHA-256: of the resources only the one
+//! at the file's end is read here.
 
+use crate::payload::{self, Outcome};
 use crate::{Entry, Kind, Nup, Package, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -72,7 +74,7 @@ pub fn game_addons(packages: &[Package], application_id: u64) -> usize {
 type Pick<'a> = Option<(&'a Nup, &'a Package)>;
 
 /// Packages chosen from one or two NUPs: (nup, package) for the base (if any) and the newest matching update.
-fn choose<'a>(nups: &[&'a Nup], title: u64) -> (Pick<'a>, Pick<'a>) {
+pub(crate) fn choose<'a>(nups: &[&'a Nup], title: u64) -> (Pick<'a>, Pick<'a>) {
     let mut base = None;
     let mut update: Option<(&Nup, &Package)> = None;
     for nup in nups {
@@ -102,7 +104,8 @@ pub fn inventory_hash(files: &BTreeMap<Vec<u8>, (u64, [u8; 32])>) -> String {
 }
 
 /// Checks `nup` (and an optional separate update NUP) against `profile`. Hashing the ExeFS modules decompresses about
-/// 30 MB; the RomFS is checked from the TOC only.
+/// 30 MB; the RomFS is checked from the TOC, and its last file in the .nup by its contents: a copy that stopped before
+/// its end shows there at once (the setup step reads the rest, `payload`).
 pub fn check(nup: &Nup, update_nup: Option<&Nup>, profile: &GameProfile) -> Result<Report> {
     let title = profile.title_id();
     let mut nups = vec![nup];
@@ -206,6 +209,19 @@ pub fn check(nup: &Nup, update_nup: Option<&Nup>, profile: &GameProfile) -> Resu
         ok: inv_ok,
         detail: format!("{} files, {:.1} GiB", romfs.len(), romfs_bytes as f64 / (1u64 << 30) as f64),
     });
+    if inv_ok
+        && let Some(last) = payload::pieces(nup, update_nup, profile)?.last()
+    {
+        let outcome = payload::check(nup.path(), std::slice::from_ref(last), &mut |_, _| true);
+        steps.push(Step {
+            id: "end",
+            ok: outcome == Outcome::Whole,
+            detail: match outcome {
+                Outcome::Damaged(d) => d.reason(),
+                _ => format!("the last file of the copy is right ({} MB)", last.size >> 20),
+            },
+        });
+    }
 
     let newest = update.or(base);
     let build_id = match newest {

@@ -108,6 +108,7 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
           { id: 'base', ok: true, detail: 'base game present' },
           { id: 'exefs', ok: true, detail: '5 modules match' },
           { id: 'romfs', ok: true, detail: '2153 files, 42.9 GiB' },
+          { id: 'end', ok: true, detail: 'the last file of the copy is right (377 MB)' },
         ],
       } satisfies NupReport;
     case 'set_game':
@@ -197,6 +198,10 @@ function demoPrepare() {
     if (i++ >= total) {
       if (params.get('prepare') === 'saves') {   // ?prepare=saves: built, the saves set aside could not go back
         emit({ kind: 'error', code: 'saves-not-back', path: 'D:\\Games\\Age of Decomp\\game.kept', text: 'saves-not-back' });
+        return;
+      }
+      if (params.get('prepare') === 'copy') {   // ?prepare=copy: the .nup's end is missing
+        emit({ kind: 'error', code: 'copy-damaged', missing_mb: 214, text: 'copy-damaged' });
         return;
       }
       emit({ kind: 'done', fraction: 1 });

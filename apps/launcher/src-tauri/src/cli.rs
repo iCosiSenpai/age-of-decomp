@@ -59,8 +59,10 @@ fn say_wrong_input(id: &str, reason: &str) {
 }
 
 /// The reason Easy Setup shows on the copy's row, from the first check the player's NUP failed.
-fn nup_problem(report: &aod_nup::profile::Report) -> &'static str {
-    match report.steps.iter().find(|s| !s.ok).map(|s| s.id) {
+fn nup_problem(report: &aod_nup::profile::Report) -> &str {
+    let first = report.steps.iter().find(|s| !s.ok);
+    match first.map(|s| s.id) {
+        Some("end") => first.map_or("", |s| s.detail.as_str()),   // what is wrong with the copy, and to copy it again
         Some("title") => "This .nup holds another game, not Hyrule Warriors: Age of Imprisonment.",
         Some("version") => "This .nup does not have update 1.0.3 (NCM 196608), which Age of Decomp needs.",
         Some("base") => "This .nup has no base game.",
@@ -178,7 +180,10 @@ fn prepare_cmd(args: &[String]) -> i32 {
             for s in r.steps.iter().filter(|s| !s.ok) {
                 eprintln!("check {}: {}", s.id, s.detail);
             }
-            eprintln!("This is not the supported build: the base game and update 1.0.3 (NCM 196608) are needed.");
+            // The right game in a damaged copy has only its last check failed: the line above says all there is to say.
+            if r.steps.iter().any(|s| !s.ok && s.id != "end") {
+                eprintln!("This is not the supported build: the base game and update 1.0.3 (NCM 196608) are needed.");
+            }
             return 3;
         }
         Err(e) => {
@@ -201,6 +206,8 @@ fn prepare_cmd(args: &[String]) -> i32 {
         resolution,
     };
     let control = Arc::new(prepare::Control::default());
+    let damaged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = damaged.clone();
     let mut last = -1.0f64;
     let result = prepare::run(&paths, &job, control, move |e| match e.kind {
         "progress" => {
@@ -213,6 +220,7 @@ fn prepare_cmd(args: &[String]) -> i32 {
         }
         "log" => eprintln!("{}", e.line.unwrap_or_default()),
         "done" => println!("progress 1.000 Ready to play"),
+        "error" => told.store(e.code == Some("copy-damaged"), std::sync::atomic::Ordering::SeqCst),
         _ => {}
     });
     match result {
@@ -230,6 +238,11 @@ fn prepare_cmd(args: &[String]) -> i32 {
             0
         }
         Err(e) if e == "cancelled" => 5,
+        Err(e) if damaged.load(std::sync::atomic::Ordering::SeqCst) => {
+            say_wrong_input("nup", &e);
+            eprintln!("{e}");
+            3
+        }
         Err(e) => {
             eprintln!("{e}");
             4

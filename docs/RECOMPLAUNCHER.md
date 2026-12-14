@@ -45,7 +45,10 @@ file that is the game's own .nup, no .nup or a .nup without the game's add-ons s
 The wrong file is also named on stdout as `wrong-input nup <reason>` or `wrong-input dlc <reason>` before those lines:
 RecompLauncher's Easy Setup after beta 70 then sends that row back to the player with the reason (its SETUP-INPUTS.md,
 "Saying which file is wrong"). DLC inside the player's .nup needs no DLC file: RecompLauncher shows it as included and
-leaves `--dlc=` out, and the build installs the add-ons of the game's .nup. The game
+leaves `--dlc=` out, and the build installs the add-ons of the game's .nup. A copy of the right game that is damaged or
+stopped before its end is a wrong file too (exit 3, `wrong-input nup <reason>`): the step reads the last file of the
+.nup before it builds and all the others while the engine compiles, or, when the game is already built, before anything
+else. A copy read whole once is remembered in `{data}/nup-checked.json` and not read again while it stays the same file. The game
 reads the player's NUP while it plays, so `start` passes it too. `--game` may point to the copy's new place; it must be
 the copy of the build (same header, TOC and size), and the game then reads it there. Exit 64 means the build is
 absent/incomplete; exit 65 means the player's NUP is missing or is another file. Updates preserve player settings and

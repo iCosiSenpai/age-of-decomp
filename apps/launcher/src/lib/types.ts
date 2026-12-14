@@ -129,8 +129,9 @@ export interface PrepareEvent {
   line?: string;
   elapsed_s?: number;
   eta_s?: number | null;
-  code?: 'saves-not-back'; // an error the launcher words itself (text: the backend's English)
+  code?: 'saves-not-back' | 'copy-damaged'; // an error the launcher words itself (text: the backend's English)
   path?: string;
+  missing_mb?: number; // copy-damaged: the end of the .nup that was never copied
 }
 
 export type PadType =
