@@ -335,10 +335,12 @@ class ReleaseGuardTests(unittest.TestCase):
         # GitHub keeps a release body's line breaks: `release.py notes` puts each list item and paragraph on one line.
         log = ("# Changelog\n\nIntro.\n\n**Not tested here:** no Radeon\nhere. Every release's notes say so.\n\n"
                "## 9.9.9 (2026-01-01)\n\nBuild again once. Setup\nkeeps your saves.\n\n### Fixes\n"
-               "- One fix that is long\n  and wraps.\n- Another.\n\n## 9.9.8 (2025-12-31)\n- Old.\n")
+               "- One fix that is long\n  and wraps.\n- Another:\n  - its first part\n    wraps too.\n  - Its second.\n\n"
+               "  And what it means\n  for both.\n- The last.\n\n## 9.9.8 (2025-12-31)\n- Old.\n")
         self.assertEqual(release.release_notes(log, "9.9.9"),
                          "Build again once. Setup keeps your saves.\n\n### Fixes\n- One fix that is long and wraps.\n"
-                         "- Another.\n\n**Not tested here:** no Radeon here.\n")
+                         "- Another:\n  - its first part wraps too.\n  - Its second.\n\n  And what it means for both.\n"
+                         "- The last.\n\n**Not tested here:** no Radeon here.\n")
 
     def test_every_release_says_what_is_not_tested_here(self):
         # Senpai has no Linux PC, SteamOS device, Radeon or PlayStation controller: every release's notes say so.

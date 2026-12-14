@@ -92,8 +92,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   graphics card, so the game kept a second copy of it for the card in system memory, and one more in video memory. The
   second copy is gone: the card gets the pages the game writes, about 5 MB a frame in a battle. With the memory laid
   out as on Linux, the same battle on my Windows PC had 6.5 GB of RAM in use instead of 14.8. Thanks to supermahars,
-  whose logs showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. The
-  game itself was not tried on Linux here; its memory code passed its checks on Linux 7.0 with a software graphics card.
+  whose logs showed 16 GB of RAM full (#99). It needs Linux 6.7 or newer, as the copy in video memory did before. Its
+  memory code passed its checks on Linux 7.0 with a software graphics card; the game itself I only started here up to its
+  first menu, on an older Linux that cannot use this.
 - Steam Deck and other Linux machines with an integrated graphics chip: *Automatic* for *Memory for the game's graphics
   data* keeps the parts of that block the game is using in small pages, as *Video memory* does, instead of having the
   chip read a copy of the whole block. In two logs of a Steam Deck at the same load the chip took 51 to 113 ms a frame
