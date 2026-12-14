@@ -46,7 +46,7 @@ static const char *const known[] = {
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LINKED_SAVES", "LOCALE", "LOD_GUARD", "MEMORY", "MENU_LANG", "MENU_TEST",
     "KSPIN_US", "REC_SPIN_US",
     "MEMX",
-    "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MODS_DIR", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE", "MUTE_UNFOCUSED", "NX2_READ_NOWAIT",
+    "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MODS_DIR", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE", "MOVIE_SMOOTH", "MUTE_UNFOCUSED", "NX2_READ_NOWAIT",
     "NVN2_MODE_TRACE", "NVN2_MODE_TRACE_START_MS", "NVN2_MODE_TRACE_DURATION_MS", "ONE_PER_CORE", "OPERATION_MODE", "OUTPUT_RES",
     "P2_BIND_A", "P2_BIND_B", "P2_BIND_X", "P2_BIND_Y", "P2_BIND_LCLICK", "P2_BIND_RCLICK", "P2_BIND_L", "P2_BIND_R", "P2_BIND_ZL", "P2_BIND_ZR", "P2_BIND_PLUS", "P2_BIND_MINUS", "P2_BIND_LEFT", "P2_BIND_UP", "P2_BIND_RIGHT", "P2_BIND_DOWN", "P2_BIND_LSTICK_LEFT", "P2_BIND_LSTICK_UP", "P2_BIND_LSTICK_RIGHT", "P2_BIND_LSTICK_DOWN", "P2_BIND_RSTICK_LEFT", "P2_BIND_RSTICK_UP", "P2_BIND_RSTICK_RIGHT", "P2_BIND_RSTICK_DOWN", "P2_BIND_MENU",
     "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_GPU_MS", "PERF_SLOW_MS", "PIPELINE_CACHE", "PIPELINE_COLD", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SCENE", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT", "PLAYER1_DEVICE", "PLAYER1_TYPE", "PLAYER2_DEVICE", "PLAYER2_TYPE",
@@ -66,7 +66,7 @@ static const char *const known[] = {
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
-    {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"},
+    {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"}, {"MOVIE_SMOOTH", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
     {"GPU_NAME", "display"}, {"OUTPUT_RES", "display"}, {"HUD_POSITION", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
@@ -127,7 +127,7 @@ static const CfgMeta metas[] = {
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
 #if RT_TARGET_HWAOI
     // auto: the screen's own size as far as the graphics card's memory allows (resolution.c auto_output)
-    {"OUTPUT_RES", "auto", "auto|1280x720|1920x1080|2560x1440|3840x2160|2560x1080|3440x1440|3840x1600|5120x1440",
+    {"OUTPUT_RES", "auto", "auto|1280x720|1920x1080|2560x1440|3840x2160|2560x1080|3440x1440|3840x1600|5120x2160|5120x1440",
      RESTART},
     {"RENDER_SCALE", "100", "100|game", RESTART},
     // GitHub #44: the battle HUD in the 16:9 middle of a wider screen, as the game draws it, or at its edges
@@ -164,6 +164,7 @@ static const CfgMeta metas[] = {
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
 #endif
     {"FPS60", "1", "0|1", LIVE},
+    {"MOVIE_SMOOTH", "0", "0|1", LIVE},   // read when a movie starts
     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
     {"LANG", "", "ja|en-US|fr|de|it|es|zh-CN|ko|nl|pt|ru|zh-TW|en-GB|fr-CA|es-419|zh-Hans|zh-Hant|pt-BR", RESTART},

@@ -743,16 +743,16 @@ static void row_output_res(void) {
         // and the 21:9 and 32:9 monitor sizes (hwaoi_display.h): the camera shows more at the sides, the interface
         // keeps its shape
         static const char *const vals[] = {"auto", "1280x720", "1920x1080", "2560x1440", "3840x2160",
-                                           "2560x1080", "3440x1440", "3840x1600", "5120x1440"};
+                                           "2560x1080", "3440x1440", "3840x1600", "5120x2160", "5120x1440"};
         static char automatic[64];
         unsigned a[2];
         res_auto_size(a);
         snprintf(automatic, sizeof automatic, menu_text(UI_MENU_OUTPUT_RES_AUTO), a[0], a[1]);
         const char *names[] = {automatic, "1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160",
                                "2560 × 1080 (21:9)", "3440 × 1440 (21:9)", "3840 × 1600 (21:9)",
-                               "5120 × 1440 (32:9)"};
+                               "5120 × 2160 (21:9)", "5120 × 1440 (32:9)"};
         tip_next(UI_MENU_OUTPUT_RES_TIP);
-        opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 9, UI_MENU_OUTPUT_RES_DESC);
+        opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, 10, UI_MENU_OUTPUT_RES_DESC);
         static const UiTextId hud[] = {UI_MENU_HUD_MIDDLE, UI_MENU_HUD_EDGES};   // HUD_POSITION's order in cfg.c
         opt_choice("TOTK_HUD_POSITION", UI_MENU_HUD_POSITION, hud, 2, UI_MENU_HUD_POSITION_DESC);
         return;
@@ -1064,6 +1064,7 @@ static void tab_screen(float scale) {
 static void tab_game(float scale) {
     opt_begin("##game", scale);
     row_fps_limit();
+    opt_toggle("TOTK_MOVIE_SMOOTH", UI_MENU_MOVIE_SMOOTH, UI_MENU_MOVIE_SMOOTH_DESC);
     if (!RT_TARGET_HWAOI) {
     opt_toggle("TOTK_REALTIME", UI_MENU_REALTIME, UI_MENU_REALTIME_DESC);
     opt_toggle("TOTK_CLOTH_REALTIME", UI_MENU_CLOTH_REALTIME, UI_MENU_CLOTH_REALTIME_DESC);

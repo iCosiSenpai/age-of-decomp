@@ -1068,11 +1068,11 @@ class DisplaySettingsTests(unittest.TestCase):
 #include <assert.h>
 #include "hwaoi_display.h"
 int main(void) {
- const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600","5120x1440"};
- unsigned widths[]={1280,1920,2560,3840,2560,3440,3840,5120}, heights[]={720,1080,1440,2160,1080,1440,1600,1440};
- unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592,3840};   // 1080 high, the output's shape
+ const char *names[]={"1280x720","1920x1080","2560x1440","3840x2160","2560x1080","3440x1440","3840x1600","5120x1440","5120x2160"};
+ unsigned widths[]={1280,1920,2560,3840,2560,3440,3840,5120,5120}, heights[]={720,1080,1440,2160,1080,1440,1600,1440,2160};
+ unsigned canvas_widths[]={1920,1920,1920,1920,2560,2580,2592,3840,2560};   // 1080 high, the output's shape
  unsigned size[2], canvas[2], window[2]; float scale;
- for(unsigned i=0;i<8;i++) { assert(hwaoi_display_size(names[i],size));
+ for(unsigned i=0;i<9;i++) { assert(hwaoi_display_size(names[i],size));
   hwaoi_display_window(size,window);   // the game's own 3840x2160 while the output fits in it, else as wide as the output
   assert(window[0]==(i<7?3840:5120) && window[1]==2160 && window[0]>=size[0] && window[1]>=size[1]);
   assert(size[0]==widths[i] && size[1]==heights[i]);
@@ -1088,7 +1088,7 @@ int main(void) {
  { unsigned tall[2]={3840,2400},w2[2]; hwaoi_display_window(tall,w2); assert(w2[0]==3840&&w2[1]==2400); }
  unsigned odd[2]={2561,1080}; hwaoi_display_canvas(odd,canvas,&scale); assert(canvas[0]==2562);   // even widths
  unsigned none[2]={0,0}; hwaoi_display_canvas(none,canvas,&scale); assert(canvas[0]==1920&&canvas[1]==1080&&scale==1.0f);
- const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x2160","-1920x1080"," 1920x1080"};
+ const char *bad[]={0,"","1920X1080","1920x1080extra","3840x2161","5120x2161","-1920x1080"," 1920x1080"};
  for(unsigned i=0;i<sizeof bad/sizeof *bad;i++) {size[0]=111;size[1]=222;
   assert(!hwaoi_display_size(bad[i],size));assert(size[0]==111&&size[1]==222);}
  unsigned output[2],scene[2];uint64_t child,parent,extra;
@@ -1116,6 +1116,12 @@ int main(void) {
  hwaoi_display_window(output,window);
  assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
  assert(child==0x1aac00000ull&&parent==0x1c3705008ull&&extra==0x87e00000ull);
+ // 5120x2160, the largest: 3631 MiB and the window's 32, with room left under the guest heap's 13 GiB
+ assert(hwaoi_display_dimensions("5120x2160",NULL,output,scene));
+ hwaoi_display_window(output,window);
+ assert(window[0]==5120&&window[1]==2160);
+ assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
+ assert(child==(8318ull<<20)&&extra==(3664ull<<20)&&(9ull<<30)+extra<(13ull<<30));
  unsigned game_window[2]={3840,2160};   // the game's own window adds nothing
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
  assert(hwaoi_display_pool_plan(scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);

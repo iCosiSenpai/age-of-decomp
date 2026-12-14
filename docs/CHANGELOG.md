@@ -68,8 +68,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   zero and puts the lamp out in its first picture. The mistake is in the compiler AMD's driver is built with (LLVM, where
   it was corrected in August). Age of Decomp now writes that step in a way the compiler gets right. I have no Radeon: I
   ran AMD's compiled code step by step here against the results of an NVIDIA card. Before, the lamps went out; now every
-  step is the same. Thanks to youcia190, whose captures made this possible (#81), and to a player on RecompLauncher with
-  an RX 9070 GRE.
+  step is the same. Thanks to youcia190 and heremoanaa for their logs and tests (#81), and to a player on RecompLauncher
+  with an RX 9070 GRE.
 - With *Performance overlay* on, the game could stop with code 70 a few seconds after
   its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn
   from, sometimes while the graphics card was still reading it. An RX 6750 XT stopped there in two of four starts. That
@@ -101,6 +101,15 @@ logs to find and fix problems: please report what you see, with the newest `game
   have changed, which took 31 to 64 ms of each frame there with *Automatic* and *System memory*. Thanks to 6633and6633
   (#92). Not tried on a Steam Deck.
 
+### Movies
+- New setting *Smoother movies*, off as long as you do not turn it on. The story's movies have 30 pictures a second, so
+  next to the game's 60 they looked jerky. With it on, the game works out one more picture between each two: it follows
+  where every part of the picture goes and draws it halfway there. Speed and sound stay the same, and where the scene
+  changes nothing is added. It takes about 6 ms of the processor for each picture here; where a processor has no time
+  for that, the movie plays as it is. Seen here in the opening's movies: 60 different pictures a second, none dropped.
+  Thanks to supermahars (#36).
+- Without it, the last movie pictures that were left out to keep time are shown too: the game does that job itself.
+
 ### Setup
 - A copy of the game that is damaged, or was not copied to its end, is found by the setup. The setup read only the list at
   the start of the .nup, so the game played until it needed a file from the missing part and then closed with code 70,
@@ -115,6 +124,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The enlarged minimap (left stick click) shows the dots again, your own and the enemies'. On a screen wider than 16:9
   they were drawn to the left of it and cut off. Seen right here at 3440x1440 and at 5120x1440, with *HUD position* at
   both values. Thanks to SCZeag (#136).
+- New game resolution 5120 x 2160 (21:9). *Automatic* takes it on a screen of that size when the graphics card has 24 GB,
+  and 3840 x 1600 with 16 GB. In a mission here it ran at 60 FPS on an RTX 5070 Ti, with and without upscaling, and used
+  8.6 and 12 GB of video memory. Asked for by a player on RecompLauncher (2026-12-14).
 - The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that
   changes the map's layer; the green bars above and below are as wide as the screen. It stayed around the 16:9 middle
   while the map filled the picture. The names, the cards and the button guide stay in the middle.
@@ -127,9 +139,13 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The shade behind the map's lists no longer begins with a line down the map.
 - All of these need the game to be built again. Thanks to lustrousdragon for the screenshots (#104).
 
+### Launcher
+- *Screen sync* says that V-Sync is used where the graphics driver has no *Fast*, as AMD's on Windows; only the game's own
+  menu said so. Thanks to a player on RecompLauncher with an RX 9070 GRE.
+
 ### Thank you
 This version comes from your reports, logs, videos and tests. Thank you flo-57, supermahars, lustrousdragon,
-ApArtGirlBrock, 6633and6633, Kikotsu, RTFerraz, youcia190, SCZeag, PandaChung, n8vchr28zb-ops, calamitousage and Ostarion77, the
+ApArtGirlBrock, 6633and6633, Kikotsu, RTFerraz, youcia190, heremoanaa, SCZeag, PandaChung, n8vchr28zb-ops, calamitousage and Ostarion77, the
 players who write on RecompLauncher, and the one who sent me a finished save: the shaders of every mission come from it.
 
 ## 0.4.4 (2026-12-13)

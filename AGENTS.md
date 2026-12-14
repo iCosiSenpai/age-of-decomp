@@ -222,7 +222,10 @@ plain letters and 50 dark ZL / ZR badges (found from three of them, `badges.py`)
 1080p (`recomp/patches-hwaoi196608-display.txt`, set `hwaoi_ui_canvas`: the game's 2D recorder gets its quads,
 rectangles and lines scaled by the output's height over 1080 (sets `hwaoi_ui_quads`, `hwaoi_ui_shapes`), and the text
 texture the menus share is laid out at the canvas's own scale (set `hwaoi_ui_text`, GitHub #23: main+b2cedc / b2cee4);
-`docs/hwaoi/ui-canvas-notes.md`); 21:9 and 32:9 game resolutions (2560x1080, 3440x1440, 3840x1600, 5120x1440; GitHub
+`docs/hwaoi/ui-canvas-notes.md`); a picture made between each two of a 30 fps movie (`MOVIE_SMOOTH=1`, GitHub #36: `runtime/movie_smooth.c`, block matching
+both ways on the processor, handed over by `ov_movie.c`; `tests/hwaoi/test_movie_smooth.py`; measure a change by leaving
+out every second picture of a real movie and making it again); 21:9 and 32:9 game resolutions (2560x1080, 3440x1440,
+3840x1600, 5120x2160, 5120x1440; GitHub
 #8: the canvas is 1080 high and of the output's shape, `hwaoi_display_canvas`, the map's quads move right by
 `hwaoi_display_quad_offset` at page +0xc0, the HUD stays in the 16:9 middle unless `HUD_POSITION=edges`: set `hwaoi_hud_edges` at main+affe80, where a pane's
 matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) and the minimap's frames by side, dx at page
