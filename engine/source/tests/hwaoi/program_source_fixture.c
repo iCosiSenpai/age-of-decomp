@@ -90,6 +90,16 @@ int plat_mem_read(uint64_t address,void *out,size_t bytes) {
 }
 uint64_t nvn_new_serial(void) { static uint64_t next; return ++next; }
 void gfx_shader_nvn2_dump(const uint8_t *control,const uint8_t *code) { (void)control; (void)code; }
+// vk_known.c gets each NVN 2 stage whole, before its source is packed: every byte of both blocks can be read.
+static unsigned known_stages;
+int vk_known_stage(const uint8_t *control,uint32_t control_size,const uint8_t *code,uint32_t code_size) {
+    volatile uint8_t sum=0;
+    CHECK(control_size && code_size);
+    for(uint32_t i=0;i<control_size;i++)sum=(uint8_t)(sum+control[i]);
+    for(uint32_t i=0;i<code_size;i++)sum=(uint8_t)(sum+code[i]);
+    known_stages++;
+    return 0;
+}
 static void program_memory_allocated(const void *p,size_t bytes) { (void)p; (void)bytes; }
 static void program_memory_released(const void *p) { (void)p; }
 static void backend_release(const prog_t *program) {
@@ -210,7 +220,7 @@ int main(int argc,char **argv) {
     CHECK(!memcmp((void *)(uintptr_t)program.sd[0].data,code,CODE)); prog_release(&program); empty_stats();
     NVNshaderData multiple[2]={input,input}; CHECK(prog_set_shaders(&program,2,multiple)); CHECK(!stats().blocks);
     CHECK(!memcmp((void *)(uintptr_t)program.sd[1].data,code,CODE)); prog_release(&program); empty_stats();
-    CHECK(releases>192); nvn_program_source_stats(NULL);
+    CHECK(releases>192); CHECK(known_stages>192); nvn_program_source_stats(NULL);
     printf("program source: exact bytes, concurrency, alias replacement, bounded-index/OOM fallbacks, checksum and ownership passed (%u cleanup checks)\n",checks);
     return 0;
 }

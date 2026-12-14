@@ -96,6 +96,7 @@ static uint64_t serial_counter;
 uint64_t nvn_new_serial(void) {return ++serial_counter;}
 void vk_exec_program_registered(const prog_t *p) {(void)p;}   // the back end's early compute translations
 void gfx_shader_nvn2_dump(const uint8_t *ctl,const uint8_t *code) {(void)ctl;(void)code;dumps++;}
+int vk_known_stage(const uint8_t *ctl,uint32_t n,const uint8_t *code,uint32_t m) {(void)ctl;(void)n;(void)code;(void)m;return 0;}
 static const uint8_t *lower_control, *lower_code;
 static int lower_success;
 int nvn2_lower(const uint8_t *ctl,const uint8_t *code,const uint8_t **out_ctl,const uint8_t **out_code) {
