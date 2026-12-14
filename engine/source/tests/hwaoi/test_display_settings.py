@@ -647,6 +647,65 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(int(adrp.split("#")[1], 16), table.page)
         return table, [t for t in text if t is not adrp]
 
+    def test_menu_pictures_are_read_as_they_were_written(self):
+        """GitHub #98: the picture a menu's 3D view draws into is read through its sRGB view when its render target
+        writes sRGB (main+1c98b68, set hwaoi_display). The site's words run here on a small memory of their own: the
+        resource with its picture, a linear one, one without a sRGB view, and nothing loaded."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table, site = self.table(), 0x1c98b68
+        k, _, word = table.sites["main"][site]
+        self.assertEqual((table.sets[k][0], word), ("hwaoi_display", 0xf94016e8))
+        _, words = table.for_module("main", 0x7000000000)[0x7000000000 + site]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        code = [i for n, w in enumerate(words) for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site + 4 * n)]
+        self.assertEqual(len(code), len(words))
+        spare = table.page + 0x800
+        mask = (1 << 64) - 1
+
+        def run(memory):
+            x, size = {23: 0x1000}, {"ldr": 0, "ldrh": 2, "strh": 2, "ldp": 8}
+
+            def load(a, n):
+                self.assertTrue(a in memory or spare <= a < spare + 0xc0, hex(a))
+                return memory.get(a, 0) & ((1 << (8 * n)) - 1)
+            for i in code:
+                a = [t.strip("[]# ") for t in i.op_str.split(",")]
+                num = lambda t: int(t.strip("#"), 0)
+                reg = lambda t: 0 if t in ("xzr", "wzr") else x[int(t[1:])] & (mask if t[0] == "x" else 0xffffffff)
+                m, d = i.mnemonic, int(a[0][1:])
+                if m == "adrp": x[d] = num(a[1])
+                elif m == "ldp":
+                    at = reg(a[2]) + num(a[3]); x[d], x[int(a[1][1:])] = load(at, 8), load(at + 8, 8)
+                elif m in ("ldr", "ldrh"):
+                    x[d] = load(reg(a[1]) + num(a[2]), size[m] or (8 if a[0][0] == "x" else 4))
+                elif m == "strh": memory[reg(a[1]) + num(a[2])] = reg(a[0]) & 0xffff
+                elif m == "clz": x[d] = (64 if a[0][0] == "x" else 32) - reg(a[1]).bit_length()
+                elif m == "neg": x[d] = -reg(a[1]) & mask
+                else:
+                    other = num(a[2]) if a[2][0].isdigit() else reg(a[2])
+                    if len(a) > 3: other <<= num(a[3].split("#")[1])
+                    x[d] = {"add": lambda v, o: v + o, "lsr": lambda v, o: v >> o, "and": lambda v, o: v & o,
+                            "orr": lambda v, o: v | o, "eor": lambda v, o: v ^ o, "bic": lambda v, o: v & ~o}[m](reg(a[1]), other) & mask
+            return x, memory
+
+        def picture(mode=1, srgb=0x7100, flags=0x0400, target=0x6000):
+            """x23's resource -> its object -> what it hands out to read (+0xb0) and the texture (+0xb8)."""
+            return {0x1028: 0x2000, 0x20b0: 0x3000, 0x20b8: 0x4000, 0x3010: srgb, 0x3032: flags, 0x4050: target, 0x606c: mode}
+        for memory, flags in ((picture(), 0x8400), (picture(flags=0x8400), 0x8400), (picture(mode=0), 0x0400),
+                              (picture(mode=2), 0x0400), (picture(srgb=0), 0x0400), (picture(target=0), 0x0400)):
+            before = dict(memory)
+            x, memory = run(memory)
+            self.assertEqual(x[8], 0x2000)
+            self.assertEqual(memory[0x3032], flags)
+            self.assertEqual({a for a in memory if memory[a] != before.get(a, 0)}, {0x3032} if flags != before[0x3032] else set())
+        for missing in (0x1028, 0x20b0, 0x20b8):       # nothing loaded, or half of it: only zeros go to the spare block
+            memory = picture()
+            memory[missing] = 0
+            x, after = run(dict(memory))
+            self.assertEqual(x[8], memory[0x1028])
+            self.assertEqual({a: v for a, v in after.items() if v != memory.get(a, 0) and a != spare + 0x32}, {})
+            self.assertEqual(after.get(spare + 0x32, 0), 0)
+
     def test_wide_culling_opens_only_the_left_and_right_planes(self):
         """hwaoi_wide_cull (GitHub #103, #85): before each of the six calls that build the game's culling frustum from
         its scene view's matrix (main+952c44), x1 becomes a copy of the matrix with its clip x scaled by page +0x740."""

@@ -74,6 +74,19 @@ site hwaoi_display main 01af1af8 d28a0109 @page:x9 f9405129
 site hwaoi_display main 01af1afc f2a77409 d503201f
 site hwaoi_display main 01af1b00 f2c00029 d503201f
 
+# The colours of the 3D pictures the menus show (Age of Decomp, GitHub #98): with the scene as large as the output, the
+# Plus menu's characters were washed out, with a hard-edged stain of light around what glows. A menu's 3D view draws
+# into a picture of its own (an output set, main+1c98960, 1920x1080 units) that is read linearly: of a texture's two
+# views, the first (NVN format 0x25) and the sRGB one (0x38), bit 15 of the flags picks the second. At the game's own
+# scale the scene is smaller, and the view's output step (main+590a44) makes a second picture of the scene's size
+# with the render target's colour mode (+0x6c, 1 = sRGB), which is the one the menu shows. With equal sizes there is
+# no second picture: the menu read linearly what was written as sRGB. Once the set's first picture is loaded its
+# reads now take its render target's mode, as the game does for another picture at main+566984..5669b8.
+# x8 = the resource; +0xb0 what it hands out to read (views at +8 and +0x10, flags at +0x32; a copy of the part at the
+# texture's +0x10), +0xb8 the texture, its render target at +0x50. No flags, no branch: where one of them is missing
+# the words come from and go to a block of zeros at page +0x800. x9-x13 are dead there.
+site hwaoi_display main 01c98b68 f94016e8 f94016e8 @page:x13 912001ad dac01109 d346fd29 cb0903e9 8a0901a9 aa080129 a94b2d2a dac01149 d346fd29 cb0903e9 8a0901a9 aa09014a dac01169 d346fd29 cb0903e9 8a0901a9 aa09016b f940296b dac01169 d346fd29 cb0903e9 8a0901a9 aa09016b b9406d6b 5200016b 5ac0116b 53057d6b f940094c dac0118c d346fd8c 0a2c016b 7940654c 2a0b3d8c 7900654c
+#
 # 2D layer canvas (set hwaoi_ui_canvas). The game lays its 2D layer out on a
 # 1920x1080 canvas. The layer setup at main+576f80 takes the layer's screen size
 # from its config (+0x88 -> output {w,h}, else 1920x1080) and builds screen
