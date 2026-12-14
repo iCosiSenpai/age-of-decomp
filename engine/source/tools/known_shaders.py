@@ -1,11 +1,12 @@
 """Writes runtime/vk_known_list.h: the shaders the game is known to use, by the hash of what it registers (Age of Decomp).
 
-  known_shaders.py <map> <build folder> [<build folder> ...] [--fresh]
+  known_shaders.py --map <map> [<map> ...] --build <build folder> [<build folder> ...] [--fresh]
 
 A developer's tool. The game records every shader variant and pipeline it meets in play beside its executable:
 shader-answers.bin (stage, code hash, input id, the state the translation asked for) and pipeline-keys.bin (the input
-ids of the shaders drawn together). One start with KNOWN_MAP=<file>, to the title and the map, writes every stage the game
-registers with its own hash (vk_known.c vk_known_hash) and that code hash. This joins the three and adds the result to the
+ids of the shaders drawn together). A start with KNOWN_MAP=<file> writes every stage the game registers with its own hash
+(vk_known.c vk_known_hash) and that code hash: most of them before the title, some when a battle loads, so one start into
+each of several battles. This joins the three and adds the result to the
 list that is there (--fresh: starts an empty one). The list holds hashes and state only: no code, text or picture of the
 game, and nothing that could be turned back into one.
 """
@@ -32,13 +33,21 @@ def records(path, magic, version):
     return [data[at:at + size] for at in range(16, len(data) - size + 1, size)]
 
 
-def read_map(path):
-    """(stage, code hash) -> the first registered stage with it: the game registers some programs several times under
-    control blocks that differ in nothing the lowered program shows, and one of them is enough"""
+def read_maps(paths):
+    """(stage, code hash) -> the hashes of the registered stages that stand for it. The game registers some programs several
+    times under control blocks that differ in nothing the lowered program shows: one that every start had is enough, else
+    all of them, since each battle may bring its own."""
+    starts = []
+    for path in paths:
+        starts.append({})
+        for line in path.read_text().splitlines():
+            known, stage, code = line.split()
+            starts[-1].setdefault((int(stage), bytes.fromhex(code)), []).append(int(known, 16))
     out = {}
-    for line in path.read_text().splitlines():
-        known, stage, code = line.split()
-        out.setdefault((int(stage), bytes.fromhex(code)), int(known, 16))
+    for key in {k for s in starts for k in s}:
+        common = set.intersection(*(set(s.get(key, ())) for s in starts))
+        first = next(i for s in starts for i in s.get(key, ()) if not common or i in common)
+        out[key] = [first] if common else sorted({i for s in starts for i in s.get(key, ())})
     return out
 
 
@@ -53,17 +62,15 @@ def read_build(folder, names):
 
     def half(input_id):
         stage, code, packed = answers.get(input_id, (None, None, None))
-        return ((stage, names[stage, code]), packed) if (stage, code) in names else None
+        return [((stage, known), packed) for known in names.get((stage, code), ())]
     for r in records(folder / "pipeline-keys.bin", b"TOTKPKEY", 3):
         has_fs = struct.unpack_from("<I", r, 64)[0]
-        vs, fs = half(r[:32]), half(r[32:64]) if has_fs else None
-        if vs and (fs or not has_fs):
-            uses.add((vs, fs, r[STATE:STATE_END] if r[FEEDBACK] else None))
-        else:
-            lost += 1
+        vs, fs = half(r[:32]), half(r[32:64]) if has_fs else [None]
+        uses.update((v, f, r[STATE:STATE_END] if r[FEEDBACK] else None) for v in vs for f in fs)
+        lost += not (vs and fs)
     for input_id, (stage, _code, _packed) in answers.items():
         if stage == CS:
-            uses.add((half(input_id), None, None)) if half(input_id) else None
+            uses.update((h, None, None) for h in half(input_id))
             lost += not half(input_id)
     return uses, lost
 
@@ -136,12 +143,12 @@ def render(uses):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("map", type=Path)
-    parser.add_argument("build", type=Path, nargs="+")
+    parser.add_argument("--map", type=Path, nargs="+", required=True)
+    parser.add_argument("--build", type=Path, nargs="+", required=True)
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--out", type=Path, default=LIST)
     args = parser.parse_args()
-    names = read_map(args.map)
+    names = read_maps(args.map)
     uses = set() if args.fresh or not args.out.is_file() else read_list(args.out.read_text(encoding="utf-8"))
     before = len(uses)
     for folder in args.build:

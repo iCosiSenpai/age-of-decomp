@@ -81,10 +81,16 @@ class KnownShadersTests(unittest.TestCase):
             # at all in this start.
             (folder / "map.txt").write_text("".join(f"{k:016x} {s} {c.hex()}\n" for k, s, c in (
                 (7, tool.VS, code[0]), (9, tool.VS, code[0]), (5, tool.FS, code[1]), (3, tool.CS, code[3]), (1, tool.FS, b"y" * 32))))
-            uses, lost = tool.read_build(folder, tool.read_map(folder / "map.txt"))
+            names = tool.read_maps([folder / "map.txt"])
+            uses, lost = tool.read_build(folder, names)
             v7, f5 = ((tool.VS, 7), state[0]), ((tool.FS, 5), state[1])
             self.assertEqual(uses, {(v7, f5, None), (v7, f5, whole[16:]), (v7, None, None), (((tool.CS, 3), state[3]), None, None)})
             self.assertEqual(lost, 2)
+            # A second start, into another battle: it has vertex 9 only, and fragment 2, which it registers as 11 and 12.
+            (folder / "two.txt").write_text("".join(f"{k:016x} {s} {c.hex()}\n" for k, s, c in (
+                (9, tool.VS, code[0]), (12, tool.FS, code[2]), (11, tool.FS, code[2]))))
+            both = tool.read_maps([folder / "map.txt", folder / "two.txt"])
+            self.assertEqual((both[tool.VS, code[0]], both[tool.FS, code[2]], both[tool.FS, code[1]]), ([9], [11, 12], [5]))
             text = tool.render(uses)
             self.assertEqual(tool.read_list(text), uses)
             more = uses | {(v7, ((tool.FS, 2), state[4]), None)}
