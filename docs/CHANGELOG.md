@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.5 (unreleased)
+## 0.4.5 (2026-12-14)
 
 ### Fewer and shorter stops
 - The small, regular stutters in battles. They had nothing to do with the PC's power: three jobs the game does on the side
@@ -108,7 +108,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   changes nothing is added. It takes about 6 ms of the processor for each picture here; where a processor has no time
   for that, the movie plays as it is. Seen here in the opening's movies: 60 different pictures a second, none dropped.
   Thanks to supermahars (#36).
-- Without it, the last movie pictures that were left out to keep time are shown too: the game does that job itself.
+- Also with the setting off a movie now shows all its pictures. A few were left out to keep time with the sound, 7 of
+  3,000 in the opening here, and the game looks after that itself.
 
 ### Setup
 - A copy of the game that is damaged, or was not copied to its end, is found by the setup. The setup read only the list at
@@ -126,7 +127,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   both values. Thanks to SCZeag (#136).
 - New game resolution 5120 x 2160 (21:9). *Automatic* takes it on a screen of that size when the graphics card has 24 GB,
   and 3840 x 1600 with 16 GB. In a mission here it ran at 60 FPS on an RTX 5070 Ti, with and without upscaling, and used
-  8.6 and 12 GB of video memory. Asked for by a player on RecompLauncher (2026-12-14).
+  8.6 and 12 GB of video memory. Asked for by PandaChung (#68) and by a player on
+  RecompLauncher.
 - The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that
   changes the map's layer; the green bars above and below are as wide as the screen. It stayed around the 16:9 middle
   while the map filled the picture. The names, the cards and the button guide stay in the middle.
