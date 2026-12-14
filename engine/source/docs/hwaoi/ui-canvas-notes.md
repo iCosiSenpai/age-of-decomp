@@ -255,6 +255,15 @@ side moves to the canvas's edge, what is as wide as the screen is drawn as wide 
 one strip each (2048 texels, clamped), so they are stretched: 2 times at 32:9, 1.34 at 21:9. The labels, the key
 guide and the cards stay in the 16:9 middle.
 
+**The preparations before a battle (set hwaoi_wide_frame, 2026-12-14, GitHub #104).** Its 3D scene fills a wider picture;
+the bars (`PIC_base_header`, `PIC_base` under `NUL_keyguide`), the shade on the left (`PIC_bg_btl_preparation`, 1584x1080
+around x -168) and the band of a tutorial (`WIN_base_bk`, `PIC_base_green`, `PIC_base_zonau`, `PIC_eff_wave_00`, `_01`,
+at y -240) were made for 1920 units and ended in the picture. They share one factor, the one that brings the shade's left
+edge to the canvas's, and only a pane over 1500 wide gets it: other layouts have small panes of the same names. The same
+bars stand above and below the shops, whose sides stay black. The band itself was not seen here (the finished save has no
+tutorials left); its names and sizes were read in memory. The shade behind the map's lists (`PIC_cmn_bg_gra_l`, 600 wide
+from x -960) drew a line down the map where it began: it now begins at the canvas's edge and ends where it did.
+
 **What counts as on the screen (set hwaoi_wide_onscreen, 2026-12-13, GitHub #104).** The first try lost the map's orange pointer to
 the mission on another layer, which stands beside the strip. It is a marker of its own layout, placed every frame by
 main+160f200; a hardware watch on its root pane's x led there. Before a marker is shown two functions compare its place with a

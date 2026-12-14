@@ -71,7 +71,7 @@ class A64:
             if memory:
                 address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
                 for a in args:
-                    width = 1 if op.endswith("b") else size[a[0]]
+                    width = {"b": 1, "h": 2}.get(op[-1], size[a[0]])
                     block, off = self.at(address, width)
                     if op.startswith("ld"):
                         data = bytes(block[off:off + width])
@@ -80,7 +80,7 @@ class A64:
                         else:
                             self.put(a, int.from_bytes(data, "little"))
                     else:
-                        assert op == "str" and a[0] in "wx", line
+                        assert op in ("str", "strh") and a[0] in "wx", line
                         block[off:off + width] = self.reg(a).to_bytes(width, "little")
                     address += width
             elif op == "dup":
@@ -110,10 +110,14 @@ class A64:
                 self.put(args[0], (32 if args[1][0] == "w" else 64) - self.reg(args[1]).bit_length())
             elif op == "neg":
                 self.put(args[0], -self.reg(args[1]))
-            elif op in ("add", "sub", "and", "orr", "eor", "lsr"):
+            elif op == "mov" and imm is not None:
+                self.put(args[0], imm)
+            elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
                 a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
+                if args[-1].startswith("lsl #"):
+                    b <<= int(args[-1][5:])
                 self.put(args[0], {"add": a + b, "sub": a - b, "and": a & b, "orr": a | b, "eor": a ^ b,
-                                   "lsr": a >> b}[op])
+                                   "lsr": a >> b, "bic": a & ~b}[op])
             else:
                 raise AssertionError(f"the test's interpreter does not know: {line}")
 
@@ -657,54 +661,36 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual((table.sets[k][0], word), ("hwaoi_display", 0xf94016e8))
         _, words = table.for_module("main", 0x7000000000)[0x7000000000 + site]
         dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-        code = [i for n, w in enumerate(words) for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site + 4 * n)]
-        self.assertEqual(len(code), len(words))
-        spare = table.page + 0x800
-        mask = (1 << 64) - 1
+        text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site + 4 * n)]
+        self.assertEqual(len(text), len(words))
+        self.assertEqual(text[1], f"adrp x13, #{table.page:#x}")
+        del text[1]
 
-        def run(memory):
-            x, size = {23: 0x1000}, {"ldr": 0, "ldrh": 2, "strh": 2, "ldp": 8}
-
-            def load(a, n):
-                self.assertTrue(a in memory or spare <= a < spare + 0xc0, hex(a))
-                return memory.get(a, 0) & ((1 << (8 * n)) - 1)
-            for i in code:
-                a = [t.strip("[]# ") for t in i.op_str.split(",")]
-                num = lambda t: int(t.strip("#"), 0)
-                reg = lambda t: 0 if t in ("xzr", "wzr") else x[int(t[1:])] & (mask if t[0] == "x" else 0xffffffff)
-                m, d = i.mnemonic, int(a[0][1:])
-                if m == "adrp": x[d] = num(a[1])
-                elif m == "ldp":
-                    at = reg(a[2]) + num(a[3]); x[d], x[int(a[1][1:])] = load(at, 8), load(at + 8, 8)
-                elif m in ("ldr", "ldrh"):
-                    x[d] = load(reg(a[1]) + num(a[2]), size[m] or (8 if a[0][0] == "x" else 4))
-                elif m == "strh": memory[reg(a[1]) + num(a[2])] = reg(a[0]) & 0xffff
-                elif m == "clz": x[d] = (64 if a[0][0] == "x" else 32) - reg(a[1]).bit_length()
-                elif m == "neg": x[d] = -reg(a[1]) & mask
-                else:
-                    other = num(a[2]) if a[2][0].isdigit() else reg(a[2])
-                    if len(a) > 3: other <<= num(a[3].split("#")[1])
-                    x[d] = {"add": lambda v, o: v + o, "lsr": lambda v, o: v >> o, "and": lambda v, o: v & o,
-                            "orr": lambda v, o: v | o, "eor": lambda v, o: v ^ o, "bic": lambda v, o: v & ~o}[m](reg(a[1]), other) & mask
-            return x, memory
-
-        def picture(mode=1, srgb=0x7100, flags=0x0400, target=0x6000):
-            """x23's resource -> its object -> what it hands out to read (+0xb0) and the texture (+0xb8)."""
-            return {0x1028: 0x2000, 0x20b0: 0x3000, 0x20b8: 0x4000, 0x3010: srgb, 0x3032: flags, 0x4050: target, 0x606c: mode}
-        for memory, flags in ((picture(), 0x8400), (picture(flags=0x8400), 0x8400), (picture(mode=0), 0x0400),
-                              (picture(mode=2), 0x0400), (picture(srgb=0), 0x0400), (picture(target=0), 0x0400)):
-            before = dict(memory)
-            x, memory = run(memory)
-            self.assertEqual(x[8], 0x2000)
-            self.assertEqual(memory[0x3032], flags)
-            self.assertEqual({a for a in memory if memory[a] != before.get(a, 0)}, {0x3032} if flags != before[0x3032] else set())
-        for missing in (0x1028, 0x20b0, 0x20b8):       # nothing loaded, or half of it: only zeros go to the spare block
-            memory = picture()
-            memory[missing] = 0
-            x, after = run(dict(memory))
-            self.assertEqual(x[8], memory[0x1028])
-            self.assertEqual({a: v for a, v in after.items() if v != memory.get(a, 0) and a != spare + 0x32}, {})
-            self.assertEqual(after.get(spare + 0x32, 0), 0)
+        def run(obj=True, reads=True, texture=True, target=True, mode=1, srgb=0x7100, flags=0x0400):
+            """x23's resource -> its object -> what it hands out to read (+0xb0) and the texture (+0xb8), whose render
+            target (+0x50) has the colour mode: the flags afterwards. Nothing else may change."""
+            memory = {a: bytearray(0x100) for a in (0x1000, 0x2000, 0x3000, 0x4000, 0x6000)}
+            memory[self.PAGE] = bytearray(0x1000)
+            put = lambda a, form, value: struct.pack_into(form, memory[a & ~0xfff], a & 0xfff, value)
+            put(0x1028, "<Q", 0x2000 if obj else 0)
+            put(0x20b0, "<Q", 0x3000 if reads else 0)
+            put(0x20b8, "<Q", 0x4000 if texture else 0)
+            put(0x3010, "<Q", srgb)
+            put(0x3032, "<H", flags)
+            put(0x4050, "<Q", 0x6000 if target else 0)
+            put(0x606c, "<I", mode)
+            before = {a: bytes(b) for a, b in memory.items()}
+            cpu = A64(memory, {13: self.PAGE, 23: 0x1000})
+            cpu.run(text)
+            self.assertEqual(cpu.x[8], 0x2000 if obj else 0)       # what the original instruction loads
+            after = struct.unpack_from("<H", memory[0x3000], 0x32)[0]
+            put(0x3032, "<H", flags)
+            self.assertEqual({a: bytes(b) for a, b in memory.items()}, before)
+            return after
+        self.assertEqual((run(), run(flags=0x8400)), (0x8400, 0x8400))
+        self.assertEqual([run(mode=0), run(mode=2), run(srgb=0), run(target=False), run(texture=False), run(reads=False),
+                          run(obj=False)], [0x0400] * 7)
 
     def test_wide_culling_opens_only_the_left_and_right_planes(self):
         """hwaoi_wide_cull (GitHub #103, #85): before each of the six calls that build the game's culling frustum from
@@ -814,10 +800,20 @@ class DisplaySettingsTests(unittest.TestCase):
         frames = int(re.search(r"#define MAP_FRAMES (\d+)", source).group(1))
         page = bytearray(0x1000)
         struct.pack_into("<2f2I23II", page, 0x780, (canvas_w - 1920) / 2, canvas_w / 1920, frames, 0, *hashes, 0)
+        self.assertIn("struct { uint32_t part[8]; float wide, shade, unused[2]; uint32_t left[4]; }", body)
+        self.assertIn("((float)canvas_w * 0.5f - 168.0f) / 792.0f, ((float)canvas_w * 0.5f - 360.0f) / 600.0f, "
+                      "{0.0f, 0.0f},", body)
+        self.assertIn("memcpy(page + 0x8c0, &ready, sizeof ready);", body)
+        block = re.sub(r"//.*", "", body[body.index(" ready = {"):body.index("memcpy(page + 0x8c0")])
+        hashes = [int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", block)]
+        self.assertEqual(len(hashes), 8 + 4)
+        struct.pack_into("<8I4f4I", page, 0x8c0, *hashes[:8], (canvas_w / 2 - 168) / 792, (canvas_w / 2 - 360) / 600,
+                         0.0, 0.0, *hashes[8:])
         return page, frames
 
-    def pane(self, name_hash, parent=None, alpha=255, children=0):
+    def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
         pane = bytearray(0x210)
+        struct.pack_into("<h", pane, 0xf0, width)
         struct.pack_into("<I", pane, 0x38, children)
         struct.pack_into("<I", pane, 0xc0, name_hash)
         struct.pack_into("<Q", pane, 0xd0, parent or 0)
@@ -830,7 +826,10 @@ class DisplaySettingsTests(unittest.TestCase):
            "NULL_appline": 0x8aef819d, "PIC_appline_u": 0xc173c2ca, "PIC_appline_sh_d": 0xb6576819,
            "PIC_scanning_line": 0x14010fb3, "PIC_main_parts_eff_sheikahblue": 0xd8cabc49, "WIN_glow_blue": 0x00d73117,
            "shop": 0x900306d6, "PIC_bg_minus": 0x785aacab, "PIC_bg_sky": 0x974f56dc, "NULL_worldmap_size": 0x9290be5e,
-           "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26}
+           "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26, "PIC_base_header": 0x8f0666da, "PIC_base": 0xe0f89d86,
+           "PIC_bg_btl_preparation": 0x0e614eed, "WIN_base_bk": 0xbf0b258c, "PIC_base_green": 0xafd2ec8a,
+           "PIC_base_zonau": 0xf5db3c94, "PIC_eff_wave_00": 0xc2b6e189, "PIC_eff_wave_01": 0xa448bf68,
+           "PIC_cmn_bg_gra_l": 0x77ef0219}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -856,11 +855,11 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertEqual(moved[1:], (7.0, 0.0, 1.0))
             return x - anchor + moved[0]
 
-        def width(name, parent, canvas):
+        def width(name, parent, canvas, units=1920):
             root = parent is None
             matrix = bytearray(0x40)
             cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x11896829)),
-                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), None if root else self.PARENT),
+                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), None if root else self.PARENT, width=units),
                        self.MATRIX: matrix},
                       {8: self.MATRIX, 9: 0x3f800000, 11: self.PAGE, 19: self.PANE},
                       {6: struct.pack("<f", 1.0).ljust(16, b"\0")})
@@ -887,6 +886,18 @@ class DisplaySettingsTests(unittest.TestCase):
             for name, parent in (("a stone", "NULL_frame_side"), ("NULL_frame_updown", "NULL_all"), ("another", None),
                                  ("PIC_fade", "NULL_root")):
                 self.assertEqual(width(name, parent, canvas), 1.0)
+            # the preparations before a battle, and the shade behind the map's lists: read in the game as (x, width)
+            for name, x, units in (("PIC_base_header", 0, 1920), ("PIC_base", 0, 1920), ("PIC_bg_btl_preparation", -168, 1584),
+                                   ("WIN_base_bk", 0, 1962), ("PIC_base_green", 0, 1920), ("PIC_base_zonau", 0, 2048),
+                                   ("PIC_eff_wave_00", 0, 2048), ("PIC_eff_wave_01", 0, 2048)):
+                half = units / 2 * width(name, "NULL_top", canvas, units)
+                self.assertLessEqual(x - half, -canvas / 2 + 1e-3)          # from the left edge
+                self.assertGreater(x + half, 900 if units == 1584 else canvas / 2)
+            for name, units in (("PIC_base", 256), ("PIC_base", 1500), ("WIN_base_bk", 260), ("another", 1920)):
+                self.assertEqual(width(name, "NULL_btn", canvas, units), 1.0)
+            left = place("PIC_cmn_bg_gra_l", "NULL_bg", -960.0, canvas)     # its left edge, and its right one as it was
+            self.assertEqual(left, -canvas / 2)
+            self.assertAlmostEqual(left + 600 * width("PIC_cmn_bg_gra_l", "NULL_bg", canvas, 600), -360.0, places=3)
         self.assertEqual((place("NULL_lt", "NULL_all", -960.0, 1920), width("PIC_appline_u", "NULL_all", 1920)),
                          (-960.0, 1.0))
 

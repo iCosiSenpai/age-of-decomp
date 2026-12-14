@@ -25,7 +25,8 @@ camera_rate, set hwaoi_camera_speed), +0x400..0x6ff the button guides' label kin
 (runtime/resolution.c wide_cull_page, set hwaoi_wide_cull), +0x750..0x77f the parked panes and the fade
 (wide_panes_page, sets hwaoi_wide_parked and hwaoi_wide_fade), +0x780..0x7ef the world map's frame and the pictures that
 cover the map (wide_panes_page and res_frame, sets hwaoi_wide_frame, hwaoi_wide_cover and hwaoi_wide_onscreen),
-+0x800..0x8bf a block that stays zero (set hwaoi_display, main+1c98b68). A new set takes words outside these.
++0x800..0x8bf a block that stays zero (set hwaoi_display, main+1c98b68), +0x8c0..0x8ff the preparations' wide parts
+(wide_panes_page, set hwaoi_wide_frame). A new set takes words outside these.
 
 The replacement words are lifted at the site's address in place of the original instruction, and the generated C reads
 `if (rt_patch_on[<set>]) { replacement } else { original }`: one byte load and a branch per executed site. Replacement

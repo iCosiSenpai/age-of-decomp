@@ -380,12 +380,21 @@ site hwaoi_wide_fade main 00affc9c 2d5ed666 2d5ed666 @page:x11 911dc16b b940c26c
 #   before): the parts as wide as the screen (under NULL_frame_updown and NULL_appline, the four PIC_appline_*, the
 #   scanning line, the letters' light and the blue glow) get the canvas's width. x11..x14 and v22..v26 are free there. A
 #   root pane has no parent: it stands in for its own.
+# The screen of preparations before a battle (GitHub #104 again) stands before a 3D scene that fills the picture, but its
+# bars, the shade on its left and the band of a tutorial were 1920 wide: at the second site eight more names (the bars
+# PIC_base_header and PIC_base, the shade PIC_bg_btl_preparation, the band's WIN_base_bk, PIC_base_green, PIC_base_zonau
+# and PIC_eff_wave_00, _01) are widened when the pane is over 1500 wide (other layouts have a small PIC_base and
+# WIN_base_bk). Their factor is the one that brings the shade's left edge (-960, 1584 wide, its middle at -168) to the
+# canvas's; the others go past the picture's edges with it.
+# The shade behind the map's lists (PIC_cmn_bg_gra_l, 600 wide from x = -960) began at the 16:9 screen's left edge, a line
+# down the map: it moves by dx at the first site like the strip and gets (600 + dx) / 600 of its width at the second.
 # A pane is known by its name hash (+0xc0), compared four at a time. Page +0x780: {dx = (canvas width - 1920) / 2, canvas
 # width / 1920}, +0x790 the corners, +0x7a0 and +0x7b0 the wide parts, +0x7c0 the wide parts' parents, +0x7e0 the strip
-# and NULL_frame_side. Flag-free.
+# and NULL_frame_side. +0x8c0 the eight names of the preparations, +0x8e0 their factor,
+# +0x8e4 the shade's, +0x8f0 its name, four times. Flag-free.
 set hwaoi_wide_frame TOTK_WIDE_FRAME 1
-site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
-site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 b9003d09
+site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 4e040d90 3dc05d71 6eb18e11 6eb0aa30 1e26020f 2a0f01ce 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
+site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 ad4a6979 6eb98ed9 6eba8eda 4eba1f39 6eb0ab39 1e26032c 7941e26d 5280bb8e 4b0d01cd 531f7dad 4b0d03ed 0a0d018c 1e270199 bd41617a 1e2e1018 2e781f59 1e3908c6 b940c26c b941716d 4a0d018c 5ac0118c 53057d8c 4b0c03ec 1e270199 bd41657a 2e781f59 1e3908c6 b9003d09
 
 # What counts as on the screen for a marker (set hwaoi_wide_onscreen; Age of Decomp, GitHub #104). The game places its
 # markers (the map's pointer to a mission on another layer, the markers of a battle) in a screen of 1920x1080 whose x

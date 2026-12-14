@@ -286,7 +286,7 @@ static void wide_cull_page(uint8_t *page, const unsigned out[2]) {
 // The 2D layer on a canvas wider than 16:9. Set hwaoi_wide_parked (GitHub #104), page +0x750: the render-target panes
 // the menus keep past the edges of a 16:9 screen move out by half the canvas's extra width. Set hwaoi_wide_fade (GitHub
 // #103), page +0x770: the pane the game fades to black with gets the canvas's width. Set hwaoi_wide_frame (GitHub #104),
-// page +0x780: the world map's frame stands at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
+// page +0x780 and +0x8c0: the world map's frame and the preparations' bars stand at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
 // map is left out behind a full-screen picture. A pane is known by its name hash. Set hwaoi_wide_onscreen (GitHub
 // #104) takes dx from there: what lies that far past the 16:9 screen counts as on the screen. All are off at 16:9.
 static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
@@ -305,6 +305,14 @@ static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
                0x731798d4u, 0xa7e08fbfu,   // 02_00_worldmap_parts_map_tab_area, NULL_frame_side
                0x9290be5eu, 0};            // NULL_worldmap_size
     memcpy(page + 0x780, &map, sizeof map);
+    // The preparations before a battle: the shade on the left (1584 wide around x = -168) decides the factor. The shade
+    // behind the map's lists is 600 wide from the 16:9 screen's left edge.
+    struct { uint32_t part[8]; float wide, shade, unused[2]; uint32_t left[4]; }
+        ready = {{0x8f0666dau, 0xe0f89d86u, 0x0e614eedu, 0xbf0b258cu,    // PIC_base_header, PIC_base, PIC_bg_btl_preparation, WIN_base_bk
+                  0xafd2ec8au, 0xf5db3c94u, 0xc2b6e189u, 0xa448bf68u},   // PIC_base_green, PIC_base_zonau, PIC_eff_wave_00, _01
+                 ((float)canvas_w * 0.5f - 168.0f) / 792.0f, ((float)canvas_w * 0.5f - 360.0f) / 600.0f, {0.0f, 0.0f},
+                 {0x77ef0219u, 0x77ef0219u, 0x77ef0219u, 0x77ef0219u}};   // PIC_cmn_bg_gra_l
+    memcpy(page + 0x8c0, &ready, sizeof ready);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_fade"));
