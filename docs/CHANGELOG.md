@@ -23,6 +23,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   minutes before, the longest 150 ms; none in five and a half minutes now, the longest 30 ms, at 60.0 FPS. One picture is
   still about 12 ms late when a certain attack begins; I am looking into it. The logs of other players show the same
   stops: thanks to flo-57 (#105) and supermahars (#99).
+- The first battle of a session no longer stops for the converter of a kind of drawing that only battles use: on a PC
+  with its memory full one picture stood still for 0.8 seconds there. It is now made while the game starts. Thanks to
+  supermahars (#99).
 - The first time a move or an effect is seen, the game no longer stands still for long while its shaders are made.
   A shader is a small program for the graphics card, and each has to be translated for the PC before the game can draw
   with it. That takes milliseconds, but the wait around it was much longer, up to seconds for each:
@@ -59,6 +62,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   menu shows a second picture it makes for that, and at every other resolution it read the first one without turning its
   colours back. It needs the game built again by this version. Thanks to Kikotsu (#98) and to a player on RecompLauncher
   with a GTX 1070 Ti (2026-12-14).
+- The lamps the characters carry light up dark caves on Radeon RX 7000 and 9000 cards too. They made no light at all, so
+  the Depths were nearly black. The game makes each lamp as a small effect on the graphics card, and AMD's driver
+  compiles the program that ages those effects with a mistake: it looks up a lamp's lifetime in the wrong place, finds
+  zero and puts the lamp out in its first picture. The mistake is in the compiler AMD's driver is built with (LLVM, where
+  it was corrected in August). Age of Decomp now writes that step in a way the compiler gets right. I have no Radeon: I
+  ran AMD's compiled code step by step here against the results of an NVIDIA card. Before, the lamps went out; now every
+  step is the same. Thanks to youcia190, whose captures made this possible (#81), and to a player on RecompLauncher with
+  an RX 9070 GRE.
 - With *Performance overlay* on, the game could stop with code 70 a few seconds after
   its start. At its 120th picture it prepares its own menu, and it threw away the memory the overlay was being drawn
   from, sometimes while the graphics card was still reading it. An RX 6750 XT stopped there in two of four starts. That
@@ -101,6 +112,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   after it. The log says which file to copy again. Any other damaged file still stops the game, with its name.
 
 ### Ultrawide (21:9 and 32:9)
+- The enlarged minimap (left stick click) shows the dots again, your own and the enemies'. On a screen wider than 16:9
+  they were drawn to the left of it and cut off. Seen right here at 3440x1440 and at 5120x1440, with *HUD position* at
+  both values. Thanks to SCZeag (#136).
 - The world map's stone frame stands at the edges of the screen, with the glow, the falling letters and the strip that
   changes the map's layer; the green bars above and below are as wide as the screen. It stayed around the 16:9 middle
   while the map filled the picture. The names, the cards and the button guide stay in the middle.
@@ -115,7 +129,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ### Thank you
 This version comes from your reports, logs, videos and tests. Thank you flo-57, supermahars, lustrousdragon,
-ApArtGirlBrock, 6633and6633, Kikotsu, RTFerraz, youcia190, PandaChung, n8vchr28zb-ops, calamitousage and Ostarion77, the
+ApArtGirlBrock, 6633and6633, Kikotsu, RTFerraz, youcia190, SCZeag, PandaChung, n8vchr28zb-ops, calamitousage and Ostarion77, the
 players who write on RecompLauncher, and the one who sent me a finished save: the shaders of every mission come from it.
 
 ## 0.4.4 (2026-12-13)

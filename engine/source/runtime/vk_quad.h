@@ -10,4 +10,7 @@ int vk_quad_indirect_prepare(VkExec *ex, const VkMemSpan *source, uint64_t sourc
 // before their draws (vk_exec_draw.c only batches draws separated by pure state commands).
 int vk_quad_indirect_prepare_batch(VkExec *ex, const VkMemSpan *sources, const uint64_t *source_addresses, uint32_t n,
                                    VkQuadIndirect *out, uint8_t *ok);
+// The converter's pipeline and indices on a thread of their own, at the run's first drawing (vk_exec_draw.c), not at the
+// first QUADS draw.
+void vk_quad_warm(void);
 void vk_quad_shutdown(void); // after submission completion callbacks have drained

@@ -54,6 +54,7 @@
 #include "platform/platform.h"
 #include "spirv_cold.h"
 #include "spirv_reconverge.h"
+#include "spirv_shared_uniform.h"
 #include "tex.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
@@ -3294,10 +3295,13 @@ static void prebuild_start(void) {
 static VkPipeline compute_build(const GfxShader *cs, const Layout *l, unsigned test) {
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
-    uint64_t rn = 0;
-    uint32_t *rw = (test & VK_CS_TEST_RECONVERGE) && vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(code, words, &rn) : NULL;
-    VkShaderModule m = rw ? make_module(rw, rn) : make_module(code, words);
-    free(rw);
+    uint64_t un = 0, rn = 0;
+    uint32_t *uw = vk_caps.shared_uniform ? spirv_shared_uniform(code, words, &un) : NULL;   // AMD's LLPC (GitHub #81)
+    const uint32_t *w = uw ? uw : code;
+    uint64_t wn = uw ? un : words;
+    uint32_t *rw = (test & VK_CS_TEST_RECONVERGE) && vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(w, wn, &rn) : NULL;
+    VkShaderModule m = rw ? make_module(rw, rn) : make_module(w, wn);
+    free(rw), free(uw);
     if (!m) return VK_NULL_HANDLE;
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqc;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,

@@ -39,6 +39,7 @@ static struct {
     PFN_vkCmdPushDescriptorSetKHR push;
     uint64_t stride;
 } Q;
+static PlatMutex init_lock = PLAT_MUTEX_INIT;   // quad_make
 static PlatMutex quad_lock = PLAT_MUTEX_INIT;
 static QuadBlock *spares, *current;
 static uint32_t spare_count;
@@ -89,9 +90,7 @@ static int quad_pipeline(const uint32_t *words, size_t bytes, VkPipeline *pipeli
     return result == VK_SUCCESS;
 }
 
-static int quad_init(void) {
-    if (Q.tried) return Q.ready;
-    Q.tried = 1;
+static int quad_make(void) {
     VkCtx *c = vk_ctx(); Q.device = c->device;
     Q.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
     if (!Q.push) return 0;
@@ -122,9 +121,34 @@ static int quad_init(void) {
     static const uint32_t pattern[6] = {0, 1, 2, 0, 2, 3};
     for (uint64_t k = 0; k < QUAD_INDEX_BYTES / 4; k++) ix[k] = (uint32_t)(k / 6 * 4) + pattern[k % 6];
     if (vmaFlushAllocation(c->vma, Q.allocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS) return 0;
-    Q.ready = 1;
     rt_log("vk: GPU QUADS indirect conversion ready; argument readback is unnecessary for NVN2 graphics");
     return 1;
+}
+
+// Made once, by whoever comes first: vk_quad_warm's thread, at the run's first drawing, or the first QUADS draw, which
+// waits for that thread when it is at it. Up to 0.4.4 it was always the first draw, and the game has none before a battle: the picture stood
+// still for 820 ms there on a PC with its memory full (GitHub #99).
+static int quad_init(void) {
+    if (!__atomic_load_n(&Q.tried, __ATOMIC_ACQUIRE)) {
+        plat_mutex_lock(&init_lock);
+        if (!Q.tried) {
+            Q.ready = quad_make();
+            __atomic_store_n(&Q.tried, 1, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&init_lock);
+    }
+    return Q.ready;
+}
+
+static void warm_main(void *arg) {
+    (void)arg;
+    quad_init();
+}
+
+static PlatThread *warm;   // vk_quad_warm's; NULL when it did not start: the first draw makes it all then
+
+void vk_quad_warm(void) {
+    if (!warm) warm = plat_thread_new(warm_main, NULL, "quad warm");
 }
 
 static QuadBlock *quad_block(VkExec *ex) {
@@ -222,6 +246,7 @@ int vk_quad_indirect_prepare(VkExec *ex, const VkMemSpan *source, uint64_t addre
 void vk_quad_shutdown(void) {
     VkCtx *c = vk_ctx();
     if (!c) return;
+    if (warm) plat_thread_join(warm), warm = NULL;
     while (spares) { QuadBlock *b = spares; spares = b->next; block_free(b); }
     spare_count = 0; current = NULL; current_fence = 0;
     if (Q.indices) vmaDestroyBuffer(c->vma, Q.indices, Q.allocation);

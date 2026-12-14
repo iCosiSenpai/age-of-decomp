@@ -275,23 +275,26 @@ class DisplaySettingsTests(unittest.TestCase):
 
     def test_ui_canvas_rectangles_and_lines_scale_by_page_factor(self):
         # main+af43d0 turns a rectangle (x0 y0 x1 y1 at x2) into four corners at x1 with eight ldr s0 / str s0 pairs:
-        # each load is followed by FMUL s0, s0, s2, with s2 the f32 at page +0xb8 loaded before the first one. The
-        # stores stay the original's. main+af3b24 (a line) multiplies its five kept arguments s12..s8 where the batch
-        # has a target, before the instruction it displaces.
+        # each load is followed by FMUL s0, s0, s2, with s2 the f32 at page +0xb8 loaded before the first one, and an x
+        # by FADD s0, s0, s3, the dx at page +0xc0 (GitHub #136: without it the zoomed minimap's dots stood left of it at
+        # 21:9). The stores stay the original's. main+af3b24 (a line) multiplies its five kept arguments s12..s8 where the
+        # batch has a target and moves both x (s12, s10), before the instruction it displaces.
         table = self.table()
         rows = table.for_module("main", 0x7000000000)
 
-        def page_load(pc, adrp, ldr, reg):
+        def page_load(pc, adrp, scale, dx, regs):
             self.assertEqual(adrp & 0x9f00001f, 0x90000009)                  # ADRP x9
             imm = ((adrp >> 5) & 0x7ffff) << 2 | (adrp >> 29) & 3
             imm -= (imm >> 20 & 1) << 21
             self.assertEqual((pc & ~0xfff) + (imm << 12), table.page)
-            self.assertEqual(ldr & 0xffc00000, 0xbd400000)                   # LDR s<reg>, [x9, #0xb8]
-            self.assertEqual(((ldr >> 5) & 31, ldr & 31, ((ldr >> 10) & 0xfff) * 4), (9, reg, 0xb8))
+            for ldr, reg, at in ((scale, regs[0], 0xb8), (dx, regs[1], 0xc0)):
+                self.assertEqual(ldr & 0xffc00000, 0xbd400000)               # LDR s<reg>, [x9, #at]
+                self.assertEqual(((ldr >> 5) & 31, ldr & 31, ((ldr >> 10) & 0xfff) * 4), (9, reg, at))
 
-        def fmul(word):                                                      # FMUL s<d>, s<n>, s<m> -> (d, n, m)
-            self.assertEqual(word & 0xffe0fc00, 0x1e200800)
+        def three(word, kind):                                               # F<op> s<d>, s<n>, s<m> -> (d, n, m)
+            self.assertEqual(word & 0xffe0fc00, kind)
             return word & 31, (word >> 5) & 31, (word >> 16) & 31
+        fmul, fadd = (lambda w: three(w, 0x1e200800)), (lambda w: three(w, 0x1e202800))
 
         loads = {0xaf43d8: 0, 0xaf43e0: 4, 0xaf43e8: 8, 0xaf43f0: 4, 0xaf43f8: 0, 0xaf4400: 12, 0xaf4408: 8, 0xaf4410: 12}
         for off, disp in loads.items():
@@ -300,17 +303,20 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertEqual(((original >> 10) & 0xfff) * 4, disp)
             words = rows[0x7000000000 + off][1]
             if off == 0xaf43d8:
-                page_load(0x7000000000 + off, words[0], words[1], 2)
-                words = words[2:]
-            self.assertEqual(len(words), 2)
+                page_load(0x7000000000 + off, *words[:3], (2, 3))
+                words = words[3:]
+            self.assertEqual(len(words), 3 if disp in (0, 8) else 2)         # an x moves, a y does not
             self.assertEqual(words[0], original)
             self.assertEqual(fmul(words[1]), (0, 0, 2))
+            if disp in (0, 8):
+                self.assertEqual(fadd(words[2]), (0, 0, 3))
         words = rows[0x7000000000 + 0xaf3b74][1]
         self.assertEqual(table.sites["main"][0xaf3b74][2], 0xf94202a8)       # LDR x8, [x21, #0x400]
-        self.assertEqual(len(words), 8)
-        page_load(0x7000000000 + 0xaf3b74, words[0], words[1], 16)
-        self.assertEqual([fmul(w) for w in words[2:7]], [(r, r, 16) for r in (12, 11, 10, 9, 8)])
-        self.assertEqual(words[7], 0xf94202a8)
+        self.assertEqual(len(words), 11)
+        page_load(0x7000000000 + 0xaf3b74, *words[:3], (16, 17))
+        self.assertEqual([fmul(w) for w in words[3:8]], [(r, r, 16) for r in (12, 11, 10, 9, 8)])
+        self.assertEqual([fadd(w) for w in words[8:10]], [(12, 12, 17), (10, 10, 17)])
+        self.assertEqual(words[10], 0xf94202a8)
 
     def test_confirm_swap_asks_for_the_other_action(self):
         """hwaoi_confirm: the game's button check (main+141debc) reads the row of action 10 (back) when the game asks

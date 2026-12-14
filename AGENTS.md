@@ -254,7 +254,10 @@ breadcrumb per draw and per compute dispatch for the report of a lost device (`D
 crumb goes before its command, so one that names N for both codes puts the hang in N or right after it;
 `TOTK_DRAW_CRUMBS_TEST=<frame>` writes that list once, with the count of marked dispatches and the last one's line
 (`DRAW_CRUMBS_TEST=<frame>` to `smoke_game.py`, which adds `HWAOI_`); VK_AMD_buffer_marker is there on NVIDIA's driver too, so it
-runs on this PC); GitHub #64's test switches `CS_TEST=<NVN 2 names as the crumbs print them>` with
+runs on this PC); compute modules for AMD's LLPC compiler (RDNA 3 and 4 on Windows, AMDVLK) with each load of a fixed word
+of shared memory behind OpGroupNonUniformBroadcastFirst (`runtime/spirv_shared_uniform.h`, GitHub #81: its LLVM loses a
+condition that rests on one, llvm/llvm-project#215745; `VK_SHARED_UNIFORM=0` off, and never on for an NVIDIA card: one
+program loses the device there); GitHub #64's test switches `CS_TEST=<NVN 2 names as the crumbs print them>` with
 `CS_TEST_MODE=noopt|reconverge|skip` (joined with +): those compute stages' pipelines built again without the driver's
 optimiser or with MaximallyReconvergesKHR (`runtime/spirv_reconverge.h`; VK_KHR_shader_maximal_reconvergence is turned on
 only in that mode), or their dispatches left out (`vk_exec_draw.c compute_ready`, `vk_pipeline_compute_test`). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder

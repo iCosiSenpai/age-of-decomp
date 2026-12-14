@@ -77,10 +77,14 @@ void vk_exec_barrier(VkExec *ex){
 int vk_crumbs_draws(void){return 0;}   // vk_crumbs.c: draws unmarked, DRAW_CRUMBS's default
 uint32_t vk_crumbs_last_draw(void){return 0;}
 #ifndef QUAD_RECORDER_TEST
+static int warmed;   // vk_quad_warm's thread, run here where it is started
+PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){(void)name;fn(arg);warmed++;return (PlatThread *)&warmed;}
+void plat_thread_join(PlatThread *t){CHECK(t==(PlatThread *)&warmed && warmed==1);warmed=0;}
 void rec_crumb(VkCommandBuffer cb,int kind,uint64_t n){(void)cb;(void)kind;(void)n;}
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn,VkCommandBuffer cb,VkPipelineBindPoint bp,VkPipelineLayout l,
  uint32_t set,uint32_t n,const VkWriteDescriptorSet *w){fn(cb,bp,l,set,n,w);}
 #else
+void plat_thread_join(PlatThread *t){(void)t;}   // the fixture starts no vk_quad_warm in this mode
 unsigned rt_trace;
 VkCaps vk_caps;
 const char *cfg_get(const char *key){(void)key;return NULL;}
@@ -147,6 +151,12 @@ int main(int argc,char **argv){
  const uint32_t cases[][4]={{8,1,0,0},{12,3,11,7},{7,2,4,3},{3,9,0xffffffffu,0xffffffffu},{0,1,0,0},
   {8,0,0xffffffffu,0xffffffffu},{1048576,1,31,17},{20,2,123,41}};
  unsigned checks=0;
+#ifndef QUAD_RECORDER_TEST
+ // Started with the run's first drawing (GitHub #99): the pipeline and the indices are there before any QUADS draw, and
+ // the draws make nothing more of them.
+ vk_quad_warm();vk_quad_warm();CHECK(warmed==1 && Q.tried && Q.ready && Q.prepare && Q.indices);
+ VkPipeline made=Q.prepare;VkBuffer made_indices=Q.indices;
+#endif
  for(unsigned test=0;test<sizeof cases/sizeof *cases;test+=2){
   VkExec ex={.cb=cb,.fence=test+1};VK(vkResetCommandBuffer(cb,0));
   VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};VK(vkBeginCommandBuffer(cb,&bi));
@@ -201,6 +211,9 @@ int main(int argc,char **argv){
   }
   for(unsigned i=0;i<ncallbacks;i++)callbacks[i].fn(callbacks[i].arg);ncallbacks=0;
  }
+#ifndef QUAD_RECORDER_TEST
+ CHECK(Q.prepare==made && Q.indices==made_indices);
+#endif
  vk_quad_shutdown();vmaDestroyBuffer(context.vma,source,source_allocation);vmaDestroyBuffer(context.vma,read,read_allocation);CHECK(allocated==freed);
  vkDestroyCommandPool(context.device,pool,NULL);vkDestroyDevice(context.device,NULL);
  PFN_vkDestroyDebugUtilsMessengerEXT destroy_debug=(PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(context.instance,"vkDestroyDebugUtilsMessengerEXT");

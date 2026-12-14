@@ -127,7 +127,7 @@ class SpirvReconverge(unittest.TestCase):
         pipeline = (rt / "vk_pipeline.c").read_text(encoding="utf-8")
         start = pipeline.index("static VkPipeline compute_build(")
         body = pipeline[start:pipeline.index("\n}\n", start)]
-        self.assertIn("vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(code, words, &rn)", body)
+        self.assertIn("vk_ctx()->has_maximal_reconvergence ? spirv_reconverge(w, wn, &rn)", body)
         self.assertIn("ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT", body)
         self.assertIn("return compute_build(cs, l, 0);", pipeline)   # every other build: no switch
         draw = (rt / "vk_exec_draw.c").read_text(encoding="utf-8")

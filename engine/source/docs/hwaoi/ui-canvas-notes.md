@@ -170,8 +170,11 @@ Checked on 2026-11-26 (RTX 5070 Ti, a copy of a save each run, 23 runs, no fatal
 - 2560x1440 and 3840x2160 match the shots of 0263011 (mean difference 0.2-1.4).
 - Seen once and not again: the world map zoomed in at 2560x1080, with terrain past its frame.
 
-Not checked: rectangles and lines (`hwaoi_ui_shapes`, the zoomed minimap's dots), which the training field does not
-draw. If the game places them for 1920 as well, they need the same dx.
+Rectangles and lines (`hwaoi_ui_shapes`, the enlarged minimap's dots) need the same dx, as the game places them for 1920
+too: without it the player's and the enemies' dots fell left of the minimap and were clipped away (GitHub #136, seen at
+3440x1440 in mission 2.1 with the left stick's click). Since 0.4.5 the four rectangle sites main+af43d8, af43e8, af43f8
+and af4408 add page +0xc0 (s3, loaded at af43d8) after the scale, and the line site main+af3b74 adds it to both ends' x
+(s17). Right at 3440x1440 and, with `HUD_POSITION=edges`, at 5120x1440; at 16:9 the value is 0.
 
 ## 32:9 output (2026-12-02)
 
