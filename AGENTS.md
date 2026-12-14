@@ -179,7 +179,12 @@ when the graphics card has the memory, `runtime/resolution.c`); the swapchain ma
 while it was created (`gfx_present.c`); the game window's own icon; Intel's pipeline cache copied only between
 pipeline builds; a fault outside the executable reported with module and frames (exit 71) and a report of every
 thread when frames stop, with who holds and who waits for each virtual core first (`TOTK_HANG_SECONDS`,
-`TOTK_HANG_TEST=<frame>`); a rebuild from a moved NUP that is the same
+`TOTK_HANG_TEST=<frame>`); no job of ours makes the game wait in play: idle recording copies are packed without a
+lock held and a ring of them is given back on the reclaim thread (`nvn_api_cmd.c pack_one`, `garbage_free`,
+`nvn_reclaim.c`, `tests/hwaoi/test_copy_pack_lock.py`), and the state of the game's pages comes from a table in
+`platform/win32.c` as on Linux, never from VirtualQuery, which walks the whole run of equal pages, 10 ms a GiB
+(`plat_mem_state`, `plat_mem_readable`, `tests/hwaoi/test_mem_state.py`); to find such a wait: `TOTK_PROFILE=<path>` with
+`TOTK_PROFILE_SLOW=25`, one dump of every thread's stacks per slow picture; a rebuild from a moved NUP that is the same
 copy; other games' save data answered for the data-link bonuses (`linked_saves`); the account of the profile
 folder's only save taken when `account.uid` is missing or names an account without one (`runtime/save_identity.c`,
 `ov_system.c` `load_uid`); the frame rate overlay under the
