@@ -154,7 +154,7 @@ PACING = r'''
 enum { OUT_MAX = 12, MOVIE_FLAG_EOS = 4, MOVIE_EV_OUTPUT = 1, KEEP = 10 };
 typedef struct { int index; unsigned flags; int64_t time; } Ready;
 typedef struct { uint64_t handed, dropped; } MovieStats;
-typedef struct { int nout, out_held[OUT_MAX], ndecoded, nready, busy; void *smooth; Ready decoded[OUT_MAX], ready[OUT_MAX];
+typedef struct { int nout, out_held[OUT_MAX], ndecoded, nready, reserved; Ready decoded[OUT_MAX], ready[OUT_MAX];
                  unsigned owed; uint64_t t0; int64_t pts0; MovieStats st; int work; } Movie;
 static int pace_on(void) { return 1; }
 static void plat_cond_signal(int *c) { (void)c; }

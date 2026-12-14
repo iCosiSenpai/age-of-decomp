@@ -110,14 +110,14 @@ class SpirvSharedUniform(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def rewritten(self, words, name):
+    def rewritten(self, words, name, valid=True):
         tmp = Path(self.tmp.name)
         src, out = tmp / f"{name}.spv", tmp / f"{name}-out.spv"
         src.write_bytes(struct.pack(f"<{len(words)}I", *words))
         subprocess.run([str(self.exe), str(src), str(out)], check=True)
         data = out.read_bytes()
         val = shutil.which("spirv-val")
-        for path in (src, out) if val and data else ():
+        for path in (src, out) if val and data and valid else ():
             run = subprocess.run([val, "--target-env", "vulkan1.3", str(path)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, f"{path.name}: {run.stdout}{run.stderr}")
         return list(struct.unpack(f"<{len(data) // 4}I", data))
@@ -159,6 +159,13 @@ class SpirvSharedUniform(unittest.TestCase):
         cut = none.index(7 << 16 | 12)
         none[cut + 4] = 37   # GLSL.std.450 FMin: not the bound the translator puts on an index
         self.assertEqual(self.rewritten(none, "dynamic"), [])
+        # a word by a constant index of what another chain points to: the lanes may each have a row of their own
+        rows = module()
+        at = rows.index(5 << 16 | CHAIN)
+        rows[at + 3] = AT_DYN
+        at = rows.index(5 << 16 | CHAIN, at + 5)
+        rows[at + 3] = AT_DYN
+        self.assertEqual(self.rewritten(rows, "nested", valid=False), [])
         short = module()[:-1]
         short[-1] = 9 << 16 | 253   # an instruction longer than the module
         self.assertEqual(self.rewritten(short, "cut-off"), [])

@@ -128,12 +128,22 @@ static int quad_make(void) {
 // Made once, by whoever comes first: vk_quad_warm's thread, at the run's first drawing, or the first QUADS draw, which
 // waits for that thread when it is at it. Up to 0.4.4 it was always the first draw, and the game has none before a battle: the picture stood
 // still for 820 ms there on a PC with its memory full (GitHub #99).
-static int quad_init(void) {
+// When the early attempt fails, memory being short while the game loads, the first draw makes the second and last one.
+static void quad_unmake(VkCtx *c) {
+    if (Q.indices) vmaDestroyBuffer(c->vma, Q.indices, Q.allocation);
+    if (Q.prepare) vkDestroyPipeline(c->device, Q.prepare, NULL);
+    if (Q.layout) vkDestroyPipelineLayout(c->device, Q.layout, NULL);
+    if (Q.set) vkDestroyDescriptorSetLayout(c->device, Q.set, NULL);
+    memset(&Q, 0, sizeof Q);
+}
+static int quad_init(int early) {
     if (!__atomic_load_n(&Q.tried, __ATOMIC_ACQUIRE)) {
         plat_mutex_lock(&init_lock);
         if (!Q.tried) {
-            Q.ready = quad_make();
-            __atomic_store_n(&Q.tried, 1, __ATOMIC_RELEASE);
+            int ready = quad_make();
+            if (!ready) quad_unmake(vk_ctx());
+            Q.ready = ready;
+            if (ready || !early) __atomic_store_n(&Q.tried, 1, __ATOMIC_RELEASE);
         }
         plat_mutex_unlock(&init_lock);
     }
@@ -142,7 +152,7 @@ static int quad_init(void) {
 
 static void warm_main(void *arg) {
     (void)arg;
-    quad_init();
+    quad_init(1);
 }
 
 static PlatThread *warm;   // vk_quad_warm's; NULL when it did not start: the first draw makes it all then
@@ -192,7 +202,7 @@ static int source_binding(const VkMemSpan *source, uint64_t *offset, uint64_t *l
 
 int vk_quad_indirect_prepare_batch(VkExec *ex, const VkMemSpan *sources, const uint64_t *addresses, uint32_t n,
                                    VkQuadIndirect *out, uint8_t *ok) {
-    if (!ex || !ex->fence || !sources || !addresses || !out || !ok || !n || !quad_init()) return 0;
+    if (!ex || !ex->fence || !sources || !addresses || !out || !ok || !n || !quad_init(0)) return 0;
     uint32_t done = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t offset, lead;
@@ -249,9 +259,5 @@ void vk_quad_shutdown(void) {
     if (warm) plat_thread_join(warm), warm = NULL;
     while (spares) { QuadBlock *b = spares; spares = b->next; block_free(b); }
     spare_count = 0; current = NULL; current_fence = 0;
-    if (Q.indices) vmaDestroyBuffer(c->vma, Q.indices, Q.allocation);
-    if (Q.prepare) vkDestroyPipeline(c->device, Q.prepare, NULL);
-    if (Q.layout) vkDestroyPipelineLayout(c->device, Q.layout, NULL);
-    if (Q.set) vkDestroyDescriptorSetLayout(c->device, Q.set, NULL);
-    memset(&Q, 0, sizeof Q);
+    quad_unmake(c);
 }

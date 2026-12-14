@@ -28,9 +28,10 @@
 // (or the minimum of two constants, the translator's bound on them); NULL (the caller keeps the module) when there is
 // none or the module cannot be read. *out_n: its length in words.
 static inline uint32_t *spirv_shared_uniform(const uint32_t *w, uint64_t words, uint64_t *out_n) {
-    enum { OP_EXTINST = 12, OP_CAPABILITY = 17, OP_TYPE_INT = 21, OP_TYPE_POINTER = 32, OP_CONSTANT = 43, OP_LOAD = 61,
+    enum { OP_EXTINST = 12, OP_CAPABILITY = 17, OP_TYPE_INT = 21, OP_TYPE_POINTER = 32, OP_CONSTANT = 43, OP_VARIABLE = 59, OP_LOAD = 61,
            OP_ACCESS_CHAIN = 65, OP_BROADCAST_FIRST = 338, CAP_BALLOT = 64, STORAGE_WORKGROUP = 4, UMIN = 38, SCOPE_SUBGROUP = 3 };
-    enum { IS_CONST = 1, IS_FIXED = 2, IS_SHARED = 4, IS_INT = 8 };   // a constant; a fixed word of it; a pointer type to it; a 32-bit integer type
+    // a constant; a fixed word of it; a pointer type to it; a 32-bit integer type; a variable in it
+    enum { IS_CONST = 1, IS_FIXED = 2, IS_SHARED = 4, IS_INT = 8, IS_VARIABLE = 16 };
     if (!w || words < 6 || w[0] != 0x07230203u || w[1] < 0x00010300u || !w[3] || w[3] > (1u << 26)) return NULL;
     uint32_t bound = w[3], loads = 0, scope_type = 0;
     uint64_t caps = 5, type_end = 0;
@@ -47,10 +48,11 @@ static inline uint32_t *spirv_shared_uniform(const uint32_t *w, uint64_t words, 
             if (!type_end) type_end = i + n, scope_type = a[1];
         } else if (op == OP_TYPE_POINTER && n == 4 && a[1] < bound && a[2] == STORAGE_WORKGROUP) is[a[1]] |= IS_SHARED;
         else if (op == OP_CONSTANT && n >= 4 && a[2] < bound) is[a[2]] |= IS_CONST;
+        else if (op == OP_VARIABLE && n >= 4 && a[2] < bound && a[3] == STORAGE_WORKGROUP) is[a[2]] |= IS_VARIABLE;
         else if (op == OP_EXTINST && n == 7 && a[2] < bound && a[4] == UMIN && a[5] < bound && a[6] < bound &&
                  is[a[5]] & is[a[6]] & IS_CONST) is[a[2]] |= IS_CONST;
         else if (op == OP_ACCESS_CHAIN && n >= 5 && a[1] < bound && a[2] < bound && (is[a[1]] & IS_SHARED)) {
-            int fixed = 1;
+            int fixed = a[3] < bound && (is[a[3]] & IS_VARIABLE);   // not a pointer that another chain made: its index may differ
             for (uint32_t k = 4; k < n; k++) fixed &= a[k] < bound && (is[a[k]] & IS_CONST);
             if (fixed) is[a[2]] |= IS_FIXED;
         } else if (op == OP_LOAD && n >= 4 && a[1] < bound && a[3] < bound && (is[a[1]] & IS_INT) && (is[a[3]] & IS_FIXED)) loads++;

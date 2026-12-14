@@ -656,9 +656,10 @@ static void describe_bindings(Str *b, const VkExec *ex, const VkPipeInfo *info) 
             int known = bh && vk_texture_slot_buffer_locked(&ex->tex_pool, (int)NVN_HANDLE_TEX(bh), &ba, &bf, &bn);
             vk_texture_unlock();
             if (!known) { sp(b, "    %s %s slot %d: buffer texture, not bound\n", stn[st], img ? "img" : "tex", r->slot); continue; }
+            int mapped = tex_vk_format(bf, &tf);
             sp(b, "    %s %s slot %d: buffer texture addr %#llx nvn-fmt %#x%s%s elements %u", stn[st], img ? "img" : "tex", r->slot,
-               (unsigned long long)ba, bf, tex_vk_format(bf, &tf) ? " " : "", tf.vk ? fmt_name(tf.vk, fn) : "", bn);
-            if (dump_ubo && vk_mem_resolve(ba, 1, &bs)) {   // its first texels, as floats and as they are
+               (unsigned long long)ba, bf, mapped ? " " : "", mapped ? fmt_name(tf.vk, fn) : "", bn);
+            if (dump_ubo && vk_mem_resolve(ba, 1, &bs)) {   // its storage from there on, 16 bytes each, as floats and as they are
                 uint64_t n = (uint64_t)bn * 16 < bs.avail ? (uint64_t)bn * 16 : bs.avail;
                 const float *f = (const float *)(uintptr_t)ba;
                 const uint32_t *u = (const uint32_t *)(uintptr_t)ba;

@@ -88,6 +88,7 @@ typedef struct {
     PlatCond work, idle;
     PlatThread *thread;
     int busy, quit;
+    int reserved;                            // output slots the worker keeps for what it decodes (while busy)
     uint64_t gen;                            // bumped by Flush, Stop, Reset, destruction: a decode in flight is dropped
 } Movie;
 
@@ -301,8 +302,8 @@ static void smooth_open(Movie *m) {
 // it the movie goes on as it is. m->mu held; the worker's.
 static void smooth_measure(Movie *m, int made, uint64_t ns) {
     m->smooth_asked++, m->smooth_made += (uint64_t)made, m->smooth_ns += ns;
-    if (m->smooth_asked != 30 || m->st.frames < 29) return;
-    double each = (double)m->smooth_ns / 30 + (double)m->st.decode_ns / (double)m->st.frames;
+    if (m->smooth_asked != 30) return;
+    double each = (double)m->smooth_ns / 30 + (double)m->st.decode_ns / (double)(m->st.frames ? m->st.frames : 1);
     if (each < 20e6) return;
     rt_log("movie: pictures in between off for this movie: %.1f ms a picture, too long for this processor", each / 1e6);
     movie_smooth_free(m->smooth), m->smooth = NULL;
@@ -325,7 +326,7 @@ static void worker(void *arg) {
             if (m->smooth) between = free_out(m), m->out_held[between] = 1;
         }
         int fresh = m->smooth_fresh;
-        m->smooth_fresh = 0;
+        m->reserved = (slot >= 0) + (between >= 0);
         uint64_t gen = m->gen, dt = 0;
         int got = 0, w = m->w, h = m->h;
         uint8_t *dst = slot >= 0 ? m->out[slot] : NULL;
@@ -359,12 +360,15 @@ static void worker(void *arg) {
         plat_mutex_lock(&m->mu);
         m->busy = 0;
         plat_cond_broadcast(&m->idle);
+        m->reserved = 0;
         if (m->gen != gen) continue;   // flushed, stopped or reset meanwhile: the queues were reset after this
         if (between >= 0) {
             m->out_held[between] = 0;
             if (made) push_decoded(m, between, 0, m->smooth_time + (p.time - m->smooth_time) / 2, frame_bytes(m));
-            if (got && !bad) m->smooth_time = p.time;
-            smooth_measure(m, made, smooth_ns);
+            if (got && !bad) {   // a packet may show nothing: the next picture then still has to start afresh
+                m->smooth_fresh = 0, m->smooth_time = p.time;
+                smooth_measure(m, made, smooth_ns);
+            }
         }
         m->in_free[m->nin_free++] = p.index;
         m->owed |= 1u << MOVIE_EV_INPUT;
@@ -467,9 +471,9 @@ static uint64_t due_at(const Movie *m, const Ready *d) {
 }
 // Pictures the game has taken and not given back.
 static int with_game(const Movie *m) {
-    int n = -m->ndecoded - m->nready;
+    int n = -m->ndecoded - m->nready - m->reserved;
     for (int i = 0; i < m->nout; i++) n += m->out_held[i];
-    return n - (m->busy ? m->smooth ? 2 : 1 : 0);   // what the worker has reserved
+    return n;
 }
 // One present: drop leading frames more than 1.5 periods late while the next one is due too, then hand over at most one
 // due frame (end of stream right after the last frame).

@@ -48,6 +48,7 @@ struct MovieSmooth {
     uint8_t *nthrough;
     Vec *mid;                            // the one chosen
     uint32_t *midsad;
+    uint8_t window[2][STEP][BLOCK];      // how much a block counts: [its upper or lower half][row][column], 1..15
     const uint8_t *in;
     uint8_t *out;
     // the helpers: one job at a time, its parts taken from a counter
@@ -302,12 +303,11 @@ static void job_choose(MovieSmooth *s, int part) {
 
 // ---- the picture
 
-static uint8_t window[2][STEP][BLOCK];   // [upper or lower half of a block][row][column], 1..16
-static void window_init(void) {
+static void window_init(MovieSmooth *s) {
     for (int y = 0; y < BLOCK; y++)
         for (int x = 0; x < BLOCK; x++) {
             int a = y < STEP ? 2 * y + 1 : 2 * (BLOCK - 1 - y) + 1, b = x < STEP ? 2 * x + 1 : 2 * (BLOCK - 1 - x) + 1;   // 1..15
-            window[y / STEP][y % STEP][x] = (uint8_t)(1 + a * b / 16);   // 1..15
+            s->window[y / STEP][y % STEP][x] = (uint8_t)(1 + a * b / 16);   // 1..15
         }
 }
 
@@ -355,10 +355,10 @@ static void strip(MovieSmooth *s, int k) {
         memset(buf[0], 0, (size_t)rows * width * 2), memset(buf[1], 0, (size_t)rows * width * 2);
         uint8_t win[STEP][BLOCK];
         for (int half = 0; half < 2; half++) {
-            const uint8_t (*use)[BLOCK] = window[!half];
+            const uint8_t (*use)[BLOCK] = (const uint8_t (*)[BLOCK])s->window[!half];
             if (colour) {   // every second line, and a U and its V alike
                 for (int y = 0; y < tall; y++)
-                    for (int x = 0; x < BLOCK; x++) win[y][x] = window[!half][2 * y][(x / 2) * 2];
+                    for (int x = 0; x < BLOCK; x++) win[y][x] = s->window[!half][2 * y][(x / 2) * 2];
                 use = (const uint8_t (*)[BLOCK])win;
             }
             const Vec *row = s->mid + (size_t)(k + half) * nx;
@@ -413,7 +413,7 @@ MovieSmooth *movie_smooth_new(int w, int h, int threads) {
     MovieSmooth *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->w = w, s->h = h;
-    window_init();
+    window_init(s);
     plat_mutex_init(&s->mu), plat_cond_init(&s->go), plat_cond_init(&s->done);
     int ok = 1;
     for (int k = 0; k < 2; k++) {
