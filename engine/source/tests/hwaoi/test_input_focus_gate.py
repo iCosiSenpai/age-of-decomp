@@ -22,14 +22,12 @@ class FocusGate(unittest.TestCase):
         production = source[start:end]
         fixture = r'''
 #include <stdint.h>
-#include <stdbool.h>
 #include <assert.h>
 #define INPUT_PLAYERS 2
 static unsigned epoch;
-static int foreground = 1, background;
+static int foreground = 1, background_pads;
 static unsigned gfx_window_focus_messages(void) { return epoch; }
 static int ikb_foreground(void) { return foreground; }
-static bool SDL_GetHintBoolean(const char *name, bool fallback) { (void)name; (void)fallback; return background; }
 ''' + production + r'''
 int main(void) {
     uint64_t b = 1; int32_t l[2] = {100, 200}, r[2] = {300, 400};
@@ -48,9 +46,9 @@ int main(void) {
     b = 0; pad_focus_gate(1, &b, l, r);
     b = 2; pad_focus_gate(1, &b, l, r); assert(b == 2);
     b = 8; pad_focus_gate(0, &b, l, r); assert(b == 8); // Players are independent.
-    foreground = 0; background = 1; b = 4; l[0] = 900;
+    foreground = 0; background_pads = 1; b = 4; l[0] = 900;
     assert(!pad_focus_gate(2, &b, l, r) && b == 4 && l[0] == 900);
-    background = 0; b = 4; pad_focus_gate(3, &b, l, r); assert(b == 0);
+    background_pads = 0; b = 4; pad_focus_gate(3, &b, l, r); assert(b == 0);
     return 0;
 }
 '''

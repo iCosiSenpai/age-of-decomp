@@ -4,7 +4,8 @@
 
 // Bits of libnx HidNpadButton (A=0 B=1 X=2 Y=3 StickL=4 StickR=5 L=6 R=7 ZL=8 ZR=9 Plus=10 Minus=11 Left=12 Up=13 Right=14
 // Down=15) and the stick directions (StickLLeft..Down 16-19, StickRLeft..Down 20-23, derived from the sticks).
-// Sticks are -32767..32767, up is +y. TOTK_INPUT=none reports no input. Callable from any thread.
+// Sticks are -32767..32767, up is +y. TOTK_INPUT=none reports no input. Callable from any thread, and no call of this file
+// waits for a gamepad's driver: input.c's own thread does, the others read what it read last.
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 // Players (co-op): each player's controller reads only the devices assigned to it (TOTK_PLAYER<n>_DEVICE: auto, keyboard,
 // a gamepad, none), so one player's input never reaches another. input_poll is player 1. Returns 1 when the player has
@@ -12,6 +13,9 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 enum { INPUT_PLAYERS = 2 };
 int input_poll_player(int player, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 int input_player_connected(int player);
+// How many players the game has now (1, 2), from ov_input.c. With two, a gamepad that drops leaves its player's place
+// empty until it is back, instead of moving the other player's gamepad there.
+void input_game_players(int players);
 // The connected gamepads as player device choices for the menu: the TOTK_PLAYER<n>_DEVICE value and a display name.
 typedef struct { char value[64]; char name[80]; } InputDeviceChoice;
 int input_device_choices(InputDeviceChoice *out, int max);
@@ -107,8 +111,8 @@ int input_flight_key(void);
 void input_cursor_suspend(int on);
 int input_cursor_released(void);   // Esc or a non-client activation released the cursor (probe)
 
-// Rumble: SDL_RumbleGamepad on the open gamepad, low (heavy, left) and high (light, right) motor 0..65535 for ms
-// milliseconds. 1 if a gamepad with rumble took it. Callable from any thread.
+// Rumble: low (heavy, left) and high (light, right) motor 0..65535 for ms milliseconds, sent by the pad thread within a
+// millisecond or two; a newer value replaces one not sent yet. 1 if there is a gamepad with rumble. Callable from any thread.
 int input_rumble(uint16_t low, uint16_t high, uint32_t ms);
 int input_rumble_player(int player, uint16_t low, uint16_t high, uint32_t ms);   // that player's gamepads
 // Motor value for a normalised amplitude: pow(a, curve) * strength, saturated to 0..65535. Pure.
@@ -116,8 +120,8 @@ uint16_t rumble_motor(float a, float curve, float strength);
 // TOTK_RUMBLE_TRIGGERS=1: input_rumble also drives the impulse triggers (Xbox) with the high motor's value.
 int input_rumble_triggers_enabled(void);
 
-// Motion (TOTK_MOTION=0 turns it off, live). input_motion_start starts the sensor thread once: every 4 ms it reads the
-// gamepad's gyro and accelerometer (when it has them) and feeds motion_global(). Callable from any thread.
+// Motion (TOTK_MOTION=0 turns it off, live, the gamepad's sensors too). From input_motion_start on, the pad thread reads
+// each player's gyro and accelerometer every 4 ms (when the gamepad has them) and feeds motion_global() and player 2's.
 void input_motion_start(void);
 // TOTK_MOTION is not "0" (a live setting: read again when cfg_version changes). Off: the sensor reads at rest.
 int input_motion_enabled(void);
