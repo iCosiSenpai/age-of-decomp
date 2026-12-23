@@ -560,6 +560,8 @@ export const zh: Record<string, string> = {
   "Windows could not load a file the game needs. Build the game again in Setup.": "Windows 无法加载游戏需要的文件。请在“安装”中重新构建游戏。",
   "The game ended with an error.": "游戏因错误结束。",
   "The game is already running": "游戏已在运行",
+  "The game is already running. If it shows no window, end hwaoi.exe in the Task Manager.": "游戏已在运行。如果看不到它的窗口，请在任务管理器中结束 hwaoi.exe。",
+  "The game is already running. If it shows no window, end the process hwaoi.": "游戏已在运行。如果看不到它的窗口，请结束 hwaoi 进程。",
   "The game is not built yet: open Setup": "游戏尚未构建：请打开“安装”",
   "The game build is incomplete: open Setup and continue the build": "游戏构建未完成：请打开“安装”继续构建",
   "The engine was updated. Open Setup and rebuild the game before playing.": "引擎已更新。请先打开“安装”重新构建游戏，然后再玩。",

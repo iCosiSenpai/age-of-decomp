@@ -101,7 +101,11 @@ pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool
     let until = Instant::now() + Duration::from_secs(2);
     while in_use(&paths::game_exe(&output)) {
         if Instant::now() > until {
-            return Err(LaunchError::Other("The game is already running".into()));
+            return Err(LaunchError::Other(if cfg!(windows) {
+                "The game is already running. If it shows no window, end hwaoi.exe in the Task Manager.".into()
+            } else {
+                "The game is already running. If it shows no window, end the process hwaoi.".into()
+            }));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

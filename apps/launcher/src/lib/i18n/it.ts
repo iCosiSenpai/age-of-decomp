@@ -560,6 +560,8 @@ export const it: Record<string, string> = {
   "Windows could not load a file the game needs. Build the game again in Setup.": "Windows non è riuscito a caricare un file che serve al gioco. Ricompila il gioco in Preparazione.",
   "The game ended with an error.": "Il gioco si è chiuso con un errore.",
   "The game is already running": "Il gioco è già aperto",
+  "The game is already running. If it shows no window, end hwaoi.exe in the Task Manager.": "Il gioco è già aperto. Se non mostra una finestra, termina hwaoi.exe in Gestione attività.",
+  "The game is already running. If it shows no window, end the process hwaoi.": "Il gioco è già aperto. Se non mostra una finestra, termina il processo hwaoi.",
   "The game is not built yet: open Setup": "Il gioco non è ancora compilato: apri Preparazione",
   "The game build is incomplete: open Setup and continue the build": "La compilazione del gioco è incompleta: apri Preparazione e riprendila",
   "The engine was updated. Open Setup and rebuild the game before playing.": "Il motore è stato aggiornato. Apri Preparazione e ricompila il gioco prima di giocare.",
