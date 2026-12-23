@@ -239,7 +239,7 @@ static const struct { const char *why; UiTextId head, text; } black_says[BLACK_R
                           UI_MENU_BLACK_REPORT},
 #endif
     [BLACK_SHADERS] = {"nothing is drawn, its shaders cannot be translated", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
-    [BLACK_WAITING] = {"nothing is drawn, and no shader or pipeline has been finished for a minute", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_WAITING] = {"nothing is drawn, and no shader or pipeline has been finished for three minutes", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
     [BLACK_PIPELINES] = {"nothing is drawn, the driver refuses its pipelines", UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO},
     [BLACK_MEMORY] = {"what it draws lies in memory without a GPU buffer", UI_MENU_BLACK_MEMORY, UI_MENU_BLACK_REPORT},
     [BLACK_DRAWN] = {"everything is drawn, and black for a minute", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},

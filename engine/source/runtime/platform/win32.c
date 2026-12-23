@@ -1778,6 +1778,17 @@ int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
     return 1;
 }
 
+uint64_t plat_child_work(PlatChild *c) {
+    FILETIME made, ended, kernel = {0}, user = {0};
+    PROCESS_MEMORY_COUNTERS pm = {.cb = sizeof pm};
+    IO_COUNTERS io = {0};
+    GetProcessTimes(c->proc, &made, &ended, &kernel, &user);
+    K32GetProcessMemoryInfo(c->proc, &pm, sizeof pm);
+    GetProcessIoCounters(c->proc, &io);
+    return ((uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime) +
+           pm.PageFaultCount + io.ReadOperationCount + io.WriteOperationCount + io.OtherOperationCount;
+}
+
 void plat_child_priority(PlatChild *c, int prio) {
     SetPriorityClass(c->proc, prio < PLAT_PRIO_NORMAL ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
 }

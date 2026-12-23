@@ -441,6 +441,9 @@ void plat_child_kill(PlatChild *c);                       // kills it only, from
 // 1 when the child ended by itself, waiting at most ms for it. *code: its exit code; on Linux 128 + the signal that
 // ended it. c stays valid.
 int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code);
+// A number that grows while the child is at work (its processor time, page faults and, on Windows, I/O calls) and stands
+// still while it is stuck or something holds it.
+uint64_t plat_child_work(PlatChild *c);
 int plat_child_write(PlatChild *c, const void *data, size_t n);   // 1 when all n bytes were written
 long plat_child_read(PlatChild *c, void *buf, size_t cap);        // bytes read (at least 1); 0 or negative: pipe broke
 // The child's priority: PLAT_PRIO_BELOW_NORMAL, which it starts with on Windows, or PLAT_PRIO_NORMAL. No effect on

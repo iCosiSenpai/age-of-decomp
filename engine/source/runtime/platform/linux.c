@@ -1761,6 +1761,18 @@ int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
     }
 }
 
+uint64_t plat_child_work(PlatChild *c) {
+    char path[48], line[1024] = "";
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)c->pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char *p = fgets(line, sizeof line, f) ? strrchr(line, ')') : NULL;   // the name before it may hold anything
+    fclose(f);
+    unsigned long long minor = 0, major = 0, user = 0, kernel = 0;
+    if (p) sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %llu %*u %llu %*u %llu %llu", &minor, &major, &user, &kernel);
+    return minor + major + user + kernel;
+}
+
 void plat_child_priority(PlatChild *c, int prio) { (void)c, (void)prio; }
 
 int plat_child_write(PlatChild *c, const void *data, size_t n) { return write_all(c->in, data, n); }

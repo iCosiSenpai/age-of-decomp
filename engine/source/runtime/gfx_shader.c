@@ -127,8 +127,9 @@ typedef struct {                                           // one translator chi
     int fresh;                                             // its child has not answered yet
     int barred;                                            // its child was not started: an outage began meanwhile
     int late;                                              // its child had its time and was ended (watch_main, under S.lock)
-    uint32_t limit_ms, waited_ms;                          // under S.lock: how long its request may take (0: none is out),
-                                                           // and has taken
+    uint32_t limit_ms, waited_ms, still_ms;                // under S.lock: how long its request may take (0: none is out),
+                                                           // has taken, and for how long the child has done nothing
+    uint64_t work;                                         // under S.lock: plat_child_work, at the last look
     size_t in_len;
     char inbuf[LINE_MAX_LEN * 2];
     int nsaid;
@@ -645,17 +646,19 @@ static void svc_set_limit(int n) {
 //   meanwhile is missing (LOST_OUTAGE), and as good as never asked for when the outage is over.
 // - It can: it is the program's own (LOST_ENDED), which is asked for again after the same pauses, and not a fourth time.
 // The translator's own "fail <key>" is about the program, and final.
-static uint32_t answer_ms = 60000;                         // what a request may take
-static uint32_t hello_ms = 10000;                          // a new process's first word, when a request has just failed: a
+static uint32_t answer_ms = 60000;                         // what a request may take, three times that at work (watch_main)
+static uint32_t hello_ms = 20000;                          // a new process's first word, when a request has just failed: a
                                                            // thread the picture waits for has waited for that already
 static uint32_t pause_ms[3] = {5000, 15000, 60000};
 enum { ROW = 4 };                                          // so many different programs in a row: it is not the programs
 
 static uint32_t pause_after(int times) { return pause_ms[times < 3 ? times - 1 : 2]; }
 
-// Ends a child that has had its time (it is stuck, or something holds it), which ends the read or the write its thread
-// waits in. It counts its own steps, not the clock: a PC that slept takes nobody's time away. A background request that
-// has had a sixth of its time goes on at normal priority: below it, on a PC with every processor busy, it may get none.
+// Ends a child that has had its time and has done nothing for a third of it (it is stuck, or something holds it), which
+// ends the read or the write its thread waits in. One that is at work is slow, not stuck, and gets three times as long: a
+// player's PC took 31 s for one shader, and needed seconds for each file a program opens (RecompLauncher report 163106).
+// The thread counts its own steps, not the clock: a PC that slept takes nobody's time away. A background request that has
+// had a sixth of its time goes on at normal priority: below it, on a PC with every processor busy, it may get none.
 static void watch_main(void *arg) {
     (void)arg;
     uint64_t last = plat_now_ms();
@@ -670,8 +673,12 @@ static void watch_main(void *arg) {
             if (!v->limit_ms || !v->child) continue;
             out = 1;
             v->waited_ms += (uint32_t)gone;
-            if (v->waited_ms >= v->limit_ms / 6) svc_raise(v, 1);
-            if (v->waited_ms >= v->limit_ms && !v->late) v->late = 1, plat_child_kill(v->child);
+            if (v->waited_ms < v->limit_ms / 6 || v->late) continue;
+            uint64_t work = plat_child_work(v->child);
+            v->still_ms = work == v->work ? v->still_ms + (uint32_t)gone : 0, v->work = work;
+            svc_raise(v, 1);
+            if ((v->waited_ms >= v->limit_ms && v->still_ms >= v->limit_ms / 3) || v->waited_ms / 3 >= v->limit_ms)
+                v->late = 1, plat_child_kill(v->child);
         }
         if (out) {
             plat_mutex_unlock(&S.lock);
@@ -690,7 +697,7 @@ static void child_asked(Svc *v, uint32_t ms) {
     if (!v->limit_ms) v->late = 0;                         // a new request
     v->limit_ms = ms;
     if (ms) {
-        v->waited_ms = 0;
+        v->waited_ms = v->still_ms = 0;
         if (!S.watching) S.watching = plat_thread_spawn(watch_main, NULL, "xlate watch", 256 << 10) ? 1 : -1;
         plat_cond_signal(&S.asked);
     }
@@ -701,7 +708,8 @@ static void child_asked(Svc *v, uint32_t ms) {
 static void child_lost(Svc *v) {
     if (v->child) {
         uint32_t code;
-        if (v->late) snprintf(v->why, sizeof v->why, "no answer in %.0f s", v->waited_ms / 1000.0);
+        if (v->late) snprintf(v->why, sizeof v->why, "no answer in %.0f s, %s", v->waited_ms / 1000.0,
+                              v->still_ms >= v->waited_ms / 9 ? "and it did nothing at the end" : "and still at work");
         else if (!v->why[0] && plat_child_ended(v->child, 2000, &code))
             snprintf(v->why, sizeof v->why, code > 255 ? "exit code %#x" : "exit code %u", (unsigned)code);
         else if (!v->why[0]) snprintf(v->why, sizeof v->why, "it closed its output");

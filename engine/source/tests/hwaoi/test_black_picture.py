@@ -75,12 +75,10 @@ int main(void) {
     play(60, (Rate){.fps = 20, .drawn = 300, .wait = 300, .made = 1}), n.seen = 1;
     play(300, (Rate){.fps = 20, .drawn = 5000, .wait = 2000, .made = 2});
     CHECK(!found);
-    // One where the first shader takes 50 s, and one comes every 50 s after that: the slowest a translator may be.
-    start();
-    for (int i = 0; i < 12; i++) play(50, (Rate){.fps = 15, .wait = 200}), n.made++;
-    CHECK(!found);
-    // The same while processes are started but have not answered yet: none was lost.
-    start(), n.xlate_lost = 0, play(55, (Rate){.fps = 30, .wait = 500});
+    // The slowest there may be: three minutes for the first shader and for each one after it (a player's PC took 72 s for
+    // its first picture and 31 s for one shader). Its processes were started and have not answered, but none was lost.
+    start(), n.xlate_lost = 0;
+    for (int i = 0; i < 12; i++) play(170, (Rate){.fps = 15, .wait = 200}), n.made++;
     CHECK(!found);
     // The picture is black for ten minutes while a few of its shaders are still on their way each second.
     start(), play(600, (Rate){.fps = 60, .drawn = 5000, .wait = 100, .made = 1});
@@ -121,9 +119,14 @@ int main(void) {
     CHECK(!found);
     play(10, (Rate){.fps = 60, .shader = 5900});
     CHECK(found == BLACK_TRANSLATOR);
-    // It hangs: a minute without a finished shader; the loss of its processes is known later.
-    start(), play(120, (Rate){.fps = 60, .wait = 140});
-    CHECK(found == BLACK_WAITING && found_ms == 60000);
+    // It hangs: its processes are ended after a minute and are lost then.
+    start(), play(60, (Rate){.fps = 60, .wait = 140}), n.xlate_lost = 2, n.xlate_down = 1;
+    CHECK(!found);
+    play(5, (Rate){.fps = 60, .shader = 140});
+    CHECK(found == BLACK_TRANSLATOR && found_ms == 65000);
+    // Something else does (the driver's compiler): nothing is finished for three minutes.
+    start(), n.xlate_answers = 300, play(300, (Rate){.fps = 60, .wait = 140});
+    CHECK(found == BLACK_WAITING && found_ms == 180000);
     // ---- 2. nothing is drawn
     start(), n.xlate_answers = 900, play(20, (Rate){.fps = 60, .pipeline = 140, .made = 30});
     CHECK(found == BLACK_PIPELINES && found_ms == 10000);

@@ -39,13 +39,19 @@ STAND_IN = r'''
 #include <windows.h>
 #define pid() _getpid()
 static void nap(void) { Sleep(1000); }
+static long long now_ms(void) { return (long long)GetTickCount64(); }
 #else
 #include <signal.h>
 #include <sys/file.h>
 #include <unistd.h>
 #define pid() getpid()
 static void nap(void) { sleep(1); }
+static long long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000ll + t.tv_nsec / 1000000; }
 #endif
+static void work(long long ms) {                           // at work for so long, as a compiler is
+    static volatile unsigned long long n;
+    for (long long end = now_ms() + ms; now_ms() < end;) for (int i = 0; i < 100000; i++) n += (unsigned)i;
+}
 static char dir[1100], mode[64], line[1 << 17];
 static int number;                                         // behind the mode's name
 static void read_mode(void) {
@@ -64,8 +70,9 @@ static void put(const char *path, const void *d, size_t n) {
     FILE *f = fopen(path, "wb");
     if (f) fwrite(d, 1, n, f), fclose(f);
 }
-// Never comes back. Its file stays locked while the process lives (its number may be another's afterwards).
-static void hang(void) {
+// Never comes back, idle or (busy) at work. Its file stays locked while the process lives (its number may be another's
+// afterwards).
+static void hang(int busy) {
     char p[1300];
     snprintf(p, sizeof p, "%s/hung/%d-%ld", dir, (int)pid(), (long)clock());
 #ifdef _WIN32
@@ -74,7 +81,7 @@ static void hang(void) {
     FILE *f = fopen(p, "wb");
     if (!f || flock(fileno(f), LOCK_EX)) exit(9);
 #endif
-    for (;;) nap();
+    for (;;) if (busy) work(1000); else nap();
 }
 static void die(void) {
     fprintf(stderr, "Fatal error.\nYour Windows doesn't fully support CET.\nPlease install all available Windows updates.\n");
@@ -92,7 +99,8 @@ int main(void) {
     put(p, "x", 1);
     read_mode();
     if (!strcmp(mode, "die")) die();
-    if (!strcmp(mode, "hang-start")) hang();
+    if (!strcmp(mode, "hang-start")) hang(0);
+    if (!strcmp(mode, "slow-start")) work(number);
     if (!strcmp(mode, "noise")) fprintf(stderr, "ERROR: ld.so: object 'overlay.so' from LD_PRELOAD cannot be preloaded: ignored.\n");
     for (int answered = 0; fgets(line, sizeof line, stdin); answered++) {
         char key[80], code[1200], out[1200], stage[8], js[400];
@@ -107,7 +115,8 @@ int main(void) {
         if (f) { if (fread(b, 1, 3, f) != 3) b[0] = 0; fclose(f); }
         snprintf(p, sizeof p, "%s/asked/%d-%d-%d", dir, b[0], (int)pid(), answered);
         put(p, "x", 1);
-        if (!strcmp(mode, "hang") || (!strcmp(mode, "hang-on") && b[0] == number)) hang();
+        if (!strcmp(mode, "hang") || (!strcmp(mode, "hang-on") && b[0] == number)) hang(0);
+        if (!strcmp(mode, "spin")) hang(1);
         if (!strcmp(mode, "die-on") && b[0] == number) die();
         if (!strcmp(mode, "die-after") && answered >= number) die();
         if (!strcmp(mode, "refuse")) {
@@ -291,16 +300,28 @@ static void hang(const char *how) {
     draws(0, 2, &pending);
     uint64_t t0 = plat_now_ms();
     plat_thread_spawn(dispatch_main, NULL, "dispatch", 0);
-    while (!returned && plat_now_ms() - t0 < 12000) plat_sleep_ms(5);
-    CHECK(returned);                                       // 3 s, and as long again for a process that never answers
+    while (!returned && plat_now_ms() - t0 < 30000) plat_sleep_ms(5);
+    CHECK(returned);                                       // 3 s (9 s at work), and as long again for a process that never answers
     if (!returned) return;
-    CHECK(play(0, 2, 15000, 0) == 0);
+    CHECK(play(0, 2, 30000, 0) == 0);
     CHECK(lines("no answer in ") >= 1);
-    for (int i = 0; i < 1000 && hung(); i++) plat_sleep_ms(5);
+#if HAS_LIMITS
+    CHECK(lines(!strcmp(how, "spin") ? "and still at work" : "and it did nothing at the end") >= 1);
+#endif
+    for (int i = 0; i < 3000 && hung(); i++) plat_sleep_ms(5);
     CHECK(!hung());                                        // nobody asks meanwhile: the last one has had its time
     CHECK(starts() <= 10);
     mode("good");
     CHECK(play(0, 2, 15000, 1) == 2 && dispatch_until(0, 15000));
+}
+
+// A slow PC: it needs longer than its time, but it is at work. Nothing is lost, and no second process is started for it.
+static void slow(void) {
+    mode("slow-start 4500");
+    uint64_t t0 = plat_now_ms();
+    CHECK(dispatch(0) != NULL);
+    CHECK(plat_now_ms() - t0 >= 4000);
+    CHECK(starts() == 1 && !gfx_shader_failures() && !lines("no answer") && !lines("translation failed"));
 }
 
 // It dies on one program: that one alone is lost, asked for a few times more, then given up.
@@ -465,7 +486,8 @@ int main(int argc, char **argv) {
     const char *what = argv[3];
     if (!strcmp(what, "dead")) dead(0);
     else if (!strcmp(what, "gone")) dead(1);
-    else if (!strcmp(what, "hang") || !strcmp(what, "hang-start")) hang(what);
+    else if (!strcmp(what, "hang") || !strcmp(what, "hang-start") || !strcmp(what, "spin")) hang(what);
+    else if (!strcmp(what, "slow")) slow();
     else if (!strcmp(what, "die-on") || !strcmp(what, "hang-on")) guilty(what);
     else if (!strcmp(what, "die-idle")) restart(what);
     else if (!strcmp(what, "die-after")) restart("die-after 3");
@@ -527,6 +549,12 @@ class TranslatorLost(unittest.TestCase):
 
     def test_one_that_never_reads(self):
         self.case("hang-start")
+
+    def test_one_that_works_for_ever(self):
+        self.case("spin")
+
+    def test_one_that_is_slow_is_waited_for(self):
+        self.case("slow")
 
     def test_a_program_it_dies_on_costs_only_that_program(self):
         self.case("die-on")

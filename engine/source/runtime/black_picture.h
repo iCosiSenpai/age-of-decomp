@@ -36,8 +36,8 @@ typedef struct {
 
 #define BLACK_WINDOW_MS 5000u
 #define BLACK_DRAWS 200u       // a window with fewer draws says nothing
-#define BLACK_STUCK_MS 60000u  // the time a translator has for one shader (gfx_shader.c answer_ms): before that the wait may
-                               // be a slow PC's
+#define BLACK_STUCK_MS 180000u // what a translator at work may take for one shader (gfx_shader.c watch_main): a slow PC's
+                               // wait, not a stuck one's. One that does nothing is ended after a minute, for rule 1
 #define BLACK_LONG_MS 60000u
 #define BLACK_LONG_PRESENTS 600u
 
