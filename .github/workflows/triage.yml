@@ -4,6 +4,8 @@ name: triage
 # windows, linux, steam-deck; a reminder when game files, keys or saves are posted; a request for a missing version or
 # log (needs-info, also set by hand when a log is asked for in a comment; removed once the issue is edited with them or
 # its reporter writes a comment, so that stale.yml closes no answered issue); pull request labels from the changed paths.
+# The `lure` job (.github/scripts/lure.js) hides a comment of someone outside the project that asks players to paste a
+# command into a shell, and warns them once. The text it reads is hostile: it never goes into an expression or a `run:`.
 # The script is the default branch's, run with the API only: the pull request's code is never checked out or run here.
 # Pull requests use `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub's default policy blocks
 # pull_request_target in public repositories (the run does not start: "startup_failure"). The token of a pull request
@@ -14,7 +16,7 @@ on:
   issues:
     types: [opened, edited, reopened]
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
@@ -23,7 +25,7 @@ permissions:
 
 jobs:
   triage:
-    if: github.event_name != 'issue_comment' || contains(github.event.issue.labels.*.name, 'needs-info')
+    if: github.event_name != 'issue_comment' || (github.event.action == 'created' && contains(github.event.issue.labels.*.name, 'needs-info'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,4 +41,26 @@ jobs:
         with:
           script: |
             const run = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/triage.js`);
+            await run({ github, context, core });
+
+  lure:
+    if: >-
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'issues' && github.event.action != 'reopened' &&
+      contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR"]'), github.event.issue.author_association))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const run = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/lure.js`);
             await run({ github, context, core });

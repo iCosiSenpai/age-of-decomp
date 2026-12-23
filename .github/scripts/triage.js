@@ -20,6 +20,7 @@ const LABELS = {
   nup: ['bfdadc', 'The NUP reader crate'],
   docs: ['0075ca', 'Documentation'],
   ci: ['ededed', 'Workflows and repository tools'],
+  'unsafe-command': ['b60205', 'Someone posted a command for players to run: check it'],
 };
 
 // Paths of a pull request → labels (first match per file; several files can add several labels).
@@ -58,16 +59,23 @@ function field(s, ...names) {
   return undefined;
 }
 
+// The reports whose form asks for a log, by a question only that form has: the forms' own labels (crash, graphics,
+// controllers) are applied by GitHub only when the repository already has them, and it did not.
+const FORMS = [['crash', 'When does it happen'], ['graphics', 'What looks wrong'], ['controllers', 'Controller']];
+
 // What an issue body says, as labels and notes (pure: unit-tested by .github/scripts/triage.test.js).
 function readIssue(body, labels) {
   const s = sections(body);
   const text = String(body || '');
   const add = new Set();
+  for (const [label, question] of FORMS) {
+    if (field(s, question) !== undefined) add.add(label);
+  }
   const started = field(s, 'Started from') || '';
   if (/recomplauncher/i.test(started) || /recomplauncher/i.test(text)) add.add('recomplauncher');
-  const system = [field(s, 'System', 'Operating system', 'OS') || '', started].join(' ');
-  if (/steam ?deck|steamos/i.test(system)) add.add('steam-deck');
-  if (/linux|steam ?deck|steamos|ubuntu|fedora|arch|mint|bazzite|nobara/i.test(system)) add.add('linux');
+  const system = [field(s, 'System', 'Operating system', 'OS', 'GPU and driver') || '', started].join(' ');
+  if (/steam ?(deck|os)/i.test(system)) add.add('steam-deck');
+  if (/linux|steam ?(deck|os)|ubuntu|fedora|arch|mint|bazzite|nobara/i.test(system)) add.add('linux');
   if (/windows|win ?1[01]/i.test(system)) add.add('windows');
 
   // Links or attachments of game files, keys or saves (never needed; the templates ask not to post them). Only a link
@@ -83,12 +91,13 @@ function readIssue(body, labels) {
   }
 
   // A bug report with neither a version nor a log can't be followed up.
-  const isReport = ['crash', 'graphics', 'controllers', 'bug'].some((l) => labels.includes(l));
+  const isReport = ['crash', 'graphics', 'controllers', 'bug'].some((l) => labels.includes(l) || add.has(l));
   const missing = [];
   if (isReport) {
     const version = field(s, 'Age of Decomp version');
     if (version !== undefined && !/v?\d+\.\d+\.\d+/.test(version)) missing.push('the Age of Decomp version (for example v0.1.2)');
-    const logs = field(s, 'Logs', 'Game log');
+    // a controller problem seen in the launcher alone has no game log
+    const logs = /^launcher/i.test(field(s, 'Where') || '') ? undefined : field(s, 'Logs', 'Game log');
     const attached = /github\.com\/user-attachments\/(files|assets)\//.test(text);
     if (logs !== undefined && !logs && !attached) missing.push('the newest log (`game-*.log` from the game folder\'s `logs`, or `prepare-*.log` for setup)');
   }
@@ -113,7 +122,8 @@ async function ensureLabels(github, owner, repo, names) {
 
 async function commentOnce(github, owner, repo, number, kind, text) {
   const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
-  if (comments.some((c) => (c.body || '').includes(MARK(kind)))) return false;
+  // only a workflow's own comments count: anyone can type the mark into theirs
+  if (comments.some((c) => c.user && c.user.type === 'Bot' && (c.body || '').includes(MARK(kind)))) return false;
   await github.rest.issues.createComment({ owner, repo, issue_number: number, body: `${MARK(kind)}\n${text}` });
   return true;
 }
@@ -208,4 +218,5 @@ module.exports.readIssue = readIssue;
 module.exports.pathLabels = pathLabels;
 module.exports.sections = sections;
 module.exports.ensureLabels = ensureLabels;
+module.exports.commentOnce = commentOnce;
 module.exports.LABELS = LABELS;
