@@ -70,9 +70,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "Picture",
     [UI_MENU_OUTPUT_RES] = "Game resolution",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws at. Automatic: your screen's size, if the graphics card has the "
-                                "memory. Larger sizes cost GPU time and video memory; Upscaling (below) is the lighter way "
-                                "to a sharp 4K picture. 21:9 and 32:9 show more of the world at the sides.",
+    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws at. Automatic: your screen's size, if the graphics card has "
+        "the memory. Larger sizes cost GPU time and video memory; Upscaling (below) is the lighter way to a sharp 4K "
+        "picture. 21:9 and 32:9 show more of the world at the sides.",
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatic (%u × %u)",
     [UI_MENU_HUD_POSITION] = "HUD position",
     [UI_MENU_HUD_POSITION_DESC] = "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, "
@@ -174,8 +174,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_COLOR_GAMMA_DESC] = "Below 1 brightens dark and middle tones, above 1 darkens them; 1 leaves them.",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "HDR output",
-    [UI_MENU_HDR_DESC] = "Sends the picture to an HDR10 screen, for now made from the SDR one (no brighter highlights). "
-                         "Needs HDR turned on in Windows, or in KDE with Wayland; otherwise the picture stays SDR.",
+    [UI_MENU_HDR_DESC] = "Sends the picture to an HDR10 screen, for now made from the SDR one (no brighter "
+        "highlights). Needs HDR turned on in Windows, or in KDE with Wayland; otherwise the picture stays SDR.",
     [UI_MENU_HDR_PEAK] = "HDR peak brightness", [UI_MENU_HDR_PEAK_DESC] = "The display's peak brightness in nits.",
     [UI_MENU_HDR_GAME] = "HDR picture brightness", [UI_MENU_HDR_GAME_DESC] = "Brightness of white in the game picture, in nits.",
     [UI_MENU_HDR_UI] = "HDR interface brightness", [UI_MENU_HDR_UI_DESC] = "Brightness of white in this menu and the performance overlay, in nits.",
@@ -243,9 +243,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_BUTTON_PROMPTS_XBOX] = "Xbox", [UI_MENU_BUTTON_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Game's own",
     [UI_MENU_CONFIRM_BUTTON] = "Confirm button in menus",
-    [UI_MENU_CONFIRM_BUTTON_DESC] = "The button that confirms in the game's menus; the other one goes back. Automatic: "
-                                    "the bottom one, but the right one on a Switch controller, as in the game. Battle and the keyboard keep "
-                                    "their buttons.",
+    [UI_MENU_CONFIRM_BUTTON_DESC] = "The button that confirms in the game's menus; the other one goes back. "
+        "Automatic: the bottom one, but the right one on a Switch controller, as in the game. Battle and the keyboard "
+        "keep their buttons.",
     [UI_MENU_STICK_DEADZONE] = "Stick dead zone",
     [UI_MENU_STICK_DEADZONE_DESC] = "How far a gamepad stick moves before the game sees it. Raise it if the character or the camera moves on its own.",
     [UI_MENU_MOUSE_SENS] = "Mouse camera sensitivity",
@@ -287,8 +287,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Joy-Con pair",
     [UI_MENU_PLAYER2_OFF_NOTE] = "not connected",
     [UI_MENU_NOTICE_PLAYER2] = "Player 2 needs a controller.",
-    [UI_MENU_NOTICE_PLAYER2_HOW] = "Connect one, then choose two players again. With a single controller, set \"Player 1 plays "
-                                   "with\" to the keyboard: Esc, Controls.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Connect one, then choose two players again. With a single controller, set "
+        "\"Player 1 plays with\" to the keyboard: Esc, Controls.",
     [UI_BINDS_HELP] = "Select a cell and press the confirm button or Enter, then the key, mouse button or controller "
                       "button, or click Leave unbound to leave it empty. Delete or X also clears a cell. A key in use "
                       "moves here; a controller button swaps with the one it replaces.",
@@ -493,9 +493,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "Изображение",
     [UI_MENU_OUTPUT_RES] = "Разрешение игры",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором рисует игра. «Автоматически»: размер экрана, если хватает видеопамяти. "
-                                "Большие размеры нагружают видеокарту; «Апскейлинг» (ниже) — более лёгкий путь к чёткому 4K. "
-                                "21:9 и 32:9 показывают больше по бокам.",
+    [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором рисует игра. «Автоматически»: размер экрана, если хватает "
+        "видеопамяти. Большие размеры нагружают видеокарту; «Апскейлинг» (ниже) — более лёгкий путь к чёткому 4K. "
+        "21:9 и 32:9 показывают больше по бокам.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
                                 "видеопамяти и времени GPU. Более широкий размер (21:9) расширяет обзор камеры и "
@@ -538,9 +538,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "Повышение резкости после масштабирования FSR, также для FSR 4; 0 выключает его.",
     [UI_MENU_COLOR] = "Цвет",
     [UI_MENU_COLOR_PRESET] = "Цветовой профиль",
-    [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности. «Чёткость»: немного "
-                                  "больше контраста, насыщенности и яркости. «OLED»: глубокий чёрный и насыщенные цвета. "
-                                  "Изменение любого значения делает профиль «Своим». Это меню не меняется.",
+    [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности. «Чёткость»: "
+        "немного больше контраста, насыщенности и яркости. «OLED»: глубокий чёрный и насыщенные цвета. Изменение "
+        "любого значения делает профиль «Своим». Это меню не меняется.",
     [UI_MENU_COLOR_DEFAULT] = "Как в игре", [UI_MENU_COLOR_VIVID] = "Яркий", [UI_MENU_COLOR_CLARITY] = "Чёткость",
     [UI_MENU_COLOR_OLED] = "OLED",
     [UI_MENU_COLOR_CUSTOM] = "Свой",
@@ -616,14 +616,14 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
     [UI_MENU_PAD_LAYOUT_AUTO] = "Автоматически",
     [UI_MENU_BUTTON_PROMPTS] = "Кнопки, которые показывает игра",
-    [UI_MENU_BUTTON_PROMPTS_DESC] = "Кнопки в HUD и подсказках игры. Автоматически: кнопки вашего контроллера с вашими назначениями, "
-                                    "а с клавиатурой и мышью — клавиши. Выберите производителя, если контроллер показан как другой; "
-                                    "«Как в игре» оставляет кнопки игры.",
+    [UI_MENU_BUTTON_PROMPTS_DESC] = "Кнопки в HUD и подсказках игры. Автоматически: кнопки вашего контроллера с "
+        "вашими назначениями, а с клавиатурой и мышью — клавиши. Выберите производителя, если контроллер показан как "
+        "другой; «Как в игре» оставляет кнопки игры.",
     [UI_MENU_BUTTON_PROMPTS_XBOX] = "Xbox", [UI_MENU_BUTTON_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Как в игре",
     [UI_MENU_CONFIRM_BUTTON] = "Кнопка подтверждения в меню",
     [UI_MENU_CONFIRM_BUTTON_DESC] = "Кнопка, которая подтверждает выбор в меню игры; другая возвращает назад. "
-                                    "Автоматически: нижняя, а на контроллере Switch правая, как в игре. В бою и на клавиатуре ничего не меняется.",
+        "Автоматически: нижняя, а на контроллере Switch правая, как в игре. В бою и на клавиатуре ничего не меняется.",
     [UI_MENU_STICK_DEADZONE] = "Мёртвая зона стиков",
     [UI_MENU_STICK_DEADZONE_DESC] = "Насколько нужно отклонить стик геймпада, чтобы игра это заметила. Увеличьте, если персонаж или камера двигаются сами.",
     [UI_MENU_MOUSE_SENS] = "Чувствительность мыши",
@@ -649,8 +649,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Пара Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "не подключён",
     [UI_MENU_NOTICE_PLAYER2] = "Игроку 2 нужен контроллер.",
-    [UI_MENU_NOTICE_PLAYER2_HOW] = "Подключите его и снова выберите игру вдвоём. Если контроллер один, переключите «Игрок 1 "
-                                   "играет на» на клавиатуру и мышь: Esc, «Управление».",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Подключите его и снова выберите игру вдвоём. Если контроллер один, переключите "
+        "«Игрок 1 играет на» на клавиатуру и мышь: Esc, «Управление».",
     [UI_BINDS_UNBIND] = "Оставить пустым",
     [UI_BINDS_HELP] = "Выберите ячейку и нажмите кнопку подтверждения или Enter, затем клавишу, кнопку мыши или кнопку контроллера. "
                       "Delete или X очищает ячейку. Занятая клавиша переходит сюда; кнопка контроллера меняется "
@@ -812,9 +812,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Автоматически (%u × %u)",
     [UI_MENU_HUD_POSITION] = "Положение HUD",
-    [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9. «В центре»: боевой интерфейс там, где его рисует игра. «По краям»: "
-                                  "сердца, шкалы, комбо и подсказки слева, мини-карта, предметы и сообщения справа. Меню и "
-                                  "ролики не меняются. Действует со следующей битвы.",
+    [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9. «В центре»: боевой интерфейс там, где его рисует игра. «По "
+        "краям»: сердца, шкалы, комбо и подсказки слева, мини-карта, предметы и сообщения справа. Меню и ролики не "
+        "меняются. Действует со следующей битвы.",
     [UI_MENU_HUD_MIDDLE] = "В центре", [UI_MENU_HUD_EDGES] = "По краям",
     [UI_MENU_TEMPORAL] = "Апскейлинг",
     [UI_MENU_TEMPORAL_DESC] = "Собирает 3D-картинку из нескольких кадров: края чище, а при желании 3D-сцена рисуется в меньшем "
@@ -1456,9 +1456,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_PERF_LINE_FPS_GEN] = "%.0f fps (%.0f disegnati)",
     [UI_MENU_GRAPHICS] = "Immagine", [UI_MENU_OUTPUT_RES] = "Risoluzione del gioco",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "La dimensione a cui il gioco disegna. Automatica: quella dello schermo, se la scheda video "
-                                "ha abbastanza memoria. Dimensioni maggiori usano più GPU e memoria video; Upscaling (sotto) è "
-                                "il modo più leggero per un 4K nitido. 21:9 e 32:9 mostrano più mondo ai lati.",
+    [UI_MENU_OUTPUT_RES_DESC] = "La dimensione a cui il gioco disegna. Automatica: quella dello schermo, se la scheda "
+        "video ha abbastanza memoria. Dimensioni maggiori usano più GPU e memoria video; Upscaling (sotto) è il modo "
+        "più leggero per un 4K nitido. 21:9 e 32:9 mostrano più mondo ai lati.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Oltre 1920 x 1080 serve più "
                                 "memoria video e tempo GPU. Un formato più largo (21:9) amplia la visuale e sposta "
@@ -1564,8 +1564,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Originale",
     [UI_MENU_CONFIRM_BUTTON] = "Pulsante di conferma nei menu",
     [UI_MENU_CONFIRM_BUTTON_DESC] = "Il pulsante che conferma nei menu del gioco; l'altro torna indietro. Automatico: "
-                                    "quello in basso, ma quello a destra su un controller Switch, come nel gioco. In battaglia e sulla tastiera "
-                                    "non cambia nulla.",
+        "quello in basso, ma quello a destra su un controller Switch, come nel gioco. In battaglia e sulla tastiera "
+        "non cambia nulla.",
     [UI_MENU_STICK_DEADZONE] = "Zona morta dello stick",
     [UI_MENU_STICK_DEADZONE_DESC] = "Quanto si muove lo stick prima che il gioco lo rilevi. Aumentala se il personaggio "
                                     "o la telecamera si muovono da soli.",
@@ -1594,8 +1594,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Coppia di Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "non collegato",
     [UI_MENU_NOTICE_PLAYER2] = "Al giocatore 2 serve un controller.",
-    [UI_MENU_NOTICE_PLAYER2_HOW] = "Collegane uno e scegli di nuovo due giocatori. Con un solo controller, metti \"Il giocatore "
-                                   "1 gioca con\" su tastiera e mouse: Esc, Comandi.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Collegane uno e scegli di nuovo due giocatori. Con un solo controller, metti \"Il "
+        "giocatore 1 gioca con\" su tastiera e mouse: Esc, Comandi.",
     [UI_BINDS_HELP] = "Seleziona una cella e premi il pulsante di conferma o Invio, poi il tasto, il pulsante del "
                       "mouse o del controller, oppure scegli Lascia vuoto. Canc o X svuota la cella. Un tasto già "
                       "usato viene spostato qui; un pulsante del controller viene scambiato con quello che sostituisce.",
@@ -1775,9 +1775,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatica (%u × %u)",
     [UI_MENU_HUD_POSITION] = "Posizione dell'HUD",
-    [UI_MENU_HUD_POSITION_DESC] = "Per schermi più larghi di 16:9. Al centro: l'HUD di battaglia dove lo disegna il gioco. "
-                                  "Ai bordi: cuori, indicatori, combo e suggerimenti a sinistra, minimappa, oggetti e "
-                                  "messaggi a destra. Menu e filmati restano come sono. Vale dalla battaglia successiva.",
+    [UI_MENU_HUD_POSITION_DESC] = "Per schermi più larghi di 16:9. Al centro: l'HUD di battaglia dove lo disegna il "
+        "gioco. Ai bordi: cuori, indicatori, combo e suggerimenti a sinistra, minimappa, oggetti e messaggi a destra. "
+        "Menu e filmati restano come sono. Vale dalla battaglia successiva.",
     [UI_MENU_HUD_MIDDLE] = "Al centro", [UI_MENU_HUD_EDGES] = "Ai bordi",
     [UI_MENU_SCENE_SHARP] = "Nitidezza propria del gioco (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Se la nitidezza propria del gioco resta attiva mentre lavora FSR 4. Automatico la spegne (ci "
@@ -1840,8 +1840,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "Uscita HDR",
-    [UI_MENU_HDR_DESC] = "Manda l'immagine a uno schermo HDR10, per ora ricavata da quella SDR (senza alte luci più intense). "
-                         "Serve l'HDR attivo in Windows, o in KDE con Wayland; altrimenti l'immagine resta SDR.",
+    [UI_MENU_HDR_DESC] = "Manda l'immagine a uno schermo HDR10, per ora ricavata da quella SDR (senza alte luci più "
+        "intense). Serve l'HDR attivo in Windows, o in KDE con Wayland; altrimenti l'immagine resta SDR.",
     [UI_MENU_HDR_PEAK] = "Luminosità di picco HDR",
     [UI_MENU_HDR_PEAK_DESC] = "La luminosità di picco dello schermo, in nit.",
     [UI_MENU_HDR_GAME] = "Luminosità dell'immagine HDR",

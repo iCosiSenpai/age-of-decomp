@@ -293,18 +293,20 @@ expect-color ffb547 8 60
 
 
 def fitting():
-    """Every description has room in the strip under its page (it is as high as the page's longest needs), and no page of a
-    window at 100 % needs more than the usual three lines: shorten a text rather than taking rows away. With pads, FSR,
-    HDR, and frame generation there are the most rows."""
+    """Every description has room in the strip under its page (it is as high as the page's longest needs), and no page
+    of a window at 100 % needs more than the usual three lines: shorten a text rather than taking rows away. With pads,
+    FSR, HDR, and frame generation there are the most rows."""
     env = {"AOD_PREVIEW_PADS": "ps5,xbox", "MENU_PREVIEW_FG": "4", "AOD_RESTART_EXIT": "75"}
     for lang in ("en", "it", "ru", "zh-Hans"):
         for w, h, dpi, lines in ((1280, 720, 96, 3), (1280, 800, 96, 3), (1920, 1080, 96, 3), (3840, 2160, 96, 3),
-                                 (1920, 1080, 192, 100), (1280, 720, 144, 100), (1280, 720, 192, 100), (1024, 768, 96, 100)):
+                                 (1920, 1080, 192, 100), (1280, 720, 144, 100), (1280, 720, 192, 100),
+                                 (1024, 768, 96, 100)):
             page = f"frames 2\nexpect-strip {lines}\n"
             yield (f"fits-{lang}-{w}x{h}-dpi{dpi}",
                    "set TEMPORAL=fsr\nset HDR=1\nopen\n" + page + ("key E tap\n" + page) * 5, w, h, dpi, lang, env)
         # HDR rows greyed: a two-line reason beside the description
-        yield (f"fits-{lang}-no-hdr", "open\nframes 2\nexpect-strip 3\n", 1280, 720, 96, lang, {"MENU_PREVIEW_NO_HDR": "1"})
+        yield (f"fits-{lang}-no-hdr", "open\nframes 2\nexpect-strip 3\n", 1280, 720, 96, lang,
+               {"MENU_PREVIEW_NO_HDR": "1"})
 
 
 def shots():

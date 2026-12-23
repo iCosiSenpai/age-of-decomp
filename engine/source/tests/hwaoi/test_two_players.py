@@ -1,5 +1,6 @@
-"""Two players chosen with one device (runtime/ov_input.c): the game says nothing, so a notice does; and input.c hears how
-many players the game has, so that a dropped gamepad keeps its place while there are two. The real functions, no game."""
+"""Two players chosen with one device (runtime/ov_input.c): the game says nothing, so a notice does; and input.c hears
+how many players the game has, so that a dropped gamepad keeps its place while there are two. The real functions, no
+game."""
 from pathlib import Path
 import subprocess
 import sys
@@ -69,7 +70,8 @@ int main(void) {
 class TwoPlayers(unittest.TestCase):
     def test_a_missing_second_device_is_said_and_the_count_reaches_the_input(self):
         source = (ROOT / "runtime/ov_input.c").read_text(encoding="utf-8")
-        body = "\n".join(function(source, "static void " + name + "(") for name in ("ov_supported_styles", "ov_controller_support"))
+        body = "\n".join(function(source, "static void " + name + "(")
+                         for name in ("ov_supported_styles", "ov_controller_support"))
         with tempfile.TemporaryDirectory(prefix="aod-two-players-") as temp:
             code, exe = Path(temp) / "fixture.c", Path(temp) / ("fixture" + aod_toolchain.EXE)
             code.write_text(HEAD + body + MAIN, encoding="utf-8")

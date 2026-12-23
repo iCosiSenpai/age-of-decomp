@@ -1,5 +1,5 @@
 /* The gamepad side of runtime/input.c with a stand-in for SDL that can wait for seconds in any of its calls, as it does
- * for a driver (GitHub #149), and that counts the calls made by another thread than the one that started it. No device,
+ * for a driver, and that counts the calls made by another thread than the one that started it. No device,
  * no driver, no game. One case per run: input_pads_fixture <case>; exit code 0 when every check held. */
 #ifndef INPUT_C
 #define INPUT_C "../../runtime/input.c"
@@ -82,7 +82,7 @@ void input_game_players(int n) { (void)n; }
 // ---- the stand-in for SDL
 enum { AT_INIT, AT_BRIDGE, AT_LIST, AT_OPEN, AT_UPDATE, AT_RUMBLE, AT_SENSOR, AT_CLOSE, AT_COUNT };
 static volatile int32_t block_ms[AT_COUNT];         // the next call there waits this long, once
-static volatile int32_t foreign;                    // pad calls from another thread than the one that started SDL's pads
+static volatile int32_t foreign;                    // pad calls from another thread than the one that started SDL's
 static volatile uint32_t owner;
 static PlatRMutex sdl_lock = PLAT_RMUTEX_INIT;      // SDL holds one lock through all of its drivers' work
 static _Thread_local char sdl_error[160];
@@ -136,7 +136,9 @@ static void plug(int i) {
 }
 static void unplug(int i, const char *reason) { fake[i].reason = reason, plat_xchg32(&fake[i].gone, 1); }
 
-bool SDLCALL SDL_SetHintWithPriority(const char *n, const char *v, SDL_HintPriority p) { (void)n; (void)v; (void)p; return true; }
+bool SDLCALL SDL_SetHintWithPriority(const char *n, const char *v, SDL_HintPriority p) {
+    (void)n; (void)v; (void)p; return true;
+}
 bool SDLCALL SDL_SetHint(const char *n, const char *v) { (void)n; (void)v; return true; }
 bool SDLCALL SDL_GetHintBoolean(const char *n, bool d) { (void)n; return d; }
 const char *SDLCALL SDL_GetError(void) { return sdl_error; }
@@ -182,8 +184,11 @@ SDL_Gamepad *SDLCALL SDL_OpenGamepad(SDL_JoystickID id) {
     return g;
 }
 void SDLCALL SDL_CloseGamepad(SDL_Gamepad *g) { PAD_CALL(AT_CLOSE); g->f->closed++; free(g); leave(); }
-bool SDLCALL SDL_GamepadConnected(SDL_Gamepad *g) { PAD_CALL(-1); bool on = g->f->present && g->f->id == g->id; leave(); return on; }
-#define OF_PAD(type, name, value) type SDLCALL name(SDL_Gamepad *g) { PAD_CALL(-1); type v = (value); leave(); return v; }
+bool SDLCALL SDL_GamepadConnected(SDL_Gamepad *g) {
+    PAD_CALL(-1); bool on = g->f->present && g->f->id == g->id; leave(); return on;
+}
+#define OF_PAD(type, name, value) \
+    type SDLCALL name(SDL_Gamepad *g) { PAD_CALL(-1); type v = (value); leave(); return v; }
 OF_PAD(const char *, SDL_GetGamepadName, g->f->name)
 OF_PAD(const char *, SDL_GetGamepadSerial, g->f->serial)
 OF_PAD(const char *, SDL_GetGamepadPath, NULL)
@@ -233,10 +238,18 @@ SDL_GamepadButtonLabel SDLCALL SDL_GetGamepadButtonLabel(SDL_Gamepad *g, SDL_Gam
     leave();
     return b > 3 ? SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN : t >= 7 && t <= 10 ? nintendo[b] : xbox[b];
 }
-bool SDLCALL SDL_GamepadHasButton(SDL_Gamepad *g, SDL_GamepadButton b) { (void)b; PAD_CALL(-1); (void)g; leave(); return false; }
-bool SDLCALL SDL_GetGamepadButton(SDL_Gamepad *g, SDL_GamepadButton b) { PAD_CALL(-1); bool d = g->f->button[b]; leave(); return d; }
-Sint16 SDLCALL SDL_GetGamepadAxis(SDL_Gamepad *g, SDL_GamepadAxis a) { PAD_CALL(-1); Sint16 v = (Sint16)g->f->axis[a]; leave(); return v; }
-SDL_PowerState SDLCALL SDL_GetGamepadPowerInfo(SDL_Gamepad *g, int *pct) { PAD_CALL(-1); (void)g; *pct = 70; leave(); return SDL_POWERSTATE_ON_BATTERY; }
+bool SDLCALL SDL_GamepadHasButton(SDL_Gamepad *g, SDL_GamepadButton b) {
+    (void)b; PAD_CALL(-1); (void)g; leave(); return false;
+}
+bool SDLCALL SDL_GetGamepadButton(SDL_Gamepad *g, SDL_GamepadButton b) {
+    PAD_CALL(-1); bool d = g->f->button[b]; leave(); return d;
+}
+Sint16 SDLCALL SDL_GetGamepadAxis(SDL_Gamepad *g, SDL_GamepadAxis a) {
+    PAD_CALL(-1); Sint16 v = (Sint16)g->f->axis[a]; leave(); return v;
+}
+SDL_PowerState SDLCALL SDL_GetGamepadPowerInfo(SDL_Gamepad *g, int *pct) {
+    PAD_CALL(-1); (void)g; *pct = 70; leave(); return SDL_POWERSTATE_ON_BATTERY;
+}
 bool SDLCALL SDL_RumbleGamepad(SDL_Gamepad *g, Uint16 low, Uint16 high, Uint32 ms) {
     PAD_CALL(AT_RUMBLE);
     g->f->low = low, g->f->high = high, g->f->rumble_ms = ms, g->f->rumble_at = plat_now_ns();
@@ -244,19 +257,26 @@ bool SDLCALL SDL_RumbleGamepad(SDL_Gamepad *g, Uint16 low, Uint16 high, Uint32 m
     leave();
     return true;
 }
-bool SDLCALL SDL_RumbleGamepadTriggers(SDL_Gamepad *g, Uint16 l, Uint16 r, Uint32 ms) { PAD_CALL(-1); (void)g; (void)l; (void)r; (void)ms; leave(); return false; }
-bool SDLCALL SDL_GamepadHasSensor(SDL_Gamepad *g, SDL_SensorType t) { (void)t; PAD_CALL(-1); bool h = g->f->motion; leave(); return h; }
+bool SDLCALL SDL_RumbleGamepadTriggers(SDL_Gamepad *g, Uint16 l, Uint16 r, Uint32 ms) {
+    PAD_CALL(-1); (void)g; (void)l; (void)r; (void)ms; leave(); return false;
+}
+bool SDLCALL SDL_GamepadHasSensor(SDL_Gamepad *g, SDL_SensorType t) {
+    (void)t; PAD_CALL(-1); bool h = g->f->motion; leave(); return h;
+}
 bool SDLCALL SDL_SetGamepadSensorEnabled(SDL_Gamepad *g, SDL_SensorType t, bool on) {
     PAD_CALL(AT_SENSOR);
     g->f->sensor_on[t == SDL_SENSOR_GYRO] = on, g->f->sensor_calls++;
     leave();
     return true;
 }
-float SDLCALL SDL_GetGamepadSensorDataRate(SDL_Gamepad *g, SDL_SensorType t) { (void)t; PAD_CALL(-1); (void)g; leave(); return 250; }
+float SDLCALL SDL_GetGamepadSensorDataRate(SDL_Gamepad *g, SDL_SensorType t) {
+    (void)t; PAD_CALL(-1); (void)g; leave(); return 250;
+}
 bool SDLCALL SDL_GetGamepadSensorData(SDL_Gamepad *g, SDL_SensorType t, float *v, int n) {
     PAD_CALL(-1);
     bool on = g->f->sensor_on[t == SDL_SENSOR_GYRO];
-    for (int i = 0; i < n; i++) v[i] = t == SDL_SENSOR_ACCEL && i == 1 ? SDL_STANDARD_GRAVITY : t == SDL_SENSOR_GYRO ? 1 : 0;
+    for (int i = 0; i < n; i++)
+        v[i] = t == SDL_SENSOR_ACCEL && i == 1 ? SDL_STANDARD_GRAVITY : t == SDL_SENSOR_GYRO ? 1 : 0;
     leave();
     return on;
 }
@@ -268,9 +288,13 @@ bool SDLCALL SDL_SetClipboardText(const char *t) { (void)t; return false; }   //
 // ---- the Bluetooth transport (aod_nintendo.c): its stop closes an SDL joystick, so it takes SDL's lock
 static bool bridge_there;
 static volatile int32_t bridge_stopped;
-bool aod_nintendo_start(const char *helper, bool test) { (void)helper; (void)test; PAD_CALL(AT_BRIDGE); leave(); return bridge_there; }
+bool aod_nintendo_start(const char *helper, bool test) {
+    (void)helper; (void)test; PAD_CALL(AT_BRIDGE); leave(); return bridge_there;
+}
 void aod_nintendo_tick(void) { PAD_CALL(-1); leave(); }
-void aod_nintendo_stop(void) { plat_rmutex_lock(&sdl_lock); plat_xchg32(&bridge_stopped, 1); plat_rmutex_unlock(&sdl_lock); }
+void aod_nintendo_stop(void) {
+    plat_rmutex_lock(&sdl_lock); plat_xchg32(&bridge_stopped, 1); plat_rmutex_unlock(&sdl_lock);
+}
 
 // ---- helpers
 enum { DS5, PRO, PRO_B, XBOX, DECK, PAD_KIND };
@@ -407,7 +431,9 @@ static void hot_plug(void) {
     CHECK(!foreign, "%d SDL calls from another thread", foreign);
 }
 
-static int by_ms(const void *a, const void *b) { return (*(const double *)a > *(const double *)b) - (*(const double *)a < *(const double *)b); }
+static int by_ms(const void *a, const void *b) {
+    return (*(const double *)a > *(const double *)b) - (*(const double *)a < *(const double *)b);
+}
 static void breathe(void) { for (uint64_t t = plat_now_ns(); plat_now_ns() - t < 30000;) plat_pause(); }
 // How old a pad's state is when the game reads it, and how long a rumble takes to reach SDL.
 static void latency(void) {
@@ -608,7 +634,8 @@ static void family(void) {
         {0, PAD_FAMILY_GENERIC, 1}, {1, PAD_FAMILY_GENERIC, 1}, {2, PAD_FAMILY_XBOX, 1}, {3, PAD_FAMILY_XBOX, 1},
         {4, PAD_FAMILY_PLAYSTATION, 1}, {5, PAD_FAMILY_PLAYSTATION, 1}, {6, PAD_FAMILY_PLAYSTATION, 1},
         {7, PAD_FAMILY_NINTENDO, 0}, {8, PAD_FAMILY_NINTENDO, 0}, {9, PAD_FAMILY_NINTENDO, 0},
-        {10, PAD_FAMILY_NINTENDO, 0}, {11, PAD_FAMILY_NINTENDO, 0}, {12, PAD_FAMILY_XBOX, 1}, {13, PAD_FAMILY_GENERIC, 1}};
+        {10, PAD_FAMILY_NINTENDO, 0}, {11, PAD_FAMILY_NINTENDO, 0}, {12, PAD_FAMILY_XBOX, 1},
+        {13, PAD_FAMILY_GENERIC, 1}};
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
         InputPadInfo p[8];
         fake[DECK].type = t[i].type;
@@ -628,7 +655,8 @@ static void family(void) {
 static void in_the_log(void) {
     plug(PRO);
     CHECK(UNTIL(pads_now() == 1, 3000), "no pad");
-    CHECK(logged("input: gamepad \"Nintendo Switch Pro Controller\" connected (switchpro, Bluetooth") == 1, "the first line");
+    CHECK(logged("input: gamepad \"Nintendo Switch Pro Controller\" connected (switchpro, Bluetooth") == 1,
+          "the first line");
     unplug(PRO, "hid_read_timeout: unexpected poll error (device disconnected)");
     uint64_t t0 = plat_now_ns();
     CHECK(UNTIL(logged("input: gamepad \"Nintendo Switch Pro Controller\" disconnected (switchpro, Bluetooth"), 400),
@@ -639,7 +667,8 @@ static void in_the_log(void) {
     plug(PRO);
     CHECK(UNTIL(logged("input: gamepad \"Nintendo Switch Pro Controller\" connected (switchpro, Bluetooth") == 2, 3000),
           "no line when it comes back");
-    CHECK(UNTIL(logged("player 1: keyboard and mouse + \"Nintendo Switch Pro Controller\"") == 2, 500), "not player 1's again");
+    CHECK(UNTIL(logged("player 1: keyboard and mouse + \"Nintendo Switch Pro Controller\"") == 2, 500),
+          "not player 1's again");
     CHECK(!logged("bb-01"), "the serial number is in the log");
     unplug(PRO, NULL);
     CHECK(UNTIL(logged("disconnected (switchpro") == 2, 1500), "no line without a reason");
@@ -680,7 +709,9 @@ static void leave_hung(void) {
     UNTIL(!block_ms[AT_UPDATE], 1000);
 }
 // ... and when it does not hang, the Bluetooth controller is given back.
-static void say_stopped(void) { printf("the Bluetooth helper was %s\n", bridge_stopped ? "stopped" : "left alone"); fflush(stdout); }
+static void say_stopped(void) {
+    printf("the Bluetooth helper was %s\n", bridge_stopped ? "stopped" : "left alone"); fflush(stdout);
+}
 static void leave_well(void) {
     atexit(say_stopped);   // runs after input.c's own handler, which is registered later
     bridge_there = true;

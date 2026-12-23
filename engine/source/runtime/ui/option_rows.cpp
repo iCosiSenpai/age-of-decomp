@@ -41,7 +41,8 @@ static float g_card_width, g_card_last_y, g_page_x, g_page_width;
 // The detail strip: this frame's hovered and selected rows, the page's first row, and the last one shown.
 struct Desc {
     char text[UI_DESC_BYTES], state[256], def[256];
-    enum { NOW, LATER, WARN } kind;   // state: applies at once; at the next start; something the player should see (amber)
+    // state: applies at once; at the next start; something the player should see (amber)
+    enum { NOW, LATER, WARN } kind;
 };
 static Desc g_hover, g_focus, g_first, g_shown;
 // The strip has as many lines as the longest description of its page needs, at least STRIP_LINES: no text is cut, and
@@ -226,7 +227,8 @@ void opt_end(void) {
         if (page.page == ImGui::GetID("##strip")) page.lines = g_strip_need;
     if (g_strip_measure && g_strip_need > g_strip_most) {   // a layout check the menu's tests read, as menu.cpp's
         static char logged[sizeof g_strip_text];
-        if (strcmp(logged, g_strip_text)) rt_log("menu: a description is cut: %d lines, room for %d: %s", g_strip_need, g_strip_most, g_strip_text);
+        if (strcmp(logged, g_strip_text))
+            rt_log("menu: a description is cut: %d lines, room for %d: %s", g_strip_need, g_strip_most, g_strip_text);
         memcpy(logged, g_strip_text, sizeof logged);
     }
     float h = (float)g_strip * theme::fonts().small->FontSize * 1.13f + 16 * g_scale;

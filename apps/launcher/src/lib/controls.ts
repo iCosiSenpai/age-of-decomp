@@ -21,8 +21,8 @@ export function padTitle(pads: Pad[], pad: Pad): string {
   return same.length > 1 ? `${pad.name} #${same.indexOf(pad) + 1}` : pad.name;
 }
 
-/** The model in an SDL GUID, its vendor and product; '' for a GUID made of a pad's name. The rest of a GUID changes with
- *  the connection (runtime/input.c value_model). */
+/** The model in an SDL GUID, its vendor and product; '' for a GUID made of a pad's name. The rest of a GUID changes
+ *  with the connection (runtime/input.c value_model). */
 function modelOf(guid: string): string {
   const ids = guid.slice(8, 12) !== '0000' && guid.slice(12, 16) === '0000' && guid.slice(20, 24) === '0000';
   return ids ? guid.slice(8, 12) + guid.slice(16, 20) : '';

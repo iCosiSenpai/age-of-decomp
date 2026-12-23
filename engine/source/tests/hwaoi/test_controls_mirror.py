@@ -1,4 +1,4 @@
-"""The launcher's Controls page shows what the game will do: apps/launcher/src/lib/controls.ts and src-tauri/src/gamepad.rs
+"""The launcher's Controls page shows what the game will do: its src/lib/controls.ts and src-tauri/src/gamepad.rs
 mirror runtime/input.c (who plays with what, whose buttons a gamepad has) and must agree with it, and so must the menu's
 own copy in runtime/ui/binds_page.cpp. The real files answer the same questions here: input.c through
 input_pads_fixture.c, controls.ts through Node, which reads TypeScript since 22.18."""
@@ -69,10 +69,12 @@ class ControlsMirror(unittest.TestCase):
         models = [cable, wireless, guid(3, 0x54C, 0xCE6), guid(5, 0x54C, 0xCE6), guid(3, 0x45E, 0xB12),
                   b"\3\0\x34\x12Gamepad X\0\0\0".hex(), b"\3\0\x34\x12Gamepad Y\0\0\0".hex()]
         pick = random.Random(153)
-        cls.cases = [[f"pad:{cable}:0", "auto", wireless], ["keyboard", f"pad:{wireless}:0", guid(3, 0x45E, 0xB12), cable],
+        cls.cases = [[f"pad:{cable}:0", "auto", wireless], 
+                     ["keyboard", f"pad:{wireless}:0", guid(3, 0x45E, 0xB12), cable],
                      [f"pad:{models[5]}:0", "none", models[6]]]
         for _ in range(3000):
-            devices = [pick.choice(["auto", "auto", "keyboard", "none", f"pad:{pick.choice(models)}:{pick.randrange(3)}"])
+            devices = [pick.choice(["auto", "auto", "keyboard", "none",
+                                    f"pad:{pick.choice(models)}:{pick.randrange(3)}"])
                        for _ in range(2)]
             cls.cases.append(devices + [pick.choice(models) for _ in range(pick.randrange(5))])
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TOTK_", "HWAOI_"))}
@@ -81,9 +83,11 @@ class ControlsMirror(unittest.TestCase):
         if run.returncode:
             raise AssertionError(run.stdout[-2000:] + run.stderr)
         cls.game = [[int(n) for n in line[2:].split()] for line in run.stdout.splitlines() if line.startswith("> ")]
-        cls.families = {int(t): (int(a), int(b)) for t, a, b in re.findall(r"^type (\d+) (-?\d+) (-?\d+)$", run.stdout, re.M)}
+        cls.families = {int(t): (int(a), int(b)) for t, a, b in
+                        re.findall(r"^type (\d+) (-?\d+) (-?\d+)$", run.stdout, re.M)}
         kinds = (LAUNCHER / "src-tauri/src/gamepad.rs").read_text(encoding="utf-8")
-        cls.kinds = {int(n): k for n, k in re.findall(r'^\s+(\d+) => "(\w+)",', kinds[kinds.index("fn kind_of("):], re.M)}
+        cls.kinds = {int(n): k for n, k in
+                     re.findall(r'^\s+(\d+) => "(\w+)",', kinds[kinds.index("fn kind_of("):], re.M)}
         script = folder / "mirror.mjs"
         script.write_text(SCRIPT, encoding="utf-8")
         run = subprocess.run([NODE, "--no-warnings", str(script), str(LAUNCHER / "src/lib/controls.ts")], env=env,
@@ -96,14 +100,15 @@ class ControlsMirror(unittest.TestCase):
     def test_the_same_player_for_every_device(self):
         self.assertEqual(len(self.game), len(self.cases))
         wrong = [(c, g, t) for c, g, t in zip(self.cases, self.game, self.launcher["owners"]) if g != t]
-        self.assertFalse(wrong, f"{len(wrong)} of {len(self.cases)} differ, first: devices and pads, input.c, controls.ts "
-                                f"{wrong[:1]}")
+        self.assertFalse(wrong, f"{len(wrong)} of {len(self.cases)} differ, first: devices and pads, input.c, "
+                                f"controls.ts {wrong[:1]}")
 
     def test_a_pad_chosen_on_its_cable_plays_over_bluetooth(self):
         self.assertEqual([self.game[0], self.game[1]], [[0, 0], [0, -1, 1]])
         self.assertEqual(self.launcher["named"][0], [0, -1])
         self.assertEqual(self.launcher["named"][1], [-1, 1])
-        self.assertEqual(self.game[2], [0, -1], "another pad whose GUID is made of its name was taken for the chosen one")
+        self.assertEqual(self.game[2], [0, -1],
+                         "another pad whose GUID is made of its name was taken for the chosen one")
 
     def test_the_same_maker_for_every_kind_of_pad(self):
         names = ["generic", "xbox", "playstation", "nintendo"]   # PAD_FAMILY_*
@@ -111,7 +116,8 @@ class ControlsMirror(unittest.TestCase):
         for number, (game, menu) in self.families.items():
             kind = self.kinds.get(number, "unknown")
             self.assertEqual(game, menu, f"SDL's type {number}: input.c and binds_page.cpp")
-            self.assertEqual(names[game], self.launcher["makers"][kind], f"SDL's type {number}, {kind}: input.c and controls.ts")
+            self.assertEqual(names[game], self.launcher["makers"][kind],
+                             f"SDL's type {number}, {kind}: input.c and controls.ts")
         self.assertEqual(names[self.families[12][0]], "xbox")
 
 

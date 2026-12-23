@@ -544,8 +544,8 @@ mod tests {
     fn every_sdl_type_has_its_kind() {
         let kinds: Vec<_> = (0..=13).map(kind_of).collect();
         assert_eq!(kinds, [
-            "unknown", "standard", "xbox360", "xboxone", "ps3", "ps4", "ps5", "switch_pro", "joycon_left", "joycon_right",
-            "joycon_pair", "gamecube", "steam", "unknown",
+            "unknown", "standard", "xbox360", "xboxone", "ps3", "ps4", "ps5", "switch_pro",
+            "joycon_left", "joycon_right", "joycon_pair", "gamecube", "steam", "unknown",
         ]);
     }
 }

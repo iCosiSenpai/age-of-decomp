@@ -5,11 +5,12 @@
 // Keys and their map: docs/controls.md.
 //
 // One thread of our own makes every SDL call on the gamepads (pad_main), rumble and the six-axis sensor included. SDL
-// waits for drivers inside those calls, all of them behind one lock of its own: each time a HID device of any kind comes
-// or goes, DirectInput lists the devices again inside SDL_UpdateGamepads, about 100 ms and three times (on some PCs a
-// minute, SDL's source says); opening a Switch controller sends it a dozen commands of up to 100 ms each; and a driver
-// may never answer (GitHub #149 ends there). Everybody else reads the pads' last state under `lock`, which is never held
-// across an SDL call, and leaves its rumble there for the thread to send.
+// waits for drivers inside those calls, all of them behind one lock of its own: each time a HID device of any kind
+// comes or goes, DirectInput lists the devices again inside SDL_UpdateGamepads, about 100 ms and three times (on some
+// PCs a minute, SDL's source says); opening a Switch controller sends it a dozen commands of up to 100 ms each; and a
+// driver may never answer. (GitHub #149's log ends at this start; whether a driver hung there or the process ended is
+// not known.) Everybody else reads the pads' last state under `lock`, which is never held across an SDL call, and
+// leaves its rumble there for the thread to send.
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -409,7 +410,8 @@ static int pad_like(const Pad *a, const Pad *b) {
 static int value_model(const char *value, int i) {
     const char *a = value + 4, *b = pads[i].guid;
     return strlen(value) > 4 + 32 && a[32] == ':' && strncmp(a + 8, "0000", 4) && !strncmp(a + 8, b + 8, 4) &&
-           !strncmp(a + 16, b + 16, 4) && !strncmp(a + 12, "0000", 4) && !strncmp(a + 20, "0000", 4);   // else a name's letters
+           !strncmp(a + 16, b + 16, 4) && !strncmp(a + 12, "0000", 4) &&
+           !strncmp(a + 20, "0000", 4);   // else a name's letters
 }
 
 static int has_pad(int p) {
@@ -445,7 +447,8 @@ static void assign(void) {
             int back = -1, instead = -1;
             for (int i = 0; i < npads && lost[p].waits; i++) {
                 if (pads[i].place == p) instead = i;
-                else if (back < 0 && pads[i].place < 0 && pad_owner[i] < 0 && pad_like(&pads[i], &lost[p].pad) == like) back = i;
+                else if (back < 0 && pads[i].place < 0 && pad_owner[i] < 0 && pad_like(&pads[i], &lost[p].pad) == like)
+                    back = i;
             }
             if (back < 0) continue;
             lost[p].waits = 0;
@@ -631,8 +634,8 @@ static void step_start(const char *what, const char *pad, int own_lines) {
 }
 static void step_begin(const char *what, const char *pad) { step_start(what, pad, 0); }
 
-// "opening "DualSense"" and the like, under step_lock. Every device change brings a few waits of about 100 ms on Windows:
-// after STEPS_LOGGED of them only the longer ones are worth a line (returns whether this one is).
+// "opening "DualSense"" and the like, under step_lock. Every device change brings a few waits of about 100 ms on
+// Windows: after STEPS_LOGGED of them only the longer ones are worth a line (returns whether this one is).
 static int steps_logged;
 static int step_name(char *out, size_t n, uint64_t ms) {
     snprintf(out, n, *step.pad ? "%s \"%s\"" : "%s", step.what, step.pad);
@@ -647,7 +650,8 @@ static void step_end(void) {
     int last = say && ++steps_logged == STEPS_LOGGED;
     step.since = 0;
     plat_mutex_unlock(&step_lock);
-    if (say) rt_log("input: %s took %.2f s%s", name, (double)ms / 1000, last ? " (later ones under a second are not logged)" : "");
+    if (say) rt_log("input: %s took %.2f s%s", name, (double)ms / 1000,
+                    last ? " (later ones under a second are not logged)" : "");
 }
 
 // plat_threads_report: the modules on the pad thread's stack, innermost first, into arg (512 bytes).
@@ -658,7 +662,8 @@ static void step_stack(const PlatThreadStack *t, void *arg) {
     for (int i = 0; i < t->nframes && n < 400; i++) {
         uintptr_t base = 0;
         if (plat_module_of(t->frames[i], module, sizeof module, &base))
-            n += (size_t)snprintf(out + n, 512 - n, "%s%s+%#llx", n ? " < " : "", module, (unsigned long long)(t->frames[i] - base));
+            n += (size_t)snprintf(out + n, 512 - n, "%s%s+%#llx", n ? " < " : "", module,
+                                  (unsigned long long)(t->frames[i] - base));
     }
 }
 
@@ -724,7 +729,8 @@ static void pad_open(SDL_JoystickID id) {
     p.vendor = SDL_GetGamepadVendor(g), p.product = SDL_GetGamepadProduct(g);
     p.type = (int)SDL_GetGamepadType(g);
     // Switch 2: Joy-Con 2 right and left, Pro Controller 2, the NSO GameCube controller
-    p.switch2 = p.vendor == 0x057e && (p.product == 0x2066 || p.product == 0x2067 || p.product == 0x2069 || p.product == 0x2073);
+    p.switch2 = p.vendor == 0x057e &&
+                (p.product == 0x2066 || p.product == 0x2067 || p.product == 0x2069 || p.product == 0x2073);
     for (int k = 0; k < 4; k++) p.labels[k] = label_of(SDL_GetGamepadButtonLabel(g, pad_sdl[PAD_SOUTH + k]));
     SDL_PropertiesID props = SDL_GetGamepadProperties(g);
     p.rumble = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
@@ -796,8 +802,8 @@ static void pads_exchange(void) {
             down[i][b] = b == PAD_ZL   ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_ON
                          : b == PAD_ZR ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_ON
                                        : SDL_GetGamepadButton(g, pad_sdl[b]);   // false without paddles
-        static const SDL_GamepadAxis sticks[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX,
-                                                  SDL_GAMEPAD_AXIS_RIGHTY};
+        static const SDL_GamepadAxis sticks[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY,
+                                                  SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
         for (int a = 0; a < 4; a++) axis[i][a] = SDL_GetGamepadAxis(g, sticks[a]);
     }
     static Pad ask[MAX_PADS];
@@ -817,7 +823,8 @@ static void pads_exchange(void) {
         uint32_t ms = on ? (uint32_t)((ask[i].ask_until - now) / 1000000u) + 1 : 0;
         step_begin("rumble on", ask[i].name);
         SDL_RumbleGamepad(ask[i].g, low, high, ms);
-        if (ask[i].ask_triggers) SDL_RumbleGamepadTriggers(ask[i].g, high, high, ms);   // unsupported pads return false: ignored
+        if (ask[i].ask_triggers)   // unsupported pads return false: ignored
+            SDL_RumbleGamepadTriggers(ask[i].g, high, high, ms);
         step_end();
     }
 }
@@ -825,14 +832,16 @@ static void pads_exchange(void) {
 static void pad_sensors(Pad *p, int on) {
     SDL_ClearError();
     step_begin(on ? "turning on the motion sensors of" : "turning off the motion sensors of", p->name);
-    bool ok = SDL_SetGamepadSensorEnabled(p->g, SDL_SENSOR_GYRO, on) && SDL_SetGamepadSensorEnabled(p->g, SDL_SENSOR_ACCEL, on);
+    bool ok = SDL_SetGamepadSensorEnabled(p->g, SDL_SENSOR_GYRO, on) &&
+              SDL_SetGamepadSensorEnabled(p->g, SDL_SENSOR_ACCEL, on);
     step_end();
     p->sensors = !on ? 0 : ok ? 1 : -1;
     if (!on) rt_log("input: \"%s\" motion sensors off", p->name);
     else if (ok) rt_log("input: \"%s\" motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)", p->name,
                         (double)SDL_GetGamepadSensorDataRate(p->g, SDL_SENSOR_GYRO),
                         (double)SDL_GetGamepadSensorDataRate(p->g, SDL_SENSOR_ACCEL));
-    else rt_log("input: \"%s\" motion sensors did not start (%s): its six-axis sensor reads a controller at rest", p->name, SDL_GetError());
+    else rt_log("input: \"%s\" motion sensors did not start (%s): its six-axis sensor reads a controller at rest",
+                p->name, SDL_GetError());
 }
 
 // 250 Hz: the newest gyro and accelerometer sample of each player's first gamepad that has both goes into the fusion.
@@ -851,7 +860,8 @@ static void pads_motion(void) {
         int p = on ? owner[i] : -1;
         if (p >= 0 && !pads[i].motion && !pads[i].sensors) {
             pads[i].sensors = -1;
-            rt_log("input: \"%s\" has no gyro and accelerometer: its six-axis sensor reads a controller at rest", pads[i].name);
+            rt_log("input: \"%s\" has no gyro and accelerometer: its six-axis sensor reads a controller at rest",
+                   pads[i].name);
         }
         int feeds = p >= 0 && from[p] < 0 && pads[i].sensors >= 0;
         if (feeds) from[p] = i;
@@ -894,8 +904,8 @@ static void pad_main(void *arg) {
         return;
     }
     rt_log("input: SDL is ready after %.0f ms", (double)(plat_now_ns() - t0) / 1e6);
-    // Nobody takes the pads' events: they would fill SDL's queue within a minute, and each one refused then replaces the
-    // error that says why a gamepad went.
+    // Nobody takes the pads' events: they would fill SDL's queue within a minute, and each one refused then replaces
+    // the error that says why a gamepad went.
     SDL_SetJoystickEventsEnabled(false);
     SDL_SetGamepadEventsEnabled(false);
     SDL_SetEventEnabled(SDL_EVENT_JOYSTICK_UPDATE_COMPLETE, false);
@@ -949,8 +959,9 @@ static void start(void) {
     const char *e = cfg_get("TOTK_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (TOTK_INPUT=none)"); return; }
     plat_event_init(&pad_gone, 1, 0);
-    // SDL's events, which need no driver, start here: the sound may start on another thread while the gamepads still do,
-    // and SDL counts the users of its parts without a lock. This use more than the gamepads' own keeps them running.
+    // SDL's events, which need no driver, start here: the sound may start on another thread while the gamepads still
+    // do, and SDL counts the users of its parts without a lock. This use more than the gamepads' own keeps them
+    // running.
     state = 2;
     plat_xchg32(&pad_thread, -1);
     if (SDL_InitSubSystem(SDL_INIT_EVENTS) && plat_thread_spawn(pad_main, NULL, "gamepads", 0)) {
@@ -1347,8 +1358,8 @@ int input_keyboard_player(void) {
     return p;
 }
 
-// Under lock: rumble for the pad thread to send at its next turn; the newest value replaces one not sent yet. 1 when the
-// gamepad has motors.
+// Under lock: rumble for the pad thread to send at its next turn; the newest value replaces one not sent yet. 1 when
+// the gamepad has motors.
 static int rumble_ask(Pad *p, uint16_t low, uint16_t high, uint32_t ms, int triggers) {
     if (!p->rumble) return 0;
     p->ask_low = low, p->ask_high = high, p->ask_triggers = triggers;

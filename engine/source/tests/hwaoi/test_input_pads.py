@@ -1,10 +1,10 @@
 """The gamepads' thread (runtime/input.c): nobody else waits for SDL or a driver.
 
 input_pads_fixture.c compiles the real input.c with a stand-in for SDL that waits for seconds where a driver would
-(GitHub #149: a start that hangs; Windows lists every DirectInput device again when any HID device comes or goes) and
-checks every call the game's threads make meanwhile, the latency, rumble, motion, the players' places, the log and the
-exit. No device and no game. HWAOI_TEST_INPUT_C=<path> runs the cases on another input.c, -DOLD_INPUT with it for one
-from before the thread.
+(Windows lists every DirectInput device again when any HID device comes or goes; GitHub #149's log ends at the start)
+and checks every call the game's threads make meanwhile, the latency, rumble, motion, the players' places, the log and
+the exit. No device and no game. HWAOI_TEST_INPUT_C=<path> runs the cases on another input.c, with -DOLD_INPUT, as one
+from before the thread needs.
 """
 import concurrent.futures
 import os
@@ -33,7 +33,7 @@ WHY = "a C compiler, SDL 3's and Vulkan's headers are required (aod_toolchain)"
 
 
 def build(folder, *defines):
-    """input_pads_fixture.c as a program in `folder`; an AssertionError with the compiler's words when it does not build."""
+    """input_pads_fixture.c as a program in `folder`; an AssertionError with the compiler's words if that fails."""
     exe = folder / ("input-pads" + aod_toolchain.EXE)
     other = os.environ.get("HWAOI_TEST_INPUT_C")
     command = [str(CC), "-std=gnu11", "-O1", "-g", "-Wall", "-Wno-unused-function", "-march=x86-64-v3",

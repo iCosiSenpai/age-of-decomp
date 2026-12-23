@@ -24,8 +24,9 @@ SDL's own HIDAPI drivers talk to the pads.
 - **One thread for the gamepads** (`runtime/input.c` `pad_main`): every SDL call on a gamepad is made there, once a
   millisecond, because SDL waits for drivers inside those calls. Windows' DirectInput lists its devices again whenever
   any HID device comes or goes (about 100 ms, three times), opening a Switch controller takes a dozen commands, and a
-  driver can hang (GitHub #149). The game's, the graphics' and the menu's threads read the last state and leave rumble
-  for it: none of them calls SDL on a gamepad, not even for a hint. A state older than a second counts as let go. In the
+  driver may never answer. (The log of GitHub #149 ends at this start; its cause is not known yet.) The game's, the
+  graphics' and the menu's threads read the last state and leave rumble for it: none of them calls SDL on a gamepad, not
+  even for a hint. A state older than a second counts as let go. In the
   log: `input: SDL starts the gamepads` and `SDL is ready after … ms`; a step that takes more than 100 ms (`… takes its
   time`, `… took … s`); one that still runs after five seconds, on Windows with the modules it waits in; and each
   gamepad that connects or disconnects, with SDL's type, the connection, the USB ids and SDL's reason when it gives one
