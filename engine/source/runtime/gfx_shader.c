@@ -568,10 +568,10 @@ static int svc_spares(void) {                              // caller holds S.loc
     return n;
 }
 
-// Whether a request may reach a translator now: there is no outage, or the time to try one again has come.
-static int svc_reachable(void) {
+// Whether a request may reach a translator now: there is no outage, or the time to try one again came after_ms ago.
+static int svc_reachable(uint32_t after_ms) {
     return !__atomic_load_n(&S.outage, __ATOMIC_ACQUIRE) || (!__atomic_load_n(&S.trier, __ATOMIC_RELAXED) &&
-           plat_now_ms() >= __atomic_load_n(&S.again_ms, __ATOMIC_RELAXED));
+           plat_now_ms() >= __atomic_load_n(&S.again_ms, __ATOMIC_RELAXED) + after_ms);
 }
 
 // A child for one request: an idle running one, else a new slot while fewer than S.limit are in use, else waits. In an
@@ -595,7 +595,7 @@ static Svc *svc_get(void) {
         }
         if (!v && empty && svc_used() < S.limit + (t_background ? svc_spares() : SVC_SPARE + S.warming)) {
             if (!S.outage) v = empty;
-            else if (t_background && svc_reachable()) __atomic_store_n(&S.trier, v = empty, __ATOMIC_RELAXED);
+            else if (t_background && svc_reachable(0)) __atomic_store_n(&S.trier, v = empty, __ATOMIC_RELAXED);
         }
         if (v || (S.outage && !(runs && t_background))) break;
         plat_cond_wait(&S.freed, &S.lock);
@@ -758,7 +758,7 @@ static int svc_down(Svc *v) {
 }
 
 // One request on v's child, or on a new one when that gives no answer. ASK_NONE, ASK_ENDED: v->why says why. again: the
-// program has been lost before.
+// program has ended a translator before.
 static int svc_ask(Svc *v, const char *line, const char *key, int again, char *reply, size_t reply_size) {
     int trial = __atomic_load_n(&S.trier, __ATOMIC_RELAXED) == v, late = 0;   // svc_get gave v for this very request
     char why[sizeof v->why], hello[64];
@@ -2651,7 +2651,7 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     if (!req) return plat_file_delete(code_path), lost(LOST_FOR_NOW, "out of memory");
     build_request(req, hex, r->stage_name, code_path, r->c1, r->c1_len, a, control);
     int got = svc_request(req, hex, again, reply, sizeof reply);
-    if (got == ASK_ENDED || (got == ASK_GOT && strncmp(reply, "ok ", 3)))
+    if ((got == ASK_ENDED && !again) || (got == ASK_GOT && strncmp(reply, "ok ", 3)))
         dump_failed_request(hex, req, reply, code + skip, (size_t)(r->length - skip));
     free(req);
     plat_file_delete(code_path);
@@ -2736,6 +2736,7 @@ typedef struct XWait {
     int again;                                             // it has failed before, and nothing waits for it any more
     int counted;                                           // in n_failures
     int tries;                                             // how often it failed for reasons of its own
+    int ended;                                             // it has ended a translator
     uint64_t again_ms;                                     // LOST_FOR_NOW: not before then
     XJob *job;                                             // while it is still queued
     XDraw *draws;                                          // recorded draws with this shader (ahead_stage when it is there)
@@ -2758,9 +2759,12 @@ static XWait **wait_slot(const uint8_t key[32]) {
     return w;
 }
 
-// Whether a shader that failed is to be asked for again now. Caller holds X.lock.
+// Whether a shader that failed is to be asked for again now. In an outage one that has ended a translator itself leaves
+// the others a second to be the one that is tried: it may come first in every picture, and an outage that such programs
+// began (ROW) would last until all of them are given up. Caller holds X.lock.
 static int wait_due(const XWait *w) {
-    return w->failed == LOST_OUTAGE ? svc_reachable() : w->failed == LOST_FOR_NOW && plat_now_ms() >= w->again_ms;
+    if (w->failed == LOST || (w->failed == LOST_FOR_NOW && plat_now_ms() < w->again_ms)) return 0;
+    return svc_reachable(w->ended ? pause_ms[0] / 5 : 0);
 }
 
 // Whether it failed in an outage that is over: nothing is known against it, and its first draw or dispatch may wait for it
@@ -2777,12 +2781,12 @@ static int lost_state(const uint8_t key[32]) {
     return st;
 }
 
-// For the thread that is about to translate it. *again: it has failed before.
+// For the thread that is about to translate it. *again: it has ended a translator before.
 static int failed_now(const uint8_t key[32], int *again) {
     plat_mutex_lock_shared(&X.lock);
     const XWait *w = *wait_slot(key);
     int f = w && w->failed && !wait_due(w);
-    *again = w && w->again;
+    *again = w && w->ended;
     plat_mutex_unlock_shared(&X.lock);
     return f;
 }
@@ -2799,7 +2803,7 @@ static void note_lost(const uint8_t key[32]) {
         first = !e->counted && how != LOST;                // LOST: fail() has counted and logged it
         e->counted = 1;
         if (how == LOST_FOR_NOW || how == LOST_ENDED) tries = ++e->tries;
-        if (how == LOST_ENDED) how = tries <= 3 ? LOST_FOR_NOW : LOST;
+        if (how == LOST_ENDED) e->ended = 1, how = tries <= 3 ? LOST_FOR_NOW : LOST;
         if (how == LOST_FOR_NOW) e->again_ms = plat_now_ms() + pause_after(tries);
         e->failed = how, e->again = 1;
     }

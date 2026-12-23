@@ -122,6 +122,7 @@ int main(void) {
         if (!strcmp(mode, "hang") || (!strcmp(mode, "hang-on") && b[0] == number)) hang(0);
         if (!strcmp(mode, "spin")) hang(1);
         if (!strcmp(mode, "die-on") && b[0] == number) die();
+        if (!strcmp(mode, "die-up-to") && b[0] <= number) die();
         if (!strcmp(mode, "die-after") && answered >= number) die();
         if (!strcmp(mode, "refuse")) {
             printf("fail %s NotSupportedException: no\n", key), fflush(stdout);
@@ -293,6 +294,7 @@ static void dead(int gone) {
     CHECK(gfx_shader_await(GFX_STAGE_FS, control, code[N - 1], LEN, &answers) != NULL && dispatch(0) != NULL);
     CHECK(play(0, N, 15000, 1) == N);
     CHECK(lines("gives no answer") <= 4 && n_said <= 12);
+    CHECK(!lines("saved failed translation"));             // nothing is wrong with the programs
 }
 
 // It takes requests and never answers: the picture goes on, the process is ended, and the shaders come later.
@@ -363,6 +365,37 @@ static void guilty(const char *how) {
     CHECK(!lines("gives no answer") && lines("translation failed") == 1 && lines("given up") == 1);
     draws(5, 6, &(int){0}), plat_sleep_ms(1500), draws(5, 6, &(int){0});
     CHECK(asked(1 + 5) == n);
+    CHECK(lines("saved failed translation") == 1);         // SHADER_FAILURE_DUMP: one copy of it is enough
+}
+
+// It dies on four programs in a row, which come first in every picture: taken for an outage, but the others do not wait
+// behind them. One of the others is asked for first when the pause is over, and ends it.
+static void guilty_row(void) {
+    mode("die-up-to 4");
+    play(0, 4, 15000, 0);
+    CHECK(lines("gives no answer") == 1);
+    int have = 0;
+    for (uint64_t end = plat_now_ms() + 15000; have < N - 4 && plat_now_ms() < end; plat_sleep_ms(5)) have = draws(0, N, &(int){0});
+    CHECK(have == N - 4);
+    CHECK(lines("gives no answer") == 1 && lines("answers again") == 1);
+}
+
+// It starts and answers, but dies on every program: no program's own fault either, also for those lost before in an outage
+// that is over. All of them come back.
+static void no_work(void) {
+    enum { FEW = 6 };
+    mode("die");
+    for (int i = 0; i < FEW; i++) CHECK(!dispatch(i));
+    CHECK(lines("gives no answer") >= 1);
+    mode("die-up-to 255");
+    uint64_t end = plat_now_ms() + 20000;
+    while (!lines("answers again") && plat_now_ms() < end) dispatch(0), plat_sleep_ms(5);
+    int before = lines("gives no answer");
+    while (lines("gives no answer") == before && plat_now_ms() < end)
+        for (int i = 0; i < FEW; i++) CHECK(!dispatch(i));
+    CHECK(lines("gives no answer") > before && !lines("given up"));
+    mode("good");
+    for (int i = 0; i < FEW; i++) CHECK(dispatch_until(i, 10000));
 }
 
 // It dies while nobody asks, or in the middle of its work: asked again at once, nothing is lost.
@@ -515,6 +548,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "slow")) slow();
     else if (!strcmp(what, "hang-write")) hang_write();
     else if (!strcmp(what, "die-on") || !strcmp(what, "hang-on")) guilty(what);
+    else if (!strcmp(what, "die-row")) guilty_row();
+    else if (!strcmp(what, "die-work")) no_work();
     else if (!strcmp(what, "die-idle")) restart(what);
     else if (!strcmp(what, "die-after")) restart("die-after 3");
     else if (!strcmp(what, "step")) out_of_step();
@@ -560,7 +595,8 @@ class TranslatorLost(unittest.TestCase):
         exe = folder / ("totk_xlate" + aod_toolchain.EXE)  # its own: one case takes it away
         exe.write_bytes(self.stand_in.read_bytes())
         os.chmod(exe, 0o755)
-        run = subprocess.run([str(self.exe), str(folder), str(exe), name], capture_output=True, text=True,
+        env = dict(os.environ, DKB_SHADER_FAILURE_DUMP=str(folder / "dump"))   # as the launcher starts the game
+        run = subprocess.run([str(self.exe), str(folder), str(exe), name], env=env, capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr[-6000:])
 
@@ -590,6 +626,12 @@ class TranslatorLost(unittest.TestCase):
 
     def test_a_program_it_hangs_on_costs_only_that_program(self):
         self.case("hang-on")
+
+    def test_programs_it_dies_on_in_a_row_do_not_hold_up_the_others(self):
+        self.case("die-row")
+
+    def test_one_that_dies_on_every_program_loses_none(self):
+        self.case("die-work")
 
     def test_one_that_dies_while_idle_is_started_again(self):
         self.case("die-idle")
