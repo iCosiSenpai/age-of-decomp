@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -948,24 +949,75 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
     return got;
 }
 
-// One handler for the synchronous faults. A SIGSEGV whose page-fault error code has the write bit set goes to the
-// write-fault hook first (memory.c thaws a frozen region); a fault in this executable's code then goes to the crash
-// hook (main.c); anything else gets the default action. Runs on the thread's signal stack.
 static int (*fault_hook)(uint64_t addr);
 static void (*crash_fn)(const PlatCrash *c);
 
+static const char *signal_what(int sig) {
+    return sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction"
+         : sig == SIGFPE ? "arithmetic exception" : sig == SIGABRT ? "abort" : sig == SIGTRAP ? "breakpoint"
+         : sig == SIGSYS ? "a system call that is not allowed" : "signal";
+}
+
+// Where addr is: the file name of its module, whose load address goes to *base (0: none).
+static const char *module_at(uintptr_t addr, uintptr_t *base) {
+    Dl_info d;
+    if (!dladdr((void *)addr, &d) || !d.dli_fname) return *base = 0, "an unknown module";
+    const char *leaf = strrchr(d.dli_fname, '/');
+    *base = (uintptr_t)d.dli_fbase;
+    return leaf ? leaf + 1 : d.dli_fname;
+}
+
+// The frames that led to rip into c: those of this executable as addresses, all of them as text. The first ones are the
+// handler's own and left out. rip 0, for exit(): the module that called it, the one after the C library's, goes into c
+// too.
+static void crash_stack(PlatCrash *c, uintptr_t rip) {
+    static char text[1600];
+    void *f[48];
+    int n = backtrace(f, 48), from = 0;
+    uintptr_t libc, at_base;
+    module_at((uintptr_t)getenv, &libc);
+    for (int i = 0; i < n && rip; i++)
+        if ((uintptr_t)f[i] == rip) from = i;
+    for (int i = 0, seen = 0; i < n && !rip && !from; i++) {
+        const char *name = module_at((uintptr_t)f[i], &at_base);
+        if (at_base == libc) seen = 1;
+        else if (seen) from = i, c->rip = (uintptr_t)f[i], c->offset = c->rip - at_base, c->module = name;
+    }
+    size_t at = 0;
+    for (int i = from; i < n; i++) {
+        uintptr_t base;
+        const char *name = module_at((uintptr_t)f[i], &base);
+        if (at < sizeof text - 1)
+            at += (size_t)snprintf(text + at, sizeof text - at, "%s%s+%#llx", at ? " < " : "", name,
+                                   (unsigned long long)((uintptr_t)f[i] - base));
+        if (base == c->base && (uintptr_t)f[i] != rip && c->nframes < (int)(sizeof c->frames / sizeof *c->frames))
+            c->frames[c->nframes++] = (uintptr_t)f[i];
+    }
+    if (n) c->stack = text;
+}
+
+// The signals that end a process as an error. A SIGSEGV whose page-fault error code has the write bit set goes to the
+// write-fault hook first (memory.c thaws a frozen region); anything else is reported (main.c), wherever it happened: in
+// a driver, a library or abort() the process was gone without a line in the log. Runs on the thread's signal stack; a
+// thread a library started has none, so its stack overflow is still seen by the parent alone.
 static void fault_handler(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc;
     long err = u->uc_mcontext.gregs[REG_ERR];
     if (sig == SIGSEGV && fault_hook && (err & 2) && fault_hook((uint64_t)(uintptr_t)si->si_addr)) return;
     uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
-    Dl_info at, self;
-    if (crash_fn && dladdr((void *)rip, &at) && dladdr((void *)plat_crash_hook, &self) && at.dli_fbase == self.dli_fbase) {
-        PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
-                       : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, rip - (uintptr_t)self.dli_fbase, -1, 0};
+    if (crash_fn) {
+        PlatCrash c = {.brief = 1, .code = (uint32_t)sig, .rip = rip, .access = -1};
+        crash_fn(&c);
+        c.brief = 0, c.what = signal_what(sig), c.base = plat_exe_base();
         if (sig == SIGSEGV || sig == SIGBUS)
             c.access = (err & 16) ? 8 : (err & 2) ? 1 : 0, c.addr = (uint64_t)(uintptr_t)si->si_addr;
+        uintptr_t base;
+        const char *module = module_at(rip, &base);
+        c.offset = rip - base;
+        if (base != c.base) c.module = module;
+        static char name[16];
+        if (!pthread_getname_np(pthread_self(), name, sizeof name) && *name) c.thread = name;
+        crash_stack(&c, rip);
         crash_fn(&c);
     }
     signal(sig, SIG_DFL);   // returns into the faulting instruction, which faults again with the default action
@@ -978,10 +1030,8 @@ static void fault_install(void) {
     alt_stack();
     struct sigaction sa = {.sa_sigaction = fault_handler, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER};
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
-    sigaction(SIGFPE, &sa, NULL);
+    static const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
+    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) sigaction(sigs[i], &sa, NULL);
 }
 
 void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
@@ -989,16 +1039,111 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_install();
 }
 
-// Not on Linux yet: stopping another thread to read its stack needs a signal round trip per thread.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
-    (void)fn, (void)arg;
+// Where another thread is. One that waits in the kernel says so in /proc/self/task/<tid>/syscall (its stack pointer and
+// program counter are the last two numbers) without being touched; one that runs is asked with a signal, whose handler
+// only writes the two down.
+static volatile uint64_t where_sp, where_pc;
+static volatile int32_t where_tid;
+static void where_handler(int sig, siginfo_t *si, void *uc) {
+    (void)sig, (void)si;
+    const ucontext_t *u = uc;
+    if (__atomic_load_n(&where_tid, __ATOMIC_ACQUIRE) != (int32_t)syscall(SYS_gettid)) return;   // asked too late
+    where_sp = (uint64_t)u->uc_mcontext.gregs[REG_RSP], where_pc = (uint64_t)u->uc_mcontext.gregs[REG_RIP];
+    __atomic_store_n(&where_tid, 0, __ATOMIC_RELEASE);
+}
+
+static int thread_where(int tid, uint64_t *sp, uint64_t *pc) {
+    char path[64], line[256] = "";
+    snprintf(path, sizeof path, "/proc/self/task/%d/syscall", tid);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (!fgets(line, sizeof line, f)) line[0] = 0;
+        fclose(f);
+    }
+    char *last = strrchr(line, ' '), *before = NULL;
+    if (last) *last = 0, before = strrchr(line, ' ');
+    if (before) return *sp = strtoull(before + 1, NULL, 0), *pc = strtoull(last + 1, NULL, 0), *pc != 0;
+    static int sig;
+    if (!sig) {
+        struct sigaction sa = {.sa_sigaction = where_handler, .sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK};
+        sigemptyset(&sa.sa_mask);
+        sig = SIGRTMIN + 5;   // intr_handler has the one before
+        sigaction(sig, &sa, NULL);
+    }
+    __atomic_store_n(&where_tid, tid, __ATOMIC_RELEASE);
+    if (syscall(SYS_tgkill, getpid(), tid, sig)) return 0;
+    for (int i = 0; i < 100 && __atomic_load_n(&where_tid, __ATOMIC_ACQUIRE); i++) plat_sleep_ms(1);
+    if (__atomic_exchange_n(&where_tid, 0, __ATOMIC_ACQ_REL)) return 0;
+    return *sp = where_sp, *pc = where_pc, 1;
+}
+
+// Whether a is an address a call returns to: the instruction before it is a call, in the code of some module.
+static int after_call(uint64_t a) {
+    uint8_t b[7];
+    Dl_info d;
+    if (a < 4096 || !dladdr((void *)(uintptr_t)a, &d) || !plat_mem_read(a - 7, b, 7)) return 0;
+    if (b[2] == 0xe8) return 1;
+    for (int n = 2; n <= 7; n++)   // ff /2, with 0 to 5 bytes of address
+        if (b[7 - n] == 0xff && (b[8 - n] & 0x38) == 0x10) return 1;
     return 0;
 }
 
+// The stack is read, not unwound (that is for a thread itself to do, and not in a signal handler): every return address
+// in its first 32 KiB, so one a function has left behind may be among them.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir) return 0;
+    int n = 0, self = (int)syscall(SYS_gettid);
+    for (struct dirent *e; (e = readdir(dir));) {
+        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static uint64_t stack[512];
+        int tid = atoi(e->d_name);
+        if (tid <= 0 || tid == self) continue;
+        memset(&t, 0, sizeof t);
+        t.id = (uint32_t)tid;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (fgets(t.name, sizeof t.name, f)) t.name[strcspn(t.name, "\n")] = 0;
+            fclose(f);
+        }
+        enum { FRAMES = sizeof t.frames / sizeof *t.frames };
+        uint64_t sp, pc;
+        if (thread_where(tid, &sp, &pc)) {
+            t.frames[t.nframes++] = (uintptr_t)pc;
+            for (uint64_t at = sp & ~7ull, end = at + (32 << 10); at < end && t.nframes < FRAMES; at += sizeof stack) {
+                if (!plat_mem_read(at, stack, sizeof stack)) break;
+                for (size_t i = 0; i < sizeof stack / sizeof *stack && t.nframes < FRAMES; i++)
+                    if (after_call(stack[i])) t.frames[t.nframes++] = (uintptr_t)stack[i];
+            }
+        }
+        fn(&t, arg);
+        n++;
+    }
+    closedir(dir);
+    return n;
+}
+
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
+    void *f[4];
+    backtrace(f, 4);   // it loads libgcc at its first call, which a signal handler could not
     crash_fn = fn;
     fault_install();
+    // Writing to a program that has ended fails then, as on Windows, instead of ending the game without a word (the
+    // shader translator, killed for want of memory: gfx_shader.c starts another).
+    signal(SIGPIPE, SIG_IGN);
 }
+
+void plat_crash_keep(void) {}   // nobody takes a signal's handler here without passing on what is not its own
+
+// Nothing of ours ends a running game with exit(): plat_exit is _exit. What runs this is a library that did.
+static void exit_note(void) {
+    PlatCrash c = {.what = "a library ended the process (exit)", .access = -1, .base = plat_exe_base()};
+    crash_stack(&c, 0);
+    if (crash_fn) crash_fn(&c);
+}
+void plat_crash_watch_exit(void) { atexit(exit_note); }
 
 void plat_reexec(void) {
     static char args[16384];

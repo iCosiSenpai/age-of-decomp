@@ -53,6 +53,8 @@ RtDispatchStats rt_dispatch_stats(void);
 void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 // The code rt_fatal ends the game with: 70, or RT_EXIT_DEVICE_LOST when the caller sets it first. The launcher and
 // packaging/recomplauncher.json (exit_codes) have a sentence for each: 70 an error, 71 a crash (main.c crash_handler),
-// 72 the graphics driver stopped, 75 the menu's Restart.
+// 72 the graphics driver stopped, 73 another copy of the game has the save folder (main.c claim_profile), 75 the menu's
+// Restart.
 #define RT_EXIT_DEVICE_LOST 72
+#define RT_EXIT_RUNNING 73
 extern volatile int rt_fatal_code;

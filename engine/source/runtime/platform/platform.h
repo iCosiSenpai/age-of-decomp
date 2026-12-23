@@ -211,12 +211,16 @@ void plat_mem_demand_hooks(int (*fault)(uint64_t addr), int (*prepare)(uint64_t 
 // replaces this process with it (Linux). Environment changes made before the call are passed on.
 _Noreturn void plat_reexec(void);
 
-// A crash in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
-// overflow) goes to fn, which reports it and must end the process. Faults in other modules (drivers) are left to the
-// OS. The write-fault hook above runs first. On Windows abort() (a failed assert, std::terminate) and an invalid
-// parameter to a C runtime function go there too, with the host frames in this executable: the C runtime ends the
-// process for both with 0xc0000409 and no exception.
+// Everything that ends the process as an error, as far as the system lets it see it, goes to fn, which reports it and
+// must end the process: a fault in this executable's own code (an access violation, an illegal instruction, a division
+// by zero, a stack overflow), a fault or an exception in any other module (a driver, SDL, an overlay) that nothing in
+// it takes, a broken heap, abort() (a failed assert, std::terminate), an invalid parameter to a C runtime function, and
+// a library that calls exit() (plat_crash_watch_exit). The write-fault hook above runs first. Not seen:
+// TerminateProcess, __fastfail (Windows ends the process at once) and SIGKILL (Linux out of memory): only the parent's
+// exit code tells of those. fn is called twice for a fault: first with brief set, before anything that could wait for a
+// lock another thread has, for one short line; then with all of it. Several threads may fault at once.
 typedef struct {
+    int brief;                 // only code and rip are set; fn returns
     const char *what;          // "access violation", "illegal instruction", ...
     uint32_t code;             // the Windows exception code or the signal number
     uintptr_t rip, offset;     // the faulting instruction, and its offset in the executable
@@ -224,13 +228,21 @@ typedef struct {
     uint64_t addr;             // its address when access >= 0
     int nframes;               // abort and invalid parameter: return addresses in this executable, innermost first
     uintptr_t frames[16];      // (rip is frames[0]); 0 for a fault, whose rip is exact
-    // A fault outside this executable (Windows: an unhandled one in a driver or a library): the module's file name and
-    // offset holds the offset in it, frames the callers in this executable, base this executable's load address.
+    // A fault outside this executable (an unhandled one in a driver or a library): the module's file name and offset
+    // holds the offset in it, frames the callers in this executable, base this executable's load address.
     const char *module;        // NULL: this executable
     const char *thread;        // the faulting thread's name, NULL when it has none or it is not known
     uintptr_t base;            // 0: rip - offset
+    const char *stack;         // the callers in every module, innermost first ("a.dll+0x12 < b.dll+0x34"); NULL unknown
+    int alone;                 // the system has ended every other thread already
 } PlatCrash;
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
+// Another module may have put its own handler in the place of ours since: ours again. From time to time.
+void plat_crash_keep(void);
+// From now on nothing in this program returns from main or calls exit(): a module that does is reported.
+void plat_crash_watch_exit(void);
+// n bytes to the process's stderr at once, taking no lock (the C runtime's streams have one).
+void plat_stderr_write(const char *p, size_t n);
 // A hang report (main.c): every other thread of the process as it is now, its name ("" when it has none) and the
 // addresses of its call stack, innermost first (the first is where it executes or waits). fn is called once per
 // thread, after that thread runs again. Returns how many threads were reported; 0 where the platform cannot.
