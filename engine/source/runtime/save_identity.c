@@ -36,6 +36,8 @@ static int holds_a_file(const char *dir, int depth) {
     return w.found;
 }
 
+int save_holds_a_file(const char *dir) { return holds_a_file(dir, 0); }
+
 // The id an account folder's name stands for: 32 lower-case hex digits, the high half first, as fs_host.c writes it.
 // 0 for any other name and for the id 0, which is no account.
 static int uid_of_name(const char *name, uint64_t uid[2]) {

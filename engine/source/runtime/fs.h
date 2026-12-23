@@ -13,6 +13,7 @@ int probe_romfs_storage(void);  // read-only NUP/cache mounting and cross-storag
 // ---- nn::fs results
 #define FS_R_PATH_NOT_FOUND 0x202u
 #define FS_R_ALREADY_EXISTS 0x402u
+#define FS_R_NO_SPACE 0x3c02u            // ResultUsableSpaceNotEnough: the game has a message of its own for it
 #define FS_R_NOT_EMPTY 0x1002u
 #define FS_R_UNSUPPORTED_OPEN 0x6402u    // RomFS: any open mode but read
 #define FS_R_INVALID 0xe402u             // RomFS: bad handle, offset or argument
@@ -70,5 +71,8 @@ void fs_host_set_profile(const char *dir);                 // profile directory;
                                                            // (default rt_config()->profile)
 int fs_save_busy(void);                                    // a save is being written: a save file open for writing,
                                                            // or save data changed in the last 3 s and not committed
-void fs_save_flush(void);                                  // wait for a save Commit still running in the background;
-                                                           // every exit path calls it before the process ends
+void fs_save_flush(void);                                  // wait for a save Commit still running in the background, and
+                                                           // make one that failed; every exit path calls it before the
+                                                           // process ends
+void fs_save_finish(uint32_t ms);                          // the same for a fatal error or a crash: at most ms, from any
+                                                           // thread, taking no lock

@@ -56,7 +56,7 @@ def function(source, signature):
 class FatalTests(unittest.TestCase):
     def test_a_fatal_error_ends_the_process_the_same_way(self):
         fatal = function((ROOT / "runtime/dispatch.c").read_text(encoding="utf-8"), "void rt_fatal(")
-        self.assertIn("plat_exit(70)", fatal)
+        self.assertIn("plat_exit(rt_fatal_code)", fatal)   # 70, or the code of a reason that has its own (dispatch.h)
         self.assertNotIn("_Exit(", fatal)   # on Windows the C runtime's _Exit, _exit and quick_exit run the DLLs' detach code
 
 

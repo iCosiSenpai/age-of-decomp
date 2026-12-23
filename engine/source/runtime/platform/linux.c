@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -1035,6 +1037,8 @@ void *plat_aligned_alloc(size_t size, size_t align) {
 
 void plat_aligned_free(void *p) { free(p); }
 
+static __thread int fs_last;   // plat_fs_why
+
 // A PlatFile is the descriptor + 1, so descriptor 0 is not NULL.
 PlatFile *plat_file_open(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1056,7 +1060,8 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     ssize_t k;
     do k = pread(fd_of(f), buf, n, (off_t)off);
     while (k < 0 && errno == EINTR);
-    return k >= 0 ? k : errno == EFAULT ? -2 : -1;
+    if (k < 0) fs_last = errno;
+    return k >= 0 ? k : fs_last == EFAULT ? -2 : -1;
 }
 
 int plat_file_id(PlatFile *f, PlatFileId *out) {
@@ -1076,13 +1081,21 @@ const void *plat_file_map(PlatFile *f) {
 }
 
 static int fs_err(int e) {
+    fs_last = e;
     switch (e) {
     case ENOENT: case ENOTDIR: return PLAT_FS_NOT_FOUND;
     case EEXIST: return PLAT_FS_EXISTS;
     case ENOTEMPTY: return PLAT_FS_NOT_EMPTY;
     case EBUSY: case ETXTBSY: return PLAT_FS_BUSY;
+    case ENOSPC: case EDQUOT: return PLAT_FS_FULL;
     default: return PLAT_FS_ERROR;
     }
+}
+
+int plat_fs_why(char *out, size_t cap) {
+    char text[128];
+    snprintf(out, cap, "%s (%d)", strerror_r(fs_last, text, sizeof text), fs_last);   // GNU's: returns the text
+    return fs_err(fs_last);
 }
 
 int plat_fs_space(const char *path, uint64_t *total, uint64_t *available) {
@@ -1184,12 +1197,25 @@ int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off)
     ssize_t k;
     do k = pwrite(fd_of(f), buf, n, (off_t)off);
     while (k < 0 && errno == EINTR);
+    if (k < 0) fs_last = errno;
     return k;
 }
 
-int plat_file_set_size(PlatFile *f, uint64_t size) { return ftruncate(fd_of(f), (off_t)size) ? fs_err(errno) : 0; }
+// Growing takes the room on the disk, as on Windows: a full one refuses it here, not the writes into the file later
+// (where a file system can do that).
+int plat_file_set_size(PlatFile *f, uint64_t size) {
+    struct stat st;
+    if (!fstat(fd_of(f), &st) && (uint64_t)st.st_size < size && fallocate(fd_of(f), 0, 0, (off_t)size) &&
+        (errno == ENOSPC || errno == EDQUOT))
+        return fs_err(errno);
+    return ftruncate(fd_of(f), (off_t)size) ? fs_err(errno) : 0;
+}
 
-int plat_file_fsync(PlatFile *f) { return fsync(fd_of(f)) == 0; }
+int plat_file_fsync(PlatFile *f) {
+    if (!fsync(fd_of(f))) return 1;
+    fs_last = errno;
+    return 0;
+}
 
 int plat_temp_dir(char *out, size_t cap) {
     const char *t = getenv("TMPDIR");
@@ -1339,6 +1365,31 @@ void plat_exit(int code) {
     fflush(stdout);
     fflush(stderr);
     _exit(code);
+}
+
+void plat_exit_now(int code) { _exit(code); }
+
+void plat_stderr_write(const char *p, size_t n) { (void)!write(2, p, n); }
+
+// A lock on the folder itself, which the kernel drops with the last descriptor of it: when the process has ended.
+int plat_folder_claim(const char *path) {
+    static int fd = -1;
+    if (fd < 0 && (fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) return -1;
+    return !flock(fd, LOCK_EX | LOCK_NB) ? 1 : errno == EWOULDBLOCK ? 0 : -1;
+}
+
+// SDL's box, looked up by name: the tests build this file without SDL.
+static void message_main(void *arg) {
+    bool (*show)(uint32_t, const char *, const char *, void *) = dlsym(RTLD_DEFAULT, "SDL_ShowSimpleMessageBox");
+    const char **both = arg;
+    if (show) show(0x40, both[0], both[1], NULL);   // SDL_MESSAGEBOX_INFORMATION
+}
+
+void plat_message(const char *title, const char *text, unsigned seconds) {
+    static const char *both[2];
+    both[0] = title, both[1] = text;
+    PlatThread *t = plat_thread_new(message_main, both, "message");
+    if (t && !plat_thread_join_ns(t, seconds * 1000000000ull)) plat_thread_detach(t);
 }
 
 int plat_setenv(const char *name, const char *value) {

@@ -912,6 +912,53 @@ void plat_exit(int code) {
     ExitProcess((UINT)code);   // not reached
 }
 
+void plat_exit_now(int code) {
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    ExitProcess((UINT)code);   // not reached
+}
+
+void plat_stderr_write(const char *p, size_t n) {
+    DWORD put;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), p, (DWORD)n, &put, NULL);
+}
+
+// A mutex named after the folder's place on its volume, however its path is written: Windows gives it up when its
+// process is gone. "Global": also between two users of one PC.
+int plat_folder_claim(const char *path) {
+    wchar_t w[WPATH], name[80];
+    static HANDLE mutex;
+    if (!mutex) {
+        if (!widen(path, w, WPATH)) return -1;
+        HANDLE dir = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        BY_HANDLE_FILE_INFORMATION i;
+        int ok = dir != INVALID_HANDLE_VALUE && GetFileInformationByHandle(dir, &i);
+        if (dir != INVALID_HANDLE_VALUE) CloseHandle(dir);
+        if (!ok) return -1;
+        swprintf(name, 80, L"Global\\AgeOfDecomp-%08lx-%08lx%08lx", i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow);
+        mutex = CreateMutexW(NULL, FALSE, name);
+        if (!mutex) return GetLastError() == ERROR_ACCESS_DENIED ? 0 : -1;   // denied: another user's
+    }
+    DWORD r = WaitForSingleObject(mutex, 0);
+    return r == WAIT_OBJECT_0 || r == WAIT_ABANDONED ? 1 : r == WAIT_TIMEOUT ? 0 : -1;
+}
+
+static DWORD WINAPI message_main(void *arg) {
+    wchar_t **w = arg;
+    MessageBoxW(NULL, w[1], w[0], MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+    return 0;
+}
+
+void plat_message(const char *title, const char *text, unsigned seconds) {
+    static wchar_t t[128], b[1024];
+    static wchar_t *both[] = {t, b};
+    if (!widen(title, t, 128) || !widen(text, b, 1024)) return;
+    HANDLE h = CreateThread(NULL, 0, message_main, both, 0, NULL);
+    if (!h) return;
+    WaitForSingleObject(h, seconds * 1000);
+    CloseHandle(h);
+}
+
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
 // own calls update. An empty value removes the variable.
 int plat_setenv(const char *name, const char *value) { return _putenv_s(name, value ? value : "") == 0; }
@@ -999,6 +1046,8 @@ int plat_random(void *out, size_t n) {
     return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 
+static __thread DWORD fs_last;   // plat_fs_why
+
 // FILE_FLAG_OVERLAPPED handles: a read names its offset, and each thread waits on an event of its own, so concurrent
 // reads on one handle do not share the file pointer or the event.
 PlatFile *plat_file_open(const char *path) {
@@ -1033,6 +1082,7 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         if (GetOverlappedResult((HANDLE)f, &ov, &got, TRUE)) return got;
         e = GetLastError();
     }
+    if (e != ERROR_HANDLE_EOF) fs_last = e;
     return e == ERROR_HANDLE_EOF ? 0 : e == ERROR_NOACCESS ? -2 : -1;
 }
 
@@ -1054,13 +1104,28 @@ const void *plat_file_map(PlatFile *f) {
 }
 
 static int fs_err(DWORD e) {
+    fs_last = e;
     switch (e) {
     case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_DIRECTORY: return PLAT_FS_NOT_FOUND;
     case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return PLAT_FS_EXISTS;
     case ERROR_DIR_NOT_EMPTY: return PLAT_FS_NOT_EMPTY;
     case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return PLAT_FS_BUSY;
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_DISK_QUOTA_EXCEEDED: return PLAT_FS_FULL;
     default: return PLAT_FS_ERROR;
     }
+}
+
+int plat_fs_why(char *out, size_t cap) {
+    wchar_t w[256];
+    DWORD e = fs_last, how = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    DWORD n = FormatMessageW(how, NULL, e, MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), w, 256, NULL);
+    if (!n) n = FormatMessageW(how, NULL, e, 0, w, 256, NULL);   // a Windows without English texts: its own language
+    while (n && (w[n - 1] == L'\n' || w[n - 1] == L'\r' || w[n - 1] == L' ')) n--;
+    char text[768];
+    int k = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, text, sizeof text - 1, NULL, NULL);
+    text[k > 0 ? k : 0] = 0;
+    snprintf(out, cap, "%s (%lu)", *text ? text : "error", e);
+    return fs_err(e);
 }
 
 int plat_fs_space(const char *path, uint64_t *total, uint64_t *available) {
@@ -1273,6 +1338,7 @@ int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off)
     DWORD put = 0;
     if (WriteFile((HANDLE)f, buf, n, &put, &ov)) return put;
     if (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult((HANDLE)f, &ov, &put, TRUE)) return put;
+    fs_last = GetLastError();
     return -1;
 }
 
@@ -1282,7 +1348,11 @@ int plat_file_set_size(PlatFile *f, uint64_t size) {
                                                                                       : fs_err(GetLastError());
 }
 
-int plat_file_fsync(PlatFile *f) { return FlushFileBuffers((HANDLE)f) != 0; }
+int plat_file_fsync(PlatFile *f) {
+    if (FlushFileBuffers((HANDLE)f)) return 1;
+    fs_last = GetLastError();
+    return 0;
+}
 
 int plat_temp_dir(char *out, size_t cap) {
     wchar_t w[MAX_PATH + 1];
