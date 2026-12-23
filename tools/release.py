@@ -536,7 +536,8 @@ def release_notes(changelog: str, ver: str) -> str:
     out: list[str] = []
     for line in lines[start + 1:end]:
         joinable = out and out[-1] and not out[-1].startswith("#")
-        if line.startswith("  ") and line.strip() and joinable:   # a wrapped list item goes on
+        nested = line.lstrip().startswith("- ")                    # an item of a list inside an item: a line of its own
+        if line.startswith("  ") and line.strip() and joinable and not nested:   # a wrapped list item goes on
             out[-1] += " " + line.strip()
         elif line and not line.startswith(("#", "- ", "  ")) and joinable and not out[-1].startswith("- "):
             out[-1] += " " + line.strip()                             # a wrapped paragraph goes on
