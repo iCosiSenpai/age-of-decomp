@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import io
 import json
@@ -611,6 +612,34 @@ class ReleaseGuardTests(unittest.TestCase):
 
 
 class ContentGuardTests(unittest.TestCase):
+    def found(self, name, data):
+        blobs = SimpleNamespace(read=lambda _blob: (len(data), data))
+        return check_content.problems(name, "blob", blobs)
+
+    def test_what_the_generator_writes_is_refused(self):
+        # header() as engine/source/recomp/gen.py has it, run without the rest of the generator (which needs numpy),
+        # with the engine guard's mark, the one gen.py imports
+        source = (ROOT / "engine/source/recomp/gen.py").read_text(encoding="utf-8")
+        engine_guard = (ROOT / "engine/source/tools/check_content.py").read_text(encoding="utf-8")
+        scope = {}
+        for text, name in ((engine_guard, "GENERATED_MARKER"), (source, "header")):
+            node = next(n for n in ast.parse(text).body
+                        if getattr(n, "name", None) == name
+                        or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == name))
+            exec(compile(ast.Module([node], []), name, "exec"), scope)
+        written = scope["header"]("part 1 of main").encode()
+        for name in ("main_0001.c", "functions.h", "table.txt", "src/anything"):
+            self.assertIn("generated game code", self.found(name, written), name)
+        # deep in a file too
+        self.assertIn("generated game code", self.found("a.c", b"// x\n" * 2000 + written))
+
+    def test_keys_and_switch_executables_are_refused_by_what_they_hold(self):
+        key = b"header_" + b"key = " + b"0" * 64 + b"\n"
+        self.assertIn("a key in prod.keys format", self.found("notes.txt", b"# mine\n" + key))
+        for data in (b"NSO0" + bytes(32), bytes(16) + b"NRO0" + bytes(32)):
+            self.assertIn("Switch executable", self.found("blob.bin", data))
+        self.assertEqual(self.found("notes.txt", b"The key of the map is in the menu.\n"), [])
+
     def test_build_folders_are_refused_at_the_top_and_in_the_engine(self):
         # A name alone (no blob): only the path rules run.
         for name in ("work/game/main_0001.c", "out/release/a.zip", "engine/source/work/build/hwaoi.ini",
