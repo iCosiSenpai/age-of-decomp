@@ -145,6 +145,7 @@ export type PadType =
   | 'joycon_right'
   | 'joycon_pair'
   | 'gamecube'
+  | 'steam'
   | 'standard'
   | 'unknown';
 

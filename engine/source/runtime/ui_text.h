@@ -128,6 +128,7 @@ typedef enum {
     UI_MENU_CAP_NONE,
     UI_MENU_USED_BY,           // "For: %s." the connected devices a row's setting is for
     UI_MENU_TYPE_PRO, UI_MENU_TYPE_DUAL, UI_MENU_PLAYER2_OFF_NOTE,
+    UI_MENU_NOTICE_PLAYER2, UI_MENU_NOTICE_PLAYER2_HOW,   // menu_notice: two players, one device (ov_input.c)
 
     // Controls tab: the remapping rows (ui/binds_page.cpp)
     UI_BINDS_HELP, UI_BINDS_COL_KEY1, UI_BINDS_COL_KEY2, UI_BINDS_COL_PAD,

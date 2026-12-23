@@ -21,6 +21,17 @@ SDL's own HIDAPI drivers talk to the pads.
   `SDL_HIDAPI_LIBUSB=ON` (libusb loaded at run time from `libusb-1.0.dll`, shipped beside the game and the launcher's
   SDL). The game turns on every HIDAPI driver (`runtime/input.c` `hidapi_hints`); `SDL_*` environment variables still
   override them.
+- **One thread for the gamepads** (`runtime/input.c` `pad_main`): every SDL call on a gamepad is made there, once a
+  millisecond, because SDL waits for drivers inside those calls. Windows' DirectInput lists its devices again whenever
+  any HID device comes or goes (about 100 ms, three times), opening a Switch controller takes a dozen commands, and a
+  driver may never answer. (The log of GitHub #149 ends at this start; its cause is not known yet.) The game's, the
+  graphics' and the menu's threads read the last state and leave rumble for it: none of them calls SDL on a gamepad, not
+  even for a hint. A state older than a second counts as let go. In the
+  log: `input: SDL starts the gamepads` and `SDL is ready after … ms`; a step that takes more than 100 ms (`… takes its
+  time`, `… took … s`); one that still runs after five seconds, on Windows with the modules it waits in; and each
+  gamepad that connects or disconnects, with SDL's type, the connection, the USB ids and SDL's reason when it gives one
+  (GitHub #153). `engine/source/tests/hwaoi/test_input_pads.py` runs all of it with a stand-in for SDL that waits for
+  seconds in every step.
 - **Switch 2 Pro Controller over Bluetooth** uses the included Windows transport adapted from iCosiSenpai's
   NxToWin. Close other controller bridge apps and press **Sync** next to the PC. One Pro Controller 2 can connect
   this way, with standard controls, motion and rumble. It requires no separate app, driver or Steam Input.
@@ -108,8 +119,18 @@ SDL's own HIDAPI drivers talk to the pads.
     the skill wheel when all four of its letters are dim, and pictures of a whole controller.
 - **Players**: `PLAYER1_DEVICE` / `PLAYER2_DEVICE` = `auto | keyboard | none | pad:<SDL GUID>:<k>`, k counting the
   connected pads of that GUID from 0 (`runtime/input.c` `pad_value`). Launchers up to 0.1.2 counted from 1: the game
-  still finds the pad such a value meant when it is the last of its model. The launcher's *Controls* page shows each
-  device with the player it is and assigns it with one button.
+  still finds the pad such a value meant when it is the last of its model. A pad chosen on its cable is found over
+  Bluetooth too, and the other way (SDL's GUID contains the connection): the first free one of its model. The launcher's
+  *Controls* page shows each device with the player it is and assigns it with one button.
+- **A gamepad that drops** (`runtime/input.c` `assign`): a connected gamepad keeps its player. While the game has two
+  players the place of a dropped one waits for it, or for another gamepad that connects; with one player another
+  connected gamepad takes over at once. The one that comes back (known by its serial number, else its model) gets its
+  player again, unless the one that took over has been used since. When two players are chosen in the game with one
+  device, a notice says what to connect.
+- **Steam's gamepads** (a Steam Deck's own buttons, Steam Controllers, the HORIPAD for Steam; SDL's type `steam`) have
+  Xbox names and the bottom button confirms. `runtime/input.c`, `runtime/ui/binds_page.cpp`, `gamepad.rs` and
+  `controls.ts` each say whose buttons a pad has and who plays with it; `tests/hwaoi/test_controls_mirror.py` compares
+  their answers.
 - **The Controls page** (launcher, `src/lib/pages/Pads.svelte`) and the game menu's Controls page list the
   keyboard and mouse and every connected controller, with what each has. What the launcher says about the game
   (who plays with what, where each game button is, the default keys, whose buttons the game's pictures show) comes
@@ -118,6 +139,8 @@ SDL's own HIDAPI drivers talk to the pads.
   controller; a controller only lists the ones it has the hardware for.
 - **Not used by the game**: touchpads, controller lights, the Home and Share / Capture buttons. Back buttons
   (paddles) have no game button until the player gives them one in the game menu.
+- **Motion** (`MOTION`): the gyro and the accelerometer of a pad run only while the game has its six-axis sensor started
+  and the setting is on; turned off, they stop.
 - **Rumble** is on in Age of Decomp (`HWAOI_RUMBLE=1`; the upstream launcher forces it off). Strength 0–300 %,
   curve, Xbox trigger rumble in *Controls*.
 - **While the game runs** the compiler gives the game exclusive input. The game reuses the compiler's open Switch 2

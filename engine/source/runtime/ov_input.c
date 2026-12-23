@@ -22,6 +22,7 @@
 #include "input_map.h"
 #include "ov.h"
 #include "platform/platform.h"
+#include "ui/menu.h"
 
 typedef struct { int64_t sampling; uint64_t buttons; int32_t lx, ly, rx, ry; uint32_t attributes, pad; } NpadState;
 typedef struct { int64_t sampling; int32_t x, y, dx, dy, wx, wy; uint32_t buttons, attributes; } MouseState;
@@ -112,6 +113,7 @@ static void ov_supported_styles(Cpu *c) {
     uint32_t s = (uint32_t)arg_x(c, 0);
     uint32_t was = __atomic_exchange_n(&styles, s, __ATOMIC_RELAXED);
     if (s != was) rt_log("hid: the game supports controller styles %#x", s);
+    if (s & STYLE_HANDHELD) input_game_players(1);   // its two-player mode leaves handheld out, before the applet
 }
 
 // NpadStyleSet GetNpadStyleSet(const NpadIdType &id)
@@ -347,10 +349,12 @@ static void ov_controller_support(Cpu *c) {
     int players = 1;
     while (players < max && input_player_connected(players)) players++;
     for (int p = 0; p < players; p++) __atomic_fetch_and(&disconnected_ids, ~id_bit(player_id(p)), __ATOMIC_RELAXED);
-    if (players < min)
+    input_game_players(players);
+    if (players < min) {
         rt_log("hid: the game asked for %d players but only %d have a device: assign player 2's input in the Controls "
                "menu (Esc)", min, players);
-    else
+        menu_notice(UI_MENU_NOTICE_PLAYER2, UI_MENU_NOTICE_PLAYER2_HOW, 12);   // the game says nothing
+    } else
         rt_log("hid: controller support applet returns %d player%s", players, players == 1 ? "" : "s");
     if (out) *out = (ControllerSupportResult){.players = (int8_t)players, .selected = player_id(0)};
     ret_x(c, 0);
