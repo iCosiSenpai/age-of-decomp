@@ -375,21 +375,24 @@ static int put(const char *name, const void *head, size_t hn, const void *body, 
     int ok = f && fwrite(head, 1, hn, f) == hn && fwrite(body, 1, n, f) == n;
     return f && !fclose(f) && ok;
 }
-static void prepare(int works) {
-    char keys[PATH_CAP + 40];
+static void prepare(const char *how) {
+    char keys[PATH_CAP + 120], hex[65];
     mode("good");
     snprintf(keys, sizeof keys, "%s/pipeline-keys.bin", folder);
     gfx_shader_record_at(keys);
     CHECK(play(0, 8, 15000, 1) == 8);
     RecHeader ans = {{'T','O','T','K','S','A','N','S'}, ANS_VERSION, ANS_REC}, prg = {{'T','O','T','K','S','P','R','G'}, PRG_VERSION, 0};
     CHECK(put("seed-answers.bin", &ans, sizeof ans, RC.ans.p, RC.ans.n) && put("seed-programs.bin", &prg, sizeof prg, RC.prg.p, RC.prg.n));
-    strcat(cache_dir, "-2");                               // a new translator: nothing of it is cached
-    plat_file_mkdir_p(cache_dir);
+    int one = !strcmp(how, "prepare-one"), pending;
+    key_hex(gfx_shader_key(gfx_shader_get_async(GFX_STAGE_FS, control, code[0], LEN, &answers, &pending)), hex);
     gfx_shader_drop_memory();
+    if (one) snprintf(keys, sizeof keys, "%s/%s.spv", cache_dir, hex), plat_file_delete(keys);   // the rest is cached
+    else strcat(cache_dir, "-2"), plat_file_mkdir_p(cache_dir);   // a new translator: nothing of it is cached
     for (int i = 0; i < MAX_SVC; i++) child_stop(&S.s[i]);
-    if (!works) mode("die");
+    mode(one ? "refuse" : !strcmp(how, "prepare-dead") ? "die" : "good");
     int rc = gfx_shader_prepare_seed(folder, 4, 2);
-    CHECK(rc == !works);
+    CHECK(rc == !strcmp(how, "prepare-dead"));
+    CHECK(gfx_shader_failures() == (uint64_t)(one ? 1 : rc ? 8 : 0));
 }
 
 // The translators kept ready: one that does not start is not started again for each of their programs.
@@ -468,8 +471,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "die-after")) restart("die-after 3");
     else if (!strcmp(what, "step")) out_of_step();
     else if (!strcmp(what, "no")) said_no();
-    else if (!strcmp(what, "prepare")) prepare(1);
-    else if (!strcmp(what, "prepare-dead")) prepare(0);
+    else if (!strncmp(what, "prepare", 7)) prepare(what);
     else if (!strcmp(what, "ready")) ready();
     else if (!strcmp(what, "spare")) spare();
     else return 2;
@@ -547,6 +549,7 @@ class TranslatorLost(unittest.TestCase):
     def test_the_preparation_says_when_nothing_was_translated(self):
         self.case("prepare")
         self.case("prepare-dead")
+        self.case("prepare-one")   # one program it refuses, the others cached: they are prepared
 
     def test_the_translators_kept_ready_do_not_try_again_and_again(self):
         self.case("ready")

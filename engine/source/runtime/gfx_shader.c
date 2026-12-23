@@ -4089,10 +4089,11 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
              ok ? "wrote" : "cannot write", out);
     rt_log("%s", msg);
     printf("%s\n", msg);
-    // Every translation there was to make failed: nothing is prepared, whatever the caches held, and the caller says so.
-    if ((uint64_t)n_failures > fail0 && (uint64_t)n_xlated == made0) {
-        GfxTranslator t;
-        gfx_shader_translator(&t);
+    // Every translation there was to make failed, and not because the translator refuses the odd program of a full cache:
+    // what the caller says of it must not be that the shaders are prepared.
+    GfxTranslator t;
+    gfx_shader_translator(&t);
+    if ((uint64_t)n_failures > fail0 && (uint64_t)n_xlated == made0 && (!u || t.down)) {
         printf("prepare-shaders: no shader could be translated%s%s\n", t.down ? ": the shader translator gives no answer: " : "",
                t.down ? t.why : "");
         ok = 0;
