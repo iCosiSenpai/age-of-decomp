@@ -419,9 +419,10 @@ static int has_pad(int p) {
 }
 
 // Under lock: pad_owner and kb_owner for the current settings and gamepads; logs each change.
-// While the game has two players (input_game_players) a gamepad keeps its player as long as it stays connected, so one
-// that drops never moves the other player's; with one player another gamepad takes over at once. Either way a gamepad
-// that comes back gets its player again, unless the one that took over has been used since.
+// A gamepad keeps its player while it stays connected, so with two players (input_game_players) one that drops never
+// moves the other player's. When the game has one player and that one is without, another gamepad takes over at once. A
+// gamepad that comes back gets its player again, unless the one that took over has been used since. A device chosen in
+// the menu starts all of it anew.
 static void assign(void) {
     static char dev_was[INPUT_PLAYERS][64];
     static int two_was;
@@ -436,9 +437,8 @@ static void assign(void) {
         snprintf(dev_was[p], sizeof dev_was[p], "%s", dev[p]);
     }
     for (int p = 0; p < INPUT_PLAYERS && chosen_anew; p++) lost[p].waits = 0;
-    int keep = two && two_was && !chosen_anew;
     assign_cfg_seen = v, assign_pads_seen = pads_version, two_was = two;
-    for (int i = 0; i < MAX_PADS; i++) pad_owner[i] = keep && i < npads ? pads[i].place : -1;
+    for (int i = 0; i < MAX_PADS; i++) pad_owner[i] = !chosen_anew && i < npads ? pads[i].place : -1;
     kb_owner = -1;
     for (int like = 3; like; like--)
         for (int p = 0; p < INPUT_PLAYERS; p++) {
@@ -453,6 +453,8 @@ static void assign(void) {
             if (instead >= 0) pad_owner[instead] = -1;
             pad_owner[back] = p;
         }
+    int one_without = !two && !has_pad(0) && strcmp(dev[0], "keyboard") && strcmp(dev[0], "none");
+    for (int i = 0; i < npads && one_without; i++) pad_owner[i] = -1;
     for (int p = 0; p < INPUT_PLAYERS; p++) {
         if (!strcmp(dev[p], "keyboard") && kb_owner < 0) kb_owner = p;
         if (strncmp(dev[p], "pad:", 4)) continue;
@@ -620,13 +622,14 @@ static struct {
 static volatile int32_t pad_thread, pad_quit;    // its thread id, 0 once it has ended; exit() asks it to
 static PlatEvent pad_gone;                       // it has given back what it held
 
-static void step_begin(const char *what, const char *pad) {
+static void step_start(const char *what, const char *pad, int own_lines) {
     plat_mutex_lock(&step_lock);
-    step.what = what, step.told = step.own_lines = 0;
+    step.what = what, step.told = 0, step.own_lines = own_lines;
     snprintf(step.pad, sizeof step.pad, "%s", pad ? pad : "");
     step.since = plat_now_ns();
     plat_mutex_unlock(&step_lock);
 }
+static void step_begin(const char *what, const char *pad) { step_start(what, pad, 0); }
 
 // "opening "DualSense"" and the like, under step_lock. Every device change brings a few waits of about 100 ms on Windows:
 // after STEPS_LOGGED of them only the longer ones are worth a line (returns whether this one is).
@@ -879,8 +882,7 @@ static void pad_main(void *arg) {
     rt_log("input: SDL starts the gamepads, on a thread of their own");
     hidapi_hints();
     uint64_t t0 = plat_now_ns();
-    step_begin("SDL's start", NULL);
-    step.own_lines = 1;
+    step_start("SDL's start", NULL, 1);
     bool ok = SDL_Init(SDL_INIT_GAMEPAD);
     step_end();
     if (!ok) {

@@ -14,7 +14,7 @@ enum { INPUT_PLAYERS = 2 };
 int input_poll_player(int player, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 int input_player_connected(int player);
 // How many players the game has now (1, 2), from ov_input.c. With two, a gamepad that drops leaves its player's place
-// empty until it is back, instead of moving the other player's gamepad there.
+// empty until it is back or another one connects, instead of moving the other player's gamepad there.
 void input_game_players(int players);
 // The connected gamepads as player device choices for the menu: the TOTK_PLAYER<n>_DEVICE value and a display name.
 typedef struct { char value[64]; char name[80]; } InputDeviceChoice;

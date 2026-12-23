@@ -540,9 +540,12 @@ static void players(void) {
     plug(DS5);
     PLAYER(DS5, -1);
     PLAYER(XBOX, 1);
-    // back to one player: player 1's pad drops and another takes over again
-    input_game_players(1);
+    // player 1's pad drops, player 2 leaves the game: the pad that is there takes over
     unplug(PRO, "");
+    PLAYER(PRO, -2);
+    plat_sleep_ms(50);
+    CHECK(player_of(XBOX) == 1, "player 2's pad moved with player 2 still there");
+    input_game_players(1);
     CHECK(UNTIL(player_of(XBOX) == 0 || player_of(DS5) == 0, 3000), "nobody took over");
     CHECK(!foreign, "%d SDL calls from another thread", foreign);
 }
@@ -575,7 +578,10 @@ static void by_hand(void) {
     plug(PRO);
     PLAYER(PRO, 0);
     PLAYER(PRO_B, 1);
-    input_game_players(1);
+    input_game_players(1);   // one player goes on: with the gamepad in their hands, not the one connected first
+    plat_sleep_ms(50);
+    PLAYER(PRO, 0);
+    PLAYER(PRO_B, 1);
     unplug(PRO, ""), unplug(PRO_B, "");
     CHECK(UNTIL(pads_now() == 0, 3000), "still connected");
     // the player chooses anew while the game runs: nothing of before counts
