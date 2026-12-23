@@ -54,8 +54,9 @@ struct Play {
     note: Option<String>,
     /// The game's window is there.
     opened: bool,
-    /// The settings the game was started with: it reads them only then, so a value changed since waits for the next start.
-    settings: BTreeMap<String, String>,
+    /// The settings the game was started with, from then on: it reads them only then, so a value changed since waits for
+    /// the next start.
+    settings: Option<BTreeMap<String, String>>,
     /// How the last game ended, when the player has to know.
     end: Option<game::End>,
 }
@@ -446,7 +447,7 @@ fn play_to_the_end(handle: &tauri::AppHandle) -> Option<game::End> {
         let pads = app.pads.lock().unwrap().clone();
         let handoff = pads.as_ref().and_then(|p| p.suspend(true));
         let result = game::launch(&cfg, &app.paths, bigpicture, handoff.as_ref(), None, None).map(|mut launched| {
-            tell(handle, |play| *play = Play { running: true, note, settings: launched.settings.clone(), ..Play::default() });
+            tell(handle, |play| *play = Play { running: true, note, settings: Some(launched.settings.clone()), ..Play::default() });
             let code = launched.wait(&app.stop, || {
                 tell(handle, |play| play.opened = true);
                 if (cfg.ui.close_on_play || app.leaving.load(Ordering::SeqCst))

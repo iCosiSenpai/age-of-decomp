@@ -56,7 +56,7 @@ const demoState: LauncherState = {
   controllers: false,   // the browser preview reads pads through the WebView's Gamepad API
   // ?update=failed: the update this start comes from was not installed
   update_failed: params.get('update') === 'failed' ? 'Windows kept a file of Age of Decomp open, so the update was not installed. Nothing has changed. Close the game and any other window of Age of Decomp, then try again.' : null,
-  play: { running: false, fetching: null, note: null, opened: false, settings: {}, end: null },
+  play: { running: false, fetching: null, note: null, opened: false, settings: null, end: null },
 };
 
 /** `?end=` for a game that ends another way than by being closed: crash, fatal, refused; `?end=never`: it never opens a
@@ -72,7 +72,7 @@ async function demoPlay() {
   const tell = (play: Partial<PlayState>) => demoListeners['game']?.(Object.assign(demoState.play, play));
   const over = (end: GameEnd | null) => {
     demoListeners['pads']?.(demoPads);
-    tell({ running: false, fetching: null, note: null, opened: false, settings: {}, end });
+    tell({ running: false, fetching: null, note: null, opened: false, settings: null, end });
   };
   const kind = params.get('end') ?? '';
   demoStopped = false;

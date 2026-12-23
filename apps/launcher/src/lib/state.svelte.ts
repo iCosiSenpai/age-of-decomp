@@ -8,7 +8,7 @@ import type { Catalog, CatalogSetting, DlssStatus, LauncherState, NvidiaFile, Pa
 
 export const catalog = catalogJson as unknown as Catalog;
 
-const NO_GAME: PlayState = { running: false, fetching: null, note: null, opened: false, settings: {}, end: null };
+const NO_GAME: PlayState = { running: false, fetching: null, note: null, opened: false, settings: null, end: null };
 
 class AppState {
   /** `failed`: why the update this start comes from was not installed; it stays until the next try. */
@@ -257,8 +257,8 @@ class AppState {
    *  `of`: the value a row shows for a settings file. A setting the game's own menu applies at once counts only when it
    *  was changed here. */
   waits(s: CatalogSetting, of: (settings: SettingValues) => string): boolean {
-    const now = of(this.settings);
-    return this.game.running && now !== of(this.game.settings) && (!!s.restart || this.changedHere[s.key] === now);
+    const [now, started] = [of(this.settings), this.game.settings];
+    return !!started && now !== of(started) && (!!s.restart || this.changedHere[s.key] === now);
   }
 
   /** A setting greyed out because its `when` condition does not hold, or, for HDR output and its brightness values,

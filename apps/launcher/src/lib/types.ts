@@ -189,8 +189,8 @@ export interface PlayState {
   note: string | null;
   /** The game's window is there. */
   opened: boolean;
-  /** The settings the running game was started with. */
-  settings: SettingValues;
+  /** The settings the running game was started with; null before it is. */
+  settings: SettingValues | null;
   end: GameEnd | null;
 }
 
