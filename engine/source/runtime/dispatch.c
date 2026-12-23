@@ -44,6 +44,8 @@ static uint64_t g_table_bytes, g_functions;
 static struct { uint64_t addr; GuestFn fn; } g_host[HOST_CAP];
 static uint64_t g_nhost;
 
+volatile int rt_fatal_code = 70;   // what a fatal error ends the game with (dispatch.h)
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -56,7 +58,7 @@ void rt_fatal(const char *fmt, ...) {
     double proc, used, limit;
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
-    plat_exit(70);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
+    plat_exit(rt_fatal_code);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
 }
 
 static const RtModule *module_at(uint64_t pc) {

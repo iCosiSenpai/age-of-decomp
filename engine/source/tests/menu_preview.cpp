@@ -697,6 +697,9 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
                     throw std::runtime_error(key + ": unexpected environment override " + value);
             } else if (cmd == "fail-draws") {
                 int n; if (!(in >> n) || n < 0) throw std::runtime_error("expected fail-draws N"); menu_test_fail_draws(n);
+            } else if (cmd == "notice") {   // menu_notice with two texts of the catalogue
+                unsigned s; if (!(in >> s)) throw std::runtime_error("expected notice SECONDS");
+                menu_notice(UI_MENU_SAVE_FAILED, UI_MENU_STATUS_RESTART, s);
             } else if (cmd == "expect-tab") {
                 int n; if (!(in >> n)) throw std::runtime_error("expected expect-tab N");
                 if (menu_test_tab() != n) throw std::runtime_error("expect-tab: expected " + std::to_string(n) + ", got " + std::to_string(menu_test_tab()));

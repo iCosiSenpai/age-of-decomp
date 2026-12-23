@@ -131,9 +131,19 @@ static int g_shown;                // present thread: the open menu drew a frame
 // 8 s (or until the next press), the keys of the device in use
 static uint64_t g_notice_ns;
 static UiTextId g_notice_id;
+static UiTextId g_notice_text;     // the notice's second line; UI_SWKBD_TITLE (0): the menu's own notice, with its keys
+static PlatMutex ask_lock = PLAT_MUTEX_INIT;
+static struct { UiTextId head, text; uint64_t until; } g_ask;   // menu_notice, for the present thread; until 0: none
+static std::atomic<int> g_asked;
 static uint64_t g_note_until;      // present thread: when the window title's note goes (round 9: not for the whole run)
 static float g_perf_left;          // present thread: the left edge of the frame rate overlay drawn this frame, 0 none
 extern "C" int menu_is_open(void) { return g_open.load(std::memory_order_relaxed); }
+extern "C" void menu_notice(UiTextId head, UiTextId text, unsigned seconds) {
+    plat_mutex_lock(&ask_lock);
+    g_ask = {head, text, plat_now_ns() + seconds * 1000000000ull};
+    plat_mutex_unlock(&ask_lock);
+    g_asked.store(1);
+}
 extern "C" void menu_toggle(void) {
     plat_mutex_lock(&open_lock);
     if (change_open_locked(-1)) g_press.store(1);
@@ -146,6 +156,7 @@ static void close_unshown(int drawn) {
     g_first_tab = 1;
     uint64_t now = plat_now_ns();
     g_notice_id = drawn ? UI_MENU_CLOSED_UNDRAWN : UI_MENU_NOT_OPENED;
+    g_notice_text = UI_SWKBD_TITLE;
     g_notice_ns = now + 8000000000ull;
     // The title's note: each failure sets it again (the taskbar button flashes each time) and it goes 30 s later, or when
     // the menu opens (round 9: it used to stay for the rest of the run and flash only once).
@@ -1987,14 +1998,21 @@ static void warm_up(uint64_t frame, const MenuTarget *t) {
 // the picture on the menu's surface colour, left of the frame rate overlay when it is on (round 9).
 static void notice_draw(const MenuTarget *t, float scale) {
     // in the menu's own language (MENU_LANG), as the menu would have been
-    const char *head = menu_text(g_notice_id == UI_MENU_CLOSED_UNDRAWN ? UI_MENU_NOTICE_CLOSED : UI_MENU_NOTICE_NOT_OPENED);
-    char keys[96], retry[384];
-    if (!input_keyboard_active() && input_pad_type()) {
-        snprintf(keys, sizeof keys, "%s + %s", binds_pad_hint(B_MINUS, "-", NULL), binds_pad_hint(B_PLUS, "+", NULL));
+    const char *head;
+    char retry[512];
+    if (g_notice_text) {   // menu_notice's: two texts as they are
+        head = menu_text(g_notice_id);
+        snprintf(retry, sizeof retry, "%s", menu_text(g_notice_text));
     } else {
-        snprintf(keys, sizeof keys, "%s", menu_text(UI_MENU_NOTICE_KEYS));
+        char keys[96];
+        head = menu_text(g_notice_id == UI_MENU_CLOSED_UNDRAWN ? UI_MENU_NOTICE_CLOSED : UI_MENU_NOTICE_NOT_OPENED);
+        if (!input_keyboard_active() && input_pad_type()) {
+            snprintf(keys, sizeof keys, "%s + %s", binds_pad_hint(B_MINUS, "-", NULL), binds_pad_hint(B_PLUS, "+", NULL));
+        } else {
+            snprintf(keys, sizeof keys, "%s", menu_text(UI_MENU_NOTICE_KEYS));
+        }
+        snprintf(retry, sizeof retry, menu_text(UI_MENU_NOTICE_RETRY), keys);
     }
-    snprintf(retry, sizeof retry, menu_text(UI_MENU_NOTICE_RETRY), keys);
     static uint64_t logged_for;
     static int logged;
     if (logged_for != g_notice_ns) {
@@ -2025,6 +2043,11 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (g_perf_save.exchange(0)) cfg_save();
     perf_tick(plat_now_ns(), t);
     if (g_press.exchange(0)) g_retry_ns = 0, g_notice_ns = 0;   // the player's own press tries again at once
+    if (g_asked.exchange(0)) {
+        plat_mutex_lock(&ask_lock);
+        g_notice_id = g_ask.head, g_notice_text = g_ask.text, g_notice_ns = g_ask.until;
+        plat_mutex_unlock(&ask_lock);
+    }
     bool open = g_open.load(std::memory_order_relaxed);
     warm_up(frame, t);
     uint64_t now = plat_now_ns();

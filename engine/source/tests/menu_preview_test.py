@@ -681,6 +681,21 @@ fail-draws 6
 frames 12
 expect-open 0
 """, log_has=("its notice could not be drawn either",), log_lacks=("frame rate overlay",)))
+        # A notice another part of the runtime asks for (menu_notice): before the first picture, without the menu, until
+        # its time is up or the player opens the menu.
+        results.append(run(exe, out, "menu-notice-asked", """
+notice 2
+frames 20
+expect-open 0
+shot menu-notice-asked
+sleep 2200
+frames 3
+shot menu-notice-asked-gone
+notice 60
+frames 3
+open
+expect-open 1
+""", log_has=("menu: notice in the picture: ",), log_lacks=("could not be drawn",)))
         # Round 9: the window title's note goes when its time is up (30 s in play; 1.5 s here), not at the end of the run.
         results.append(run(exe, out, "menu-title-note-expires", """
 open
