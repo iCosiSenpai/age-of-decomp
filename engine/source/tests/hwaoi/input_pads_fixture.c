@@ -263,6 +263,7 @@ bool SDLCALL SDL_GetGamepadSensorData(SDL_Gamepad *g, SDL_SensorType t, float *v
 SDL_JoystickID SDLCALL SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc *d) { (void)d; return 0; }
 SDL_Joystick *SDLCALL SDL_OpenJoystick(SDL_JoystickID id) { (void)id; return NULL; }
 bool SDLCALL SDL_SetJoystickVirtualAxis(SDL_Joystick *j, int a, Sint16 v) { (void)j; (void)a; (void)v; return true; }
+bool SDLCALL SDL_SetClipboardText(const char *t) { (void)t; return false; }   // platform/linux.c
 
 // ---- the Bluetooth transport (aod_nintendo.c): its stop closes an SDL joystick, so it takes SDL's lock
 static bool bridge_there;

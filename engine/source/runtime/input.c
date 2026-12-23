@@ -83,7 +83,7 @@ static int pad_focus_gate(int slot, uint64_t *buttons, int32_t left[2], int32_t 
     static unsigned seen[INPUT_PLAYERS + 2];
     static uint64_t blocked[INPUT_PLAYERS + 2];
     unsigned epoch = gfx_window_focus_messages();
-    if (background_pads) {
+    if (__atomic_load_n(&background_pads, __ATOMIC_RELAXED)) {
         seen[slot] = epoch; blocked[slot] = 0; return 0;
     }
     int focused = ikb_foreground(), reset = !focused || seen[slot] != epoch;
@@ -426,7 +426,7 @@ static void assign(void) {
     static char dev_was[INPUT_PLAYERS][64];
     static int two_was;
     unsigned v = cfg_version();
-    int two = game_players > 1;
+    int two = __atomic_load_n(&game_players, __ATOMIC_RELAXED) > 1;
     if (v == assign_cfg_seen && pads_version == assign_pads_seen && two == two_was) return;
     const char *dev[INPUT_PLAYERS];
     int chosen_anew = 0;
@@ -649,7 +649,7 @@ static void step_end(void) {
 
 // plat_threads_report: the modules on the pad thread's stack, innermost first, into arg (512 bytes).
 static void step_stack(const PlatThreadStack *t, void *arg) {
-    if (t->id != (uint32_t)pad_thread) return;
+    if (t->id != (uint32_t)__atomic_load_n(&pad_thread, __ATOMIC_RELAXED)) return;
     char *out = arg, module[96];
     size_t n = 0;
     for (int i = 0; i < t->nframes && n < 400; i++) {
@@ -663,7 +663,7 @@ static void step_stack(const PlatThreadStack *t, void *arg) {
 // player ends a game that seems stuck, and after five seconds in which modules it waits (Windows).
 static void pad_watch(void *arg) {
     (void)arg;
-    while (plat_sleep_ms(50), pad_thread) {
+    while (plat_sleep_ms(50), __atomic_load_n(&pad_thread, __ATOMIC_RELAXED)) {
         char name[160], where[512] = "";
         plat_mutex_lock(&step_lock);
         uint64_t ms = step.since ? (plat_now_ns() - step.since) / 1000000u : 0;
@@ -744,11 +744,11 @@ static void pad_open(SDL_JoystickID id) {
 
 // Closes pads[i], which went away; why: SDL's error at that moment, "" when it gave none.
 static void pad_close(int i, const char *why) {
-    Pad p = pads[i];
     char is[96];
-    rt_log("input: gamepad \"%s\" disconnected (%s)%s%s", p.name, pad_is(&p, is, sizeof is), *why ? "; SDL says: " : "", why);
+    rt_log("input: gamepad \"%s\" disconnected (%s)%s%s", pads[i].name, pad_is(&pads[i], is, sizeof is),
+           *why ? "; SDL says: " : "", why);
     plat_mutex_lock(&lock);
-    p = pads[i];   // place and used_ns are the readers'
+    Pad p = pads[i];
     // A gamepad that only stood in, unused, does not take the lost one's place in here either.
     if (p.place >= 0 && (!lost[p.place].waits || p.used_ns > lost[p.place].at))
         lost[p.place].waits = 1, lost[p.place].at = plat_now_ns(), lost[p.place].pad = p;
@@ -837,7 +837,8 @@ static void pad_sensors(Pad *p, int on) {
 // (TOTK_MOTION, live). Otherwise nothing is fed, and the six-axis sensor reads at rest.
 #define MOTION_NS 4000000u
 static void pads_motion(void) {
-    int from[INPUT_PLAYERS], owner[MAX_PADS], on = motion_wanted && input_motion_enabled();
+    int from[INPUT_PLAYERS], owner[MAX_PADS];
+    int on = __atomic_load_n(&motion_wanted, __ATOMIC_RELAXED) && input_motion_enabled();
     plat_mutex_lock(&lock);
     assign();
     memcpy(owner, pad_owner, sizeof owner);
@@ -904,7 +905,7 @@ static void pad_main(void *arg) {
     if (helper) atexit(pads_leave);
     test_pad_attach();
     uint64_t next_scan = 0, next_motion = 0, due = plat_now_ns();
-    while (!pad_quit) {
+    while (!__atomic_load_n(&pad_quit, __ATOMIC_RELAXED)) {
         step_begin("reading the Bluetooth helper", NULL);
         aod_nintendo_tick();
         step_end();
@@ -1278,9 +1279,11 @@ int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
 
 // ---- the connected devices, for the menu
 static int pad_family(const Pad *p) {
-    // SDL_GAMEPAD_TYPE_STEAM (a Steam Deck's own buttons, Steam Controllers, the HORIPAD for Steam): A at the bottom, as
-    // on an Xbox pad. The menu's binds_page.cpp and the launcher's gamepad.rs and controls.ts say the same.
-    return p->type == SDL_GAMEPAD_TYPE_XBOX360 || p->type == SDL_GAMEPAD_TYPE_XBOXONE || p->type == SDL_GAMEPAD_TYPE_STEAM
+    // SDL_GAMEPAD_TYPE_STEAM, which headers before SDL 3.4 lack: a Steam Deck's own buttons, Steam Controllers, the
+    // HORIPAD for Steam. A is at the bottom, as on an Xbox pad. The menu's binds_page.cpp and the launcher's gamepad.rs
+    // and controls.ts say the same.
+    enum { TYPE_STEAM = 12 };
+    return p->type == SDL_GAMEPAD_TYPE_XBOX360 || p->type == SDL_GAMEPAD_TYPE_XBOXONE || p->type == TYPE_STEAM
                ? PAD_FAMILY_XBOX
          : p->type == SDL_GAMEPAD_TYPE_PS3 || p->type == SDL_GAMEPAD_TYPE_PS4 || p->type == SDL_GAMEPAD_TYPE_PS5
                ? PAD_FAMILY_PLAYSTATION
