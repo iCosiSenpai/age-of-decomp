@@ -1648,6 +1648,8 @@ static void thr_link(RtThread *t) {   // holding G
 }
 
 static void thr_free(RtThread *t) {   // holding G; t has exited and its handle is closed
+    if (g_main == t) g_main = NULL;
+    if (g_render == t) g_render = NULL;
     for (RtThread **p = &g_all; *p; p = &(*p)->all)
         if (*p == t) {
             *p = t->all;
@@ -1659,14 +1661,17 @@ static void thr_free(RtThread *t) {   // holding G; t has exited and its handle 
     free(t);
 }
 
-// The end of every guest thread, on its own host context after the unwind: give the core up, signal the thread
-// object, free it if its handle is already closed. t is not touched after the unlock.
+// The end of every guest thread, on its own host context after the unwind: give the core up, signal the thread object,
+// free it if its handle is already closed. t is not touched after the unlock, by nobody: a thread that had asked t for
+// its core and lost it to a better one still has it as its target (core_kick, ap_try).
 static void thread_finish(RtThread *t) {
     if (t->base_fiber) plat_fiber_unself();
     t->base_fiber = NULL;
     tcur = NULL;
     lock();
     core_put(t);
+    for (RtThread *w = g_all; w; w = w->all)
+        if (w->target == t) w->target = NULL;
     acct(t, S_OFF);
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
