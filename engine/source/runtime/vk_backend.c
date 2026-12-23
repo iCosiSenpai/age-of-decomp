@@ -127,7 +127,7 @@ void vk_present_drain(void) {
 // The game's own picture, before ours is drawn over it, is looked at every LOOK_EVERY presents until one is not black: a
 // blit down to LOOK_W x LOOK_H, read once the graphics card is done with it. A cell stands for a few of its texels, and
 // each look takes others, so that a small loading sign on black is found too.
-enum { LOOK_W = 64, LOOK_H = 36, LOOK_EVERY = 30, LOOK_BLACK = 8 };   // LOOK_BLACK of 255: as dark as no light at all
+enum { LOOK_W = 64, LOOK_H = 36, LOOK_EVERY = 30, LOOK_BLACK = 8 };   // LOOK_BLACK of 255 looks black
 static struct {
     VkImage image;
     VkBuffer buffer;
@@ -286,13 +286,13 @@ static void picture_check(uint64_t frame) {
     if (!logged[why]++)
         rt_log("picture: %s. Since the last look %.1f s ago / since the start: drawn %llu / %llu, no shader %llu / %llu, "
                "shader or pipeline on its way %llu / %llu, no pipeline %llu / %llu, no memory %llu / %llu. Translator: %llu "
-               "started, %llu ended without an answer, %llu answers%s%s. %llu shaders translated, %llu failed; %llu pipelines "
+               "answers, %llu processes started, %llu gave none%s%s. %llu shaders translated, %llu failed; %llu pipelines "
                "built, %llu refused; %d memory pools without a GPU buffer; %llu pictures looked at%s; present %llu",
                black_says[why].why, (now - l.ms) / 1000.0, (unsigned long long)(n.drawn - l.drawn), (unsigned long long)n.drawn,
                (unsigned long long)(n.shader - l.shader), (unsigned long long)n.shader, (unsigned long long)(n.wait - l.wait),
                (unsigned long long)n.wait, (unsigned long long)(n.pipeline - l.pipeline), (unsigned long long)n.pipeline,
-               (unsigned long long)(n.memory - l.memory), (unsigned long long)n.memory, (unsigned long long)t.started,
-               (unsigned long long)t.lost, (unsigned long long)t.answers, t.why[0] ? ", the last one without: " : "", t.why,
+               (unsigned long long)(n.memory - l.memory), (unsigned long long)n.memory, (unsigned long long)t.answers,
+               (unsigned long long)t.started, (unsigned long long)t.lost, t.why[0] ? ", the last one: " : "", t.why,
                (unsigned long long)translated, (unsigned long long)gfx_shader_failures(),
                (unsigned long long)(p.graphics + p.compute), (unsigned long long)p.failures, n.pools,
                (unsigned long long)n.looked, n.seen ? ", then one that is not black" : ", all black", (unsigned long long)frame);

@@ -697,7 +697,7 @@ static void child_asked(Svc *v, uint32_t ms) {
     if (!v->limit_ms) v->late = 0;                         // a new request
     v->limit_ms = ms;
     if (ms) {
-        v->waited_ms = v->still_ms = 0;
+        if (!v->late) v->waited_ms = v->still_ms = 0;
         if (!S.watching) S.watching = plat_thread_spawn(watch_main, NULL, "xlate watch", 256 << 10) ? 1 : -1;
         plat_cond_signal(&S.asked);
     }

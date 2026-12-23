@@ -94,12 +94,16 @@ static void die(void) {
 }
 int main(void) {
     char p[1300];
+    FILE *f = NULL;
     snprintf(dir, sizeof dir, "%s", getenv("AOD_STAND_IN"));
     snprintf(p, sizeof p, "%s/starts/%d-%ld", dir, (int)pid(), (long)clock());
     put(p, "x", 1);
     read_mode();
     if (!strcmp(mode, "die")) die();
     if (!strcmp(mode, "hang-start")) hang(0);
+    snprintf(p, sizeof p, "%s/hung/first", dir);
+    if (!strcmp(mode, "hang-first") && !(f = fopen(p, "rb"))) put(p, "x", 1), hang(0);
+    if (f) fclose(f);
     if (!strcmp(mode, "slow-start")) work(number);
     if (!strcmp(mode, "noise")) fprintf(stderr, "ERROR: ld.so: object 'overlay.so' from LD_PRELOAD cannot be preloaded: ignored.\n");
     for (int answered = 0; fgets(line, sizeof line, stdin); answered++) {
@@ -111,7 +115,7 @@ int main(void) {
         }
         field("\"key\":\"", key), field("\"code\":\"", code), field("\"out\":\"", out), field("\"stage\":\"", stage);
         unsigned char b[3] = {0};
-        FILE *f = fopen(code, "rb");
+        f = fopen(code, "rb");
         if (f) { if (fread(b, 1, 3, f) != 3) b[0] = 0; fclose(f); }
         snprintf(p, sizeof p, "%s/asked/%d-%d-%d", dir, b[0], (int)pid(), answered);
         put(p, "x", 1);
@@ -315,6 +319,25 @@ static void hang(const char *how) {
     CHECK(play(0, 2, 15000, 1) == 2 && dispatch_until(0, 15000));
 }
 
+// A request larger than the pipe, to a process that never reads: the write waits, and ends with the process as a read does.
+static void hang_write(void) {
+    enum { BIG = 60000 };
+    static uint8_t big[BIG], ctl[CONTROL_SIZE];
+    uint32_t c1_off = 0x40, length = BIG;
+    memcpy(ctl, control, CONTROL_SIZE), memcpy(ctl + 0x700, &c1_off, 4), memcpy(ctl + 0x704, &length, 4);
+    big[0] = 200;
+    mode("hang-first");
+    uint64_t t0 = plat_now_ms();
+    CHECK(!gfx_shader_get(GFX_STAGE_CS, ctl, big, BIG, NULL, &answers));
+    CHECK(plat_now_ms() - t0 < 12000 && !hung());
+#if HAS_LIMITS
+    CHECK(lines("no answer in 3 s, and it did nothing at the end; asked for again in 0.3 s") == 1);   // the program was slow or stuck
+#endif
+    const GfxShader *g = NULL;
+    for (int i = 0; i < 2000 && !g; i++) plat_sleep_ms(5), g = gfx_shader_get(GFX_STAGE_CS, ctl, big, BIG, NULL, &answers);
+    CHECK(g && !lines("gives no answer"));
+}
+
 // A slow PC: it needs longer than its time, but it is at work. Nothing is lost, and no second process is started for it.
 static void slow(void) {
     mode("slow-start 4500");
@@ -488,6 +511,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "gone")) dead(1);
     else if (!strcmp(what, "hang") || !strcmp(what, "hang-start") || !strcmp(what, "spin")) hang(what);
     else if (!strcmp(what, "slow")) slow();
+    else if (!strcmp(what, "hang-write")) hang_write();
     else if (!strcmp(what, "die-on") || !strcmp(what, "hang-on")) guilty(what);
     else if (!strcmp(what, "die-idle")) restart(what);
     else if (!strcmp(what, "die-after")) restart("die-after 3");
@@ -549,6 +573,9 @@ class TranslatorLost(unittest.TestCase):
 
     def test_one_that_never_reads(self):
         self.case("hang-start")
+
+    def test_one_that_never_reads_a_large_request(self):
+        self.case("hang-write")
 
     def test_one_that_works_for_ever(self):
         self.case("spin")
