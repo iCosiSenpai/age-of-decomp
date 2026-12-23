@@ -314,7 +314,7 @@ static void hang(const char *how) {
 #endif
     for (int i = 0; i < 3000 && hung(); i++) plat_sleep_ms(5);
     CHECK(!hung());                                        // nobody asks meanwhile: the last one has had its time
-    CHECK(starts() <= 10);
+    CHECK(starts() <= 3 * 4 * 2);                          // three programs, four times each, two processes at most
     mode("good");
     CHECK(play(0, 2, 15000, 1) == 2 && dispatch_until(0, 15000));
 }
@@ -451,9 +451,9 @@ static void ready(void) {
     int before = starts();
     mode("die");
     gfx_shader_ready_start();
-    plat_sleep_ms(2000);
-    int n = starts() - before;
-    CHECK(n >= 1 && n <= 2);
+    for (int i = 0; i < 3000 && starts() - before < 2; i++) plat_sleep_ms(5);
+    plat_sleep_ms(1500);                                   // 0.4.5: one for each of up to nine programs
+    CHECK(starts() - before == 2);
 }
 
 // An outage while the translator kept for the waiting threads still runs: the workers may not use it, and do not wait for
@@ -490,8 +490,11 @@ int main(int argc, char **argv) {
     if (argc != 4) return 2;
     strcpy(folder, argv[1]), strcpy(xlate_exe, argv[2]), strcpy(real_exe, argv[2]);
     snprintf(cache_dir, sizeof cache_dir, "%s/cache", folder);
+    const char *what = argv[3];
 #if HAS_LIMITS
-    answer_ms = hello_ms = 3000, pause_ms[0] = 300, pause_ms[1] = 600, pause_ms[2] = 1200;
+    // Short where a process hangs; elsewhere no slow start of one may be taken for that.
+    answer_ms = hello_ms = strstr(what, "hang") || !strcmp(what, "spin") || !strcmp(what, "slow") ? 3000 : 15000;
+    pause_ms[0] = 300, pause_ms[1] = 600, pause_ms[2] = 1200;
 #endif
     paths_once.state = 2;                                  // no configuration lookup
     memset(xlate_id, 0x80, sizeof xlate_id);
@@ -506,7 +509,6 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 3; i++) memcpy(control + 0x748 + 4 * i, &local, 4);
     for (int i = 0; i < N + 20; i++) code[i][i < N ? CODE_SKIP : 0] = (uint8_t)(1 + i);
     answers.local[0] = answers.local[1] = answers.local[2] = 1;
-    const char *what = argv[3];
     if (!strcmp(what, "dead")) dead(0);
     else if (!strcmp(what, "gone")) dead(1);
     else if (!strcmp(what, "hang") || !strcmp(what, "hang-start") || !strcmp(what, "spin")) hang(what);
