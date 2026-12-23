@@ -150,8 +150,9 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 impl Launched {
     /// Waits for the game to end and returns its exit code (`None`: the system does not say). `opened` is called once, when
-    /// the game's window is there and in front; `stop` ends the game, for one that never gets that far. The end goes into
-    /// the game's log: a game that is ended from outside, or that Windows ends, writes nothing there itself (GitHub #149).
+    /// the game's window is there and has been brought to the front; `stop` ends the game, for one that never gets that
+    /// far. The end goes into the game's log: a game that is ended from outside, or that Windows ends, writes nothing there
+    /// itself (GitHub #149).
     pub fn wait(&mut self, stop: &AtomicBool, opened: impl FnOnce()) -> Option<i32> {
         let mut opened = Some(opened);
         let mut stopping = false;
