@@ -124,6 +124,10 @@ const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
 void gfx_shader_prefetched(const GfxShader *s, int soon);
 void gfx_shader_ahead_ready(const GfxShader *vs, const GfxShader *fs);   // a recorded draw's stages are (vk_pipeline.c)
 uint64_t gfx_shader_failures(void);                         // failed translations; feeds GfxStats.shader_failures
+// The translator's processes of this run, for vk_backend.c's check of the picture: started (or tried to), gone without an
+// answer, the shaders they answered for, and how often in a row none has answered (0: they do) with the last one's reason.
+typedef struct { uint64_t started, lost, answers; int down; char why[320]; } GfxTranslator;
+void gfx_shader_translator(GfxTranslator *t);
 // Reflection: parsed once per shader from the translator's .res.json and the SPIR-V before it enters the cache.
 enum { GFX_RES_UBO, GFX_RES_SSBO, GFX_RES_TEX, GFX_RES_IMG, GFX_RES_KINDS };
 // Version 1 requires guarded SSBOs to expose zero array elements when their address cannot be bound.

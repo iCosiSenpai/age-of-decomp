@@ -429,12 +429,18 @@ void plat_commit_in(const uint64_t *base, const uint64_t *size, int n, uint64_t 
 // locked or pinned memory, plus what the next frames touch again). No effect where unsupported.
 void plat_trim_working_set(void);
 
-// ---- child processes: a program with stdin and stdout piped to us (stderr discarded), no console window.
+// ---- child processes: a program with stdin and stdout piped to us, no console window. Its stderr comes with its stdout
+// (plat_child_read): what a program says before it ends is nowhere else.
 typedef struct PlatChild PlatChild;
 // Starts "exe" followed by arg (arg may be NULL). NULL on failure; *err (may be NULL) gets the OS error code.
 // Children start one at a time so none inherits another pipe ends.
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err);
 void plat_child_stop(PlatChild *c);                       // kills the child and frees c
+void plat_child_kill(PlatChild *c);                       // kills it only, from any thread: a read or a write that waits
+                                                          // for it returns, and plat_child_stop still frees c
+// 1 when the child ended by itself, waiting at most ms for it. *code: its exit code; on Linux 128 + the signal that
+// ended it. c stays valid.
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code);
 int plat_child_write(PlatChild *c, const void *data, size_t n);   // 1 when all n bytes were written
 long plat_child_read(PlatChild *c, void *buf, size_t cap);        // bytes read (at least 1); 0 or negative: pipe broke
 // The child's priority: PLAT_PRIO_BELOW_NORMAL, which it starts with on Windows, or PLAT_PRIO_NORMAL. No effect on

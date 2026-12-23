@@ -1734,9 +1734,8 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     }
     SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-    HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in_r, .hStdOutput = out_w,
-                       .hStdError = nul != INVALID_HANDLE_VALUE ? nul : out_w};
+                       .hStdError = out_w};
     PROCESS_INFORMATION pi;
     // Below normal: the shader translators work through a new scene's backlog on cores the game leaves idle, and
     // never take the CPU from its threads.
@@ -1744,7 +1743,6 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     DWORD e = GetLastError();
     CloseHandle(in_r);
     CloseHandle(out_w);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     ReleaseSRWLockExclusive(&spawn);
     if (!ok) {
         CloseHandle(in_w), CloseHandle(out_r);
@@ -1769,6 +1767,15 @@ void plat_child_stop(PlatChild *c) {
     TerminateProcess(c->proc, 1);
     CloseHandle(c->proc);
     free(c);
+}
+
+void plat_child_kill(PlatChild *c) { TerminateProcess(c->proc, 1); }   // its ends of the pipes go with it
+
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
+    DWORD e = 0;
+    if (WaitForSingleObject(c->proc, ms) != WAIT_OBJECT_0 || !GetExitCodeProcess(c->proc, &e)) return 0;
+    *code = e;
+    return 1;
 }
 
 void plat_child_priority(PlatChild *c, int prio) {

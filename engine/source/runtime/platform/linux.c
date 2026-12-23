@@ -1703,6 +1703,8 @@ struct PlatChild {
 
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     if (err) *err = 0;
+    // A write to a child that has ended fails (EPIPE), as on Windows; the signal that comes with it ended the game.
+    signal(SIGPIPE, SIG_IGN);
     int in[2], out[2];
     if (pipe2(in, O_CLOEXEC)) return NULL;
     if (pipe2(out, O_CLOEXEC)) {
@@ -1713,7 +1715,7 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, in[0], 0);
     posix_spawn_file_actions_adddup2(&fa, out[1], 1);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 2);
     char *argv[] = {(char *)exe, (char *)arg, NULL};
     pid_t pid;
     int e = posix_spawn(&pid, exe, &fa, NULL, argv, environ);
@@ -1745,9 +1747,22 @@ void plat_child_stop(PlatChild *c) {
     free(c);
 }
 
+void plat_child_kill(PlatChild *c) { kill(c->pid, SIGKILL); }
+
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
+    // WNOWAIT: the pid stays the child's until plat_child_stop, so that a plat_child_kill meanwhile meets no other process
+    for (uint64_t end = plat_now_ms() + ms;; plat_sleep_ms(1)) {
+        siginfo_t i = {0};
+        if (!waitid(P_PID, (id_t)c->pid, &i, WEXITED | WNOHANG | WNOWAIT) && i.si_pid) {
+            *code = i.si_code == CLD_EXITED ? (uint32_t)i.si_status : 128u + (uint32_t)i.si_status;
+            return 1;
+        }
+        if (plat_now_ms() >= end) return 0;
+    }
+}
+
 void plat_child_priority(PlatChild *c, int prio) { (void)c, (void)prio; }
 
-// A child that died makes the write fail with EPIPE; SIGPIPE is ignored for the process (main.c), as Windows has none.
 int plat_child_write(PlatChild *c, const void *data, size_t n) { return write_all(c->in, data, n); }
 
 long plat_child_read(PlatChild *c, void *buf, size_t cap) {
