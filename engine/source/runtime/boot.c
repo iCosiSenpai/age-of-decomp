@@ -376,12 +376,13 @@ void rt_frame_presented(const tex_t *t, const int crop[4], uint64_t n) {
     }
     if (progress_mode && (n == 1 || !(n % 120))) {
         GfxStats p = gfx_stats();
-        rt_log("HWAoI progress t=%.3f present=%llu texture=%dx%d crop=%d,%d,%d,%d shader=%llu lowering=%llu validation=%llu unimplemented=%llu skipped=%llu",
+        rt_log("HWAoI progress t=%.3f present=%llu texture=%dx%d crop=%d,%d,%d,%d shader=%llu lowering=%llu validation=%llu unimplemented=%llu skipped=%llu (no shader %llu, no pipeline %llu, no memory %llu) waiting=%llu",
                (kern_now_ns() - rt_guest_start_ns) / 1e9, (unsigned long long)n, t->d.width, t->d.height,
                crop ? crop[0] : 0, crop ? crop[1] : 0, crop ? crop[2] : 0, crop ? crop[3] : 0,
                (unsigned long long)gfx_shader_failures(), (unsigned long long)nvn2_lower_failures(),
                (unsigned long long)p.validation_errors, (unsigned long long)p.unimplemented,
-               (unsigned long long)p.draws_skipped);
+               (unsigned long long)p.draws_skipped, (unsigned long long)p.no_shader, (unsigned long long)p.no_pipeline,
+               (unsigned long long)p.no_memory, (unsigned long long)p.draws_waiting);
     }
     if (g_hwaoi_render_probe) {
         GfxStats progress = gfx_stats();

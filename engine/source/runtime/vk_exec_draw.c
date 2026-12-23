@@ -3407,8 +3407,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame.
     int oneshot = -1, skip = pipe_skip_mode();   // -1: not looked up
     if (vs_wait || fs_wait || gs_wait) {
-        if (!(oneshot = !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
-        if (!oneshot_wait_ms(ex)) return oneshot_skip_note(ex), perf_count(PERF_CNT_SHADER_SKIP), 0;   // budget spent
+        if (!(oneshot = !vk_exec_targets_recent(ex, skip >= 1)))
+            return vk_exec_frame.left_wait++, perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
+        if (!oneshot_wait_ms(ex))
+            return vk_exec_frame.left_wait++, oneshot_skip_note(ex), perf_count(PERF_CNT_SHADER_SKIP), 0;   // budget spent
         perf_count(PERF_CNT_ONESHOT_WAIT);
         uint64_t s0 = kern_now_ns();
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
@@ -3417,7 +3419,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         oneshot_spent(ex, kern_now_ns() - s0);
     }
     if (light_quad_fault_skip(ex, vs, fs)) return 0;
-    if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return 0;
+    if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return vk_exec_frame.left_shader++, 0;
     if (!geometry_feedback_safe(ex, vs, gs)) return 0;
     g_tjit = vk_temporal_draw(ex, fs, count);   // may run FSR here (the pass is ended and begun again)
     uint64_t fb_restarts = vk_exec_frame.fb_restarts;   // for the draw crumb: did feedback_prepare restart the pass
@@ -3496,8 +3498,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
                (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, waited / 1e6, why,
                pending ? ", skipped after all" : "", count, ex->pass_w, ex->pass_h, tg);
     }
-    if (pending) return 0;   // a background worker is building it: the draw is skipped until it is ready
-    if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+    if (pending) return vk_exec_frame.left_wait++, 0;   // a background worker is building it: the draw is skipped until it is ready
+    if (!p || !info)
+        return vk_exec_frame.left_pipe++,
+               warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
     draw_storage_writes = pipeline_storage_writes(info);
     uint32_t cache_streams = 0;
     if (RT_TARGET_HWAOI && !want_gs && !draw_storage_writes && vk_vertex_cache_active()) {
@@ -3638,10 +3642,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return;
-    vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
-    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
+    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return vk_exec_left_memory(), warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
     if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
@@ -3658,7 +3661,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
         VK_MEM_USE(sp, bytes);
-        if (!sp.buffer) return;
+        if (!sp.buffer) return vk_exec_left_memory();
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
@@ -3666,6 +3669,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
+    vk_exec_frame.draws++;
     ex->recorded++;
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
@@ -3694,11 +3698,10 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDEX, "indirect draw with index type %d: skipped", d->itype);
     VkMemSpan ib, ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndexedIndirectCommand), &ip) || ip.offset % 4)
-        return warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
+        return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
     if (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4))
-        return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
+        return vk_exec_left_memory(), warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
-    vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
     // The count is the GPU's, but the indices end with the game's index buffer at the latest. Up to 0.4.3 the count was
     // guessed from the arguments' guest copy alone: 3.7 GB on a 4 GB card (GitHub #102), and on an RX 6750 XT 1.3 to 2
@@ -3706,7 +3709,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     uint64_t reach = nvn_buffer_reach(d->ibuf);
     if (reach && reach <= ib.avail) VK_MEM_USE(ib, reach);
     else VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
-    if (!ip.buffer || !ib.buffer) return;
+    if (!ip.buffer || !ib.buffer) return vk_exec_left_memory();
+    vk_exec_frame.draws++;
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;
@@ -3923,7 +3927,7 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
         ip.avail < sizeof(VkDrawIndirectCommand) || (ip.offset & 3) || ip.offset > UINT64_MAX - sizeof(VkDrawIndirectCommand))
         rt_fatal("vk: array indirect arguments at %#llx are not backed or not aligned", (unsigned long long)d->ind);
     VK_MEM_USE(ip, sizeof(VkDrawIndirectCommand));
-    if (!ip.buffer) return;
+    if (!ip.buffer) return vk_exec_left_memory();
     if (!indirect_batch_on() || !indirect_can_stay_in_pass(ex, d->ind, sizeof(VkDrawIndirectCommand)))
         vk_exec_barrier(ex); // producers and mirror uploads precede indirect-command reads
     else __atomic_fetch_add(&vk_exec_frame.indirect_batches, 1, __ATOMIC_RELAXED);
@@ -3980,7 +3984,7 @@ static unsigned cs_test(VkExec *ex) {
 static VkPipeline compute_ready(VkExec *ex, const GfxShader **cs, const VkPipeInfo **info) {
     int present;
     *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);
-    if (!*cs) return VK_NULL_HANDLE;
+    if (!*cs) return vk_exec_frame.left_shader += present != 0, VK_NULL_HANDLE;
     unsigned test = cs_test(ex);
     if (test & VK_CS_TEST_SKIP) {
         warn_once(W_CS_TEST_SKIP, "CS_TEST: dispatches of the chosen compute stages are left out (CS_TEST_MODE=skip)");
@@ -3992,6 +3996,7 @@ static VkPipeline compute_ready(VkExec *ex, const GfxShader **cs, const VkPipeIn
     }
     VkPipeline p = vk_pipeline_compute(*cs, info);
     if (!p || !*info) {
+        vk_exec_frame.left_pipe++;
         warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
         return VK_NULL_HANDLE;
     }
@@ -4034,7 +4039,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
     VkMemSpan ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDispatchIndirectCommand), &ip) || ip.offset % 4)
-        return warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);
+        return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);
     cb_res(ex);
     dummies_init();
     const VkPipeInfo *info = NULL;
@@ -4043,7 +4048,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     if (!p) return;
     vk_exec_barrier(ex);
     VK_MEM_USE(ip, sizeof(VkDispatchIndirectCommand));
-    if (!ip.buffer) return;
+    if (!ip.buffer) return vk_exec_left_memory();
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     c0_dim[0] = c0_dim[1] = c0_dim[2] = 0;
     c0_lay_set(ex, cs);

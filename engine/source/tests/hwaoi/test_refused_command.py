@@ -69,6 +69,7 @@ def replay_source():
     chunk = between(scratch, "        VmaAllocationInfo info;", "        r->nchunks++;\n    }\n    *buf = c->buf;")
     return HEAD + r"""
 unsigned rt_trace;
+VkExecFrame vk_exec_frame;
 static _Thread_local int x_here = 1;
 static int runs_again;
 int twin_dispatch;

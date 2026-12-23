@@ -39,6 +39,7 @@ def source(mutation=None):
 #define VK_MEM_USE(s, n) do { (void)(n); used++; (s).buffer=(VkBuffer)(uintptr_t)0x2222; } while(0)
 #define VK_MEM_BOUND(s, n) do { (void)(n); bound++; } while(0)
 VkExecFrame vk_exec_frame;
+int vk_exec_leave_out(void){return 0;}
 static int gpu_quads_draw(VkExec *ex,const p_draw_ind *d){(void)ex;(void)d;return 0;}
 static unsigned used,bound,barriers,reads,prepares,draws,indexed,notes,counts;
 static unsigned expected_barriers=1;

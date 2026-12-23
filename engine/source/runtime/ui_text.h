@@ -26,6 +26,9 @@ typedef enum {
     UI_MENU_NOTICE_CLOSED,
     UI_MENU_NOTICE_RETRY,        // %s = UI_MENU_NOTICE_KEYS or the gamepad's Minus + Plus
     UI_MENU_NOTICE_KEYS,
+    // No picture (vk_backend.c picture_check): what is wrong and, under it, what the player can do
+    UI_MENU_BLACK_TRANSLATOR, UI_MENU_BLACK_TRANSLATOR_DO, UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO,
+    UI_MENU_BLACK_MEMORY, UI_MENU_BLACK, UI_MENU_BLACK_REPORT,   // REPORT names the menu's page and its button
     UI_MENU_VERSION,          // Project title and compiler version, beside the title
     UI_MENU_PAGE_SCREEN, UI_MENU_PAGE_GAME, UI_MENU_PAGE_SOUND, UI_MENU_PAGE_CONTROLS, UI_MENU_PAGE_MENU,
     UI_MENU_PAGE_ADVANCED,

@@ -166,8 +166,15 @@ typedef struct {
                                                                // transitions
     uint64_t indirect_batches;          // full pass breaks avoided for proven read-only indirect draws
     uint64_t quads_gpu, quads_cpu;       // GPU conversion versus ordered CPU argument fallback
+    // Draws and dispatches of the game left out: their shader could not be made, it or the pipeline is on its way, the
+    // pipeline could not be created, no memory for what they read. Those the game leaves out itself (rendering off, an
+    // empty scissor) are in none, nor in draws.
+    uint64_t left_shader, left_wait, left_pipe, left_memory;
 } VkExecFrame;
 extern VkExecFrame vk_exec_frame;
+void vk_exec_totals(VkExecFrame *out);                         // since the start, whatever TOTK_TRACE=gfx has reset
+// Left out for want of memory, unless the replay frees some and runs the command again (vk_exec.c give_back).
+static inline void vk_exec_left_memory(void) { if (!vk_exec_leave_out()) vk_exec_frame.left_memory++; }
 void vk_exec_frame_written(const tex_t *t);                    // vk_texture_gpu_written: t rendered or copied into
 uint64_t vk_exec_recording_fence(void);                        // fence of the submission this thread records, else 0
 void vk_exec_frame_log(const tex_t *presented, uint64_t frame);

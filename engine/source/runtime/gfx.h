@@ -195,8 +195,10 @@ void nvn_procs_register(void);                             // hostfn_register ev
 uint64_t nvn_proc_address(const char *name);               // synthetic host address of a proc, 0 for an unknown name
 
 // ---- statistics and frames (nvn_api_*.c, vk_*.c; boot.c prints them)
+// draws_skipped: draws and dispatches lost, by why: no_shader, no_pipeline and no_memory together. draws_waiting: those
+// whose shader or pipeline was still on its way (vk_exec.h VkExecFrame).
 typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, validation_errors, shader_failures,
-                 draws_skipped; } GfxStats;
+                 draws_skipped, no_shader, no_pipeline, no_memory, draws_waiting; } GfxStats;
 GfxStats gfx_stats(void);
 void rt_frame_presented(const tex_t *t, const int crop[4], uint64_t n); // boot.c: capture the displayed region
                                                            // (saves --shot first through read_texels)

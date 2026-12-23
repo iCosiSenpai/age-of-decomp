@@ -21,6 +21,10 @@ GfxStats gfx_stats(void) {
     s.validation_errors = __atomic_load_n(&gfx_counters.validation_errors, __ATOMIC_RELAXED);
     s.shader_failures = __atomic_load_n(&gfx_counters.shader_failures, __ATOMIC_RELAXED);
     s.draws_skipped = __atomic_load_n(&gfx_counters.draws_skipped, __ATOMIC_RELAXED);
+    s.no_shader = __atomic_load_n(&gfx_counters.no_shader, __ATOMIC_RELAXED);
+    s.no_pipeline = __atomic_load_n(&gfx_counters.no_pipeline, __ATOMIC_RELAXED);
+    s.no_memory = __atomic_load_n(&gfx_counters.no_memory, __ATOMIC_RELAXED);
+    s.draws_waiting = __atomic_load_n(&gfx_counters.draws_waiting, __ATOMIC_RELAXED);
     return s;
 }
 
