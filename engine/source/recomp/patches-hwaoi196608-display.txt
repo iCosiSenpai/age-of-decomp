@@ -409,9 +409,18 @@ site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6
 # two halves of the effect that turns a page (pic_downside, pic_upside, whose children follow them) get the canvas's
 # width. The copy and the shade have names other layouts use too (a character panel's mask, the page effect's own copy):
 # they count only under NULL_top. A pane of 1500 or less keeps its width. x9..x14 and v22..v26 are free there.
-# Page +0x900: sixteen names, +0x940 four more that need +0x950 as their parent's, +0x960 canvas width / 1920. Flag-free.
+# The same for the pictures behind the map's menus: the stars, a facility's blurred picture, and a shop's, which is not
+# blurred and would show that it was stretched: it is enlarged in y as well (s21), so that it covers the canvas.
+# The strip behind the abilities' list (WIN_list_base_two) is drawn by a render target as wide as the 16:9 screen, 1920x220
+# (RT_rendertarget_base, the only one of that size), which cut it off there. Where the layout's factory (main+ae5ff8's
+# case of that class) keeps the width of the target it is about to make, in w24, that one gets the canvas's
+# (main+ae64d8; x8, x9 and x11 are free, a call just returned). Being wider, it is no parked pane for hwaoi_wide_parked,
+# which had moved it by half the extra width.
+# Page +0x900: sixteen names, +0x940 four more that need +0x950 as their parent's, +0x960 {canvas width / 1920, the
+# strip's size as width | height << 16, the extra width, the name of the picture enlarged both ways}. Flag-free.
 set hwaoi_wide_menu TOTK_WIDE_MENU 1
-site hwaoi_wide_menu main 00affca4 f9001917 @page:x11 9124016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ed9 4eb91f18 ad416979 6eb98ed9 6eba8eda 4eb91f18 4eba1f18 ad426979 6eb98ed9 6eba8efa 4e3a1f39 4eb91f18 6eb0ab18 7941e26c 5280bb8d 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 bd406179 1e2e101a 2e7a1f38 1e3808c6 f9001917
+site hwaoi_wide_menu main 00ae64d8 b81b03b8 2a194308 @page:x11 b9496569 4a090108 5ac01108 53057d08 b9496969 1b096118 b81b03b8
+site hwaoi_wide_menu main 00affca4 f9001917 @page:x11 9124016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ed9 4eb91f18 ad416979 6eb98ed9 6eba8eda 4eb91f18 4eba1f18 ad426979 6eb98ed9 6eba8efa 4e3a1f39 4eb91f18 6eb0ab18 7941e26c 5280bb8d 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 bd406179 1e2e101a 2e7a1f38 1e3808c6 b9406d6e b940c26d 4a0d01ce 5ac011ce 53057dce 4b0e03ee 0a0c01ce 1e2701d8 1e2e1019 bd40617a 2e791f58 1e380ab5 f9001917
 
 # What counts as on the screen for a marker (set hwaoi_wide_onscreen; Age of Decomp, GitHub #104). The game places its
 # markers (the map's pointer to a mission on another layer, the markers of a battle) in a screen of 1920x1080 whose x

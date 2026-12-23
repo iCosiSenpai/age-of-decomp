@@ -289,7 +289,8 @@ static void wide_cull_page(uint8_t *page, const unsigned out[2]) {
 // the menus keep past the edges of a 16:9 screen move out by half the canvas's extra width. Set hwaoi_wide_fade (GitHub
 // #103), page +0x770: the pane the game fades to black with gets the canvas's width. Set hwaoi_wide_frame (GitHub #104),
 // page +0x780 and +0x8c0: the world map's frame and the preparations' bars stand at the canvas's edges. Set hwaoi_wide_cover (GitHub #104), page +0x788: the
-// map is left out behind a full-screen picture. A pane is known by its name hash. Set hwaoi_wide_onscreen (GitHub
+// map is left out behind a full-screen picture. Set hwaoi_wide_menu (GitHub #139), page +0x900: what the menus show
+// behind themselves, their bars and the abilities' strip. A pane is known by its name hash. Set hwaoi_wide_onscreen (GitHub
 // #104) takes dx from there: what lies that far past the 16:9 screen counts as on the screen. All are off at 16:9.
 static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
     struct { float dx, edge, steep, unused; uint64_t target_class, unused2; uint32_t fade, width; float same, wide; }
@@ -316,13 +317,16 @@ static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
                  {0x77ef0219u, 0x77ef0219u, 0x77ef0219u, 0x77ef0219u}};   // PIC_cmn_bg_gra_l
     memcpy(page + 0x8c0, &ready, sizeof ready);
     // What a menu that opens over the game shows behind itself, and its bars (GitHub #139). Names of 0 are free places.
-    struct { uint32_t part[16], under[4], parent[4]; float wide, unused[3]; }
+    struct { uint32_t part[16], under[4], parent[4]; float wide; uint32_t strip, extra, cover; }
         menu = {{0x9aad57aeu, 0x5000b3cbu,               // BLUR_capture, PIC_ktglkids_scl_capture_plane_full_rgba8_2
                  0x88d67aceu, 0x96eda447u,               // pic_downside, pic_upside
-                 0xa1a24e7bu, 0x0f153deau},              // PIC_base_tabmenu, PIC_base_keyguide
+                 0xa1a24e7bu, 0x0f153deau,               // PIC_base_tabmenu, PIC_base_keyguide
+                 0xa58f3329u, 0xf239e583u,               // PIC_bg_star, PIC_bg_star_eff
+                 0x291e13b0u, 0x900306d6u,               // BLUR_still_facilities, PIC_ext_still_facilities_shop
+                 0x33e289acu},                           // PIC_rendertarget_base
                 {0x2a8c059eu, 0x1e5d24b0u, 0x2a8c059eu, 0x1e5d24b0u},   // PIC_ktglkids_scl_capture_plane_full_rgba8, PIC_cmn_parts
                 {0x8755109du, 0x8755109du, 0x8755109du, 0x8755109du},   // NULL_top
-                (float)canvas_w / 1920.0f, {0.0f, 0.0f, 0.0f}};
+                (float)canvas_w / 1920.0f, 1920u | 220u << 16, canvas_w - 1920u, 0x900306d6u};
     memcpy(page + 0x900, &menu, sizeof menu);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));

@@ -124,6 +124,8 @@ class A64:
                 shift = int(args[2][5:]) if len(args) > 2 else 0
                 part = int(args[1][1:], 0)
                 self.put(args[0], self.reg(args[0]) & ~(0xffff << shift) | part << shift)
+            elif op == "madd":
+                self.put(args[0], self.reg(args[1]) * self.reg(args[2]) + self.reg(args[3]))
             elif op == "nop":
                 pass
             elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
@@ -876,13 +878,14 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(len(hashes), 8 + 4)
         struct.pack_into("<8I4f4I", page, 0x8c0, *hashes[:8], (canvas_w / 2 - 168) / 792, (canvas_w / 2 - 360) / 600,
                          0.0, 0.0, *hashes[8:])
-        self.assertIn("struct { uint32_t part[16], under[4], parent[4]; float wide, unused[3]; }", body)
-        self.assertIn("(float)canvas_w / 1920.0f, {0.0f, 0.0f, 0.0f}};", body)
+        self.assertIn("struct { uint32_t part[16], under[4], parent[4]; float wide; uint32_t strip, extra, cover; }", body)
+        self.assertIn("(float)canvas_w / 1920.0f, 1920u | 220u << 16, canvas_w - 1920u, 0x900306d6u};", body)
         self.assertIn("memcpy(page + 0x900, &menu, sizeof menu);", body)
         block = re.sub(r"//.*", "", body[body.index(" menu = {"):body.index("memcpy(page + 0x900")])
         lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:3]]
         self.assertTrue(len(lists[0]) <= 16 and 0 not in lists[0] and [len(names) for names in lists[1:]] == [4, 4])
-        struct.pack_into("<24If", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920)
+        struct.pack_into("<24If3I", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920,
+                         1920 | 220 << 16, canvas_w - 1920, 0x900306d6)
         return page, frames
 
     def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
@@ -907,7 +910,8 @@ class DisplaySettingsTests(unittest.TestCase):
            "PIC_ktglkids_scl_capture_plane_full_rgba8": 0x2a8c059e, "PIC_ktglkids_scl_capture_plane_full_rgba8_2": 0x5000b3cb,
            "PIC_cmn_parts": 0x1e5d24b0, "PIC_base_tabmenu": 0xa1a24e7b, "PIC_base_keyguide": 0x0f153dea,
            "pic_downside": 0x88d67ace, "pic_upside": 0x96eda447, "NULL_mask": 0x3e38929c, "NULL_keyguide": 0x9877416b,
-           "NULL_all": 0x11896829}
+           "NULL_all": 0x11896829, "PIC_bg_star": 0xa58f3329, "PIC_bg_star_eff": 0xf239e583, "BLUR_still_facilities": 0x291e13b0,
+           "PIC_rendertarget_base": 0x33e289ac}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -981,8 +985,9 @@ class DisplaySettingsTests(unittest.TestCase):
 
     def test_a_menus_background_and_bars_fill_a_wider_canvas(self):
         """hwaoi_wide_menu (GitHub #139): the copy of the last picture a menu shows blurred behind itself, its shade, the
-        bars above and below and the effect that turns a page get the canvas's width; panes of other layouts with the
-        same names, narrower ones and everything else keep theirs."""
+        bars above and below, the effect that turns a page and the pictures behind the map's menus get the canvas's
+        width, a shop's its height too; panes of other layouts with the same names, narrower ones and everything else
+        keep theirs."""
         _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca4, 0xf9001917)
         self.assertEqual(words[-1], "str x23, [x8, #0x30]")       # the original instruction stays
         patches_c = (ROOT / "runtime/patches.c").read_text(encoding="utf-8")
@@ -994,16 +999,20 @@ class DisplaySettingsTests(unittest.TestCase):
                        self.PANE: self.pane(self.MAP.get(name, 0x12345678), self.PARENT if parent else None, width=units),
                        self.MATRIX: matrix},
                       {8: self.MATRIX, 11: self.PAGE, 19: self.PANE, 23: 0x3f800000},
-                      {6: struct.pack("<f", scale).ljust(16, b"\0")})
+                      {6: struct.pack("<f", scale).ljust(16, b"\0"), 21: struct.pack("<f", 0.75).ljust(16, b"\0")})
             cpu.run(words)
             self.assertEqual((cpu.x[8], cpu.x[19], cpu.x[23]), (self.MATRIX, self.PANE, 0x3f800000))
             self.assertEqual(matrix[0x30:0x38], struct.pack("<Q", 0x3f800000))
-            return struct.unpack("<f", cpu.v[6][:4])[0]
+            wide, high = (struct.unpack("<f", cpu.v[r][:4])[0] for r in (6, 21))
+            self.assertAlmostEqual(high, 0.75 * (wide / scale if name == "shop" else 1.0), places=5)
+            return wide
         capture = "PIC_ktglkids_scl_capture_plane_full_rgba8"
         for canvas in (2560, 2580, 2592, 3840):
             for name, parent in ((capture, "NULL_top"), ("BLUR_capture", "NULL_top"), ("PIC_cmn_parts", "NULL_top"),
                                  (capture + "_2", "NULL_top"), ("PIC_base_tabmenu", "NULL_all"),
-                                 ("PIC_base_keyguide", "NULL_keyguide"), ("pic_downside", "NULL_top"), ("pic_upside", "NULL_top")):
+                                 ("PIC_base_keyguide", "NULL_keyguide"), ("pic_downside", "NULL_top"), ("pic_upside", "NULL_top"),
+                                 ("PIC_bg_star", "NULL_all"), ("PIC_bg_star_eff", "NULL_all"), ("BLUR_still_facilities", None),
+                                 ("shop", "NULL_all"), ("PIC_rendertarget_base", "NULL_all")):
                 self.assertAlmostEqual(width(name, parent, canvas) * 1920, canvas, places=3)
                 self.assertAlmostEqual(width(name, parent, canvas, scale=0.5) * 1920, canvas / 2, places=3)
                 self.assertEqual(width(name, parent, canvas, units=560), 1.0)
@@ -1013,6 +1022,27 @@ class DisplaySettingsTests(unittest.TestCase):
                                  ("NULL_top", "NULL_root")):
                 self.assertEqual(width(name, parent, canvas), 1.0)
         self.assertEqual(width("BLUR_capture", "NULL_top", 1920), 1.0)
+
+    def test_the_abilities_strip_has_a_target_as_wide_as_the_canvas(self):
+        """hwaoi_wide_menu (GitHub #139): the layout factory's width of a render target, kept at main+ae64d8 for its texture
+        and its pane, is the canvas's for the one of 1920x220, the strip behind the abilities' list. hwaoi_wide_parked then
+        no longer takes it for a pane parked left of the screen, which had moved the strip."""
+        _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xae64d8, 0xb81b03b8)
+        self.assertEqual(words[-1], "stur w24, [x29, #-0x50]")   # the original instruction stays
+
+        def kept(width, height, canvas):
+            FRAME = 0x60000
+            frame = bytearray(0x100)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], FRAME: frame},
+                      {11: self.PAGE, 24: width, 25: height, 29: FRAME + 0x100})
+            cpu.run([*words[:-1], "str w24, [x29, #-0x50]"])
+            self.assertEqual(cpu.x[25], height)
+            return struct.unpack_from("<I", frame, 0xb0)[0]
+        for canvas in (2560, 2580, 2592, 3840):
+            self.assertEqual(kept(1920, 220, canvas), canvas)
+            for size in ((1920, 200), (1920, 320), (1740, 200), (1764, 892), (220, 1920), (560, 760)):   # others in the game
+                self.assertEqual(kept(*size, canvas), size[0])
+        self.assertEqual(kept(1920, 220, 1920), 1920)
 
     def test_a_marker_counts_as_on_the_screen_up_to_the_canvass_edges(self):
         """hwaoi_wide_onscreen (GitHub #104): the two bounds of x a marker's place is compared with move out by half the
