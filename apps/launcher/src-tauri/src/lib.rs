@@ -388,7 +388,8 @@ fn play(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()> {
     std::thread::spawn(move || {
         let end = play_to_the_end(&handle);
         let app = handle.state::<App>();
-        let after = after_the_game(end.is_some(), app.cfg.lock().unwrap().ui.close_on_play || app.leaving.load(Ordering::SeqCst));
+        let closes = app.cfg.lock().unwrap().ui.close_on_play || app.leaving.load(Ordering::SeqCst);
+        let after = after_the_game(end.is_some(), app.stop.load(Ordering::SeqCst), closes);
         tell(&handle, |play| *play = Play { end, ..Play::default() });
         match after {
             After::Close => handle.exit(0),
@@ -404,9 +405,10 @@ enum After { Close, Show, Stay }
 
 /// What the launcher does when the game has ended: never anything before that. It stays with the game, out of sight when
 /// it is to close: it brings the game's window to the front, starts the game again for the in-game Restart, and says why
-/// a game ended that the player did not close.
-fn after_the_game(something_to_say: bool, closes: bool) -> After {
-    match (something_to_say, closes) {
+/// a game ended that the player did not close. Nor does it close on a player who pressed Stop here, which also ends a
+/// start before there is a game (AMD's files are on their way).
+fn after_the_game(something_to_say: bool, stopped: bool, closes: bool) -> After {
+    match (something_to_say || stopped, closes) {
         (true, _) => After::Show,
         (false, true) => After::Close,
         (false, false) => After::Stay,
@@ -717,10 +719,11 @@ mod tests {
     #[test]
     fn the_launcher_closes_only_after_a_game_the_player_closed() {
         for closes in [true, false] {
-            assert_eq!(after_the_game(true, closes), After::Show);
+            assert_eq!(after_the_game(true, false, closes), After::Show);
+            assert_eq!(after_the_game(false, true, closes), After::Show, "Stop, before there was a game to say something of");
         }
-        assert_eq!(after_the_game(false, true), After::Close);
-        assert_eq!(after_the_game(false, false), After::Stay);
+        assert_eq!(after_the_game(false, false, true), After::Close);
+        assert_eq!(after_the_game(false, false, false), After::Stay);
     }
 
     /// With AOD_TEST_ENGINE=<a staged engine bundle>: its Bluetooth helper has ended when `stop_pads` returns, so the
