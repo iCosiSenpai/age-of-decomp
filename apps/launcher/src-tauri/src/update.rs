@@ -121,7 +121,7 @@ fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMu
     let mut count = 0u64;
     let mut buffer = [0u8; 65536];
     loop {
-        let n = response.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = response.read(&mut buffer).map_err(|_| NOT_WHOLE)?;
         if n == 0 { break; }
         count += n as u64;
         if count > asset.size { return Err(NOT_WHOLE.into()); }
@@ -293,7 +293,7 @@ fn swap(stage: &Path, destination: &Path, patience: Duration) -> Result<(), Stri
     let stuck = back.filter(|(from, to)| rename(from, to, until).is_err()).count();
     if stuck > 0 {
         return Err(format!("The update stopped half way ({error}). Download Age of Decomp again and extract it over this folder: \
-                            your game, settings and saves stay. The version you had is in {}.", backup.display()));
+                            your game, settings and saves stay. The version you had is in {}.", crate::paths::plain(backup).display()));
     }
     let _ = fs::remove_dir_all(new);
     let _ = fs::remove_dir(backup);
