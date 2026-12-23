@@ -691,6 +691,7 @@ static void leave_well(void) {
 // For test_controls_mirror.py, which gives the launcher's controls.ts the same: "<player 1's device> <player 2's>
 // <GUID>..." a line in, "<the keyboard's player> <each pad's>..." a line out; then every SDL type's family.
 static void mirror(void) {
+#ifndef OLD_INPUT
     char line[1024];
     state = 1;   // no thread and no SDL: the list is the line's
     while (fgets(line, sizeof line, stdin)) {
@@ -718,6 +719,7 @@ static void mirror(void) {
         printf("type %d %d\n", t, pad_family(&p));
 #endif
     }
+#endif
 }
 
 int main(int argc, char **argv) {
