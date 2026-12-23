@@ -215,7 +215,12 @@ def local_output(path, kind):
 
 def save_json(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    pending = path.with_name(path.name + ".part")   # whole on the disk before it has its name: a power cut leaves no half
+    with pending.open("w", encoding="utf-8") as stream:
+        stream.write(json.dumps(content, ensure_ascii=False, indent=2) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    pending.replace(path)
 
 
 def run(command, **kwargs):
@@ -447,6 +452,7 @@ def build_parser():
     romfs.add_argument("--nup", type=Path, required=True)
     romfs.add_argument("--update-nup", type=Path, help="separate update NUP for a base-only game NUP (optional)")
     romfs.add_argument("--out", type=Path, default=ROOT / "work/game/romfs")
+    romfs.add_argument("--reserve-gib", type=int, default=8, help="space to leave free beside the cache for the next steps")
     gen = sub.add_parser("generate", help="Run the generator with verified HWAoI inputs and optional fork profiles")
     gen.add_argument("--out", type=Path, default=DEFAULT_GENERATED)
     gen.add_argument("--limit", type=int, default=256, help="Functions per module; 0 explicitly requests all")
@@ -501,7 +507,7 @@ def dispatch(args):
             report = launch_interactive(args, identity)
         elif args.action == "prepare-romfs":
             from hwaoi_romfs import prepare
-            report = prepare(args.nup, local_output(args.out, "game"), identity, update_path=args.update_nup)
+            report = prepare(args.nup, local_output(args.out, "game"), identity, args.reserve_gib << 30, args.update_nup)
         elif args.action == "audit":
             report = audit(args.exefs, identity)
             destination = local_output(args.report, "reports")

@@ -310,6 +310,14 @@ def stale_engine_files(engine: Path) -> list[str]:
             if name != "VERSION" and staged.get(f"source/{name}") != engine_tool.sha256(engine_tool.ENGINE / name)] + gone
 
 
+def marked_programs(engine: Path) -> list[str]:
+    """The bundle's .NET programs that would not start on a Windows 10 without later updates (engine.py cet_marked)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import engine as engine_tool
+
+    return engine_tool.cet_programs(engine)
+
+
 def release_info(allow_dirty: bool, engine: Path) -> dict:
     def git(*args):
         return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
@@ -361,6 +369,10 @@ def cmd_windows(a) -> None:
     shutil.copy2(cli, out / "aod-cli.exe")
     shutil.copytree(engine, out / "engine")
     print(f"engine: {verify_engine(out / 'engine')} files match bundle.json")
+    marked = marked_programs(out / "engine")
+    if marked:
+        sys.exit(f"marked for shadow stacks, which .NET cannot use on every Windows 10: {', '.join(marked)}; build the "
+                 "translator and stage the engine again")
     cmd_manifest(a)
     shutil.copy2(MANIFEST, out / "recomplauncher.json")
     shutil.copy2(ROOT / "LICENSE", out / "LICENSE.txt")

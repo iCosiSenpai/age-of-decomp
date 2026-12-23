@@ -263,7 +263,10 @@ def build(args):
                 and "--probe-hwaoi-ir-banks" in (project / "Program.cs").read_text(encoding="utf-8"),
                 "fork patch files missing after apply")
     publish = workspace / "publish"
-    properties = ["-p:PublishAot=false", "-p:SelfContained=true", "-p:UseAppHost=true",
+    # CETCompat (Age of Decomp): .NET marks its program for the processor's shadow stacks, and on a Windows 10 without
+    # the updates that .NET 10 needs for them the program then ends at once ("Your Windows doesn't fully support CET"):
+    # no shader was translated and the picture stayed black. Without the mark it runs there as everywhere.
+    properties = ["-p:PublishAot=false", "-p:SelfContained=true", "-p:UseAppHost=true", "-p:CETCompat=false",
                   "-p:InvariantGlobalization=true", "-p:GeneratePackageOnBuild=false",
                   "-p:NuGetAudit=false", f"-p:RyuSrc={source}", f"-p:RestoreFallbackFolders={fallback.as_posix()}"]
     # Offline first: use already cached, version-matched NuGet packages. --online

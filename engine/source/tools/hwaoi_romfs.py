@@ -187,8 +187,11 @@ def prepare(nup_path, output, expected, reserve_bytes=8 << 30, update_path=None)
         cached = lambda a, m: a is not archive or m.codec == 1
         unique = {(id(a), m.offset, m.stored_size, m.sha256): m for _, a, m in files if cached(a, m)}
         estimated = sum((m.size + 15) & ~15 for m in unique.values())
-        require(shutil.disk_usage(output.parent).free >= estimated + reserve_bytes,
-                f"RomFS cache needs {estimated} bytes plus {reserve_bytes} bytes free headroom")
+        free = shutil.disk_usage(output.parent).free
+        require(free >= estimated + reserve_bytes,
+                f"The game's resources take {estimated / 2**30:.1f} GB on the game folder's drive and the next steps "
+                f"{reserve_bytes / 2**30:.0f} GB more, and only {free / 2**30:.1f} GB are free. Free some space and "
+                "start the setup again.")
         output.mkdir()
         marker = output / "preparation.json"
         marker.write_text(json.dumps({"status": "incomplete", "source": str(archive.path)}), encoding="utf-8")

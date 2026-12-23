@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -847,6 +848,34 @@ def cmd_toolchain(_args) -> None:
     toolchain_windows() if WIN else toolchain_linux()
 
 
+def cet_marked(path: Path) -> bool:
+    """Whether a Windows program is marked for the processor's shadow stacks (IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT in
+    its debug entry 20). .NET marks its programs so by default, and a marked .NET 10 program ends at its start ("Your
+    Windows doesn't fully support CET") on a processor with shadow stacks whose Windows 10 lacks later updates."""
+    data = path.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else len(data)
+    if data[pe:pe + 4] != b"PE\0\0":
+        die(f"{path} is not a Windows program")
+    sections, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    start = pe + 24   # the optional header; its debug directory is entry 6 of the data directories
+    directory = start + (112 if struct.unpack_from("<H", data, start)[0] == 0x20B else 96) + 6 * 8
+    rva, size = struct.unpack_from("<II", data, directory)
+    for i in range(sections):
+        virtual, raw_size, raw = struct.unpack_from("<III", data, start + optional + 40 * i + 12)
+        if virtual <= rva < virtual + raw_size:
+            for entry in range(raw + rva - virtual, raw + rva - virtual + size, 28):
+                kind, length, _, where = struct.unpack_from("<IIII", data, entry + 12)
+                if kind == 20 and length >= 4 and struct.unpack_from("<I", data, where)[0] & 1:
+                    return True
+    return False
+
+
+def cet_programs(bundle: Path) -> list[str]:
+    """The .NET programs of a bundle that are marked for shadow stacks: none may be (cet_marked)."""
+    return sorted(p.relative_to(bundle).as_posix() for folder in ("translator", "nintendo")
+                  for p in (bundle / folder).glob("*.exe") if cet_marked(p))
+
+
 # ── shader translator ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def cmd_translator(args) -> None:
@@ -1060,6 +1089,10 @@ def cmd_stage(args) -> None:
              "-D_WIN32_WINNT=0x0A00", "-I", TC / "deps/include", ENGINE / "runtime" / "aod_nintendo.c",
              "-L", TC / "deps/lib", "-lSDL3", "-o", nintendo / "aod_nintendo.dll"], cwd=ROOT)
         run([nintendo / "AgeOfDecomp.Nintendo.exe", "--self-test"], cwd=ROOT)
+        marked = cet_programs(STAGE)
+        if marked:
+            die(f"marked for shadow stacks, which .NET cannot use on every Windows 10: {', '.join(marked)} "
+                "(CETCompat=false in build_xlate_hwaoi.py and AgeOfDecomp.Nintendo.csproj)")
         # DLAA (runtime/aod_dlss.cpp): the launcher points TOTK_DLSS_DIR at <bundle>/streamline. The player's own
         # nvngx_dlss.dll comes from RecompLauncher's nvidia.dlss input or the player's PC, never from us.
         streamline = STAGE / "streamline"

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -68,7 +69,46 @@ def translator_fixture(root: Path, xlate: Path) -> dict:
     return report
 
 
+def program_fixture(cet: bool, wide: bool = True) -> bytes:
+    """The headers of a Windows program with one section and a debug directory of two entries: a CodeView one, and the
+    extended DLL characteristics (kind 20) with the shadow stack mark set or not."""
+    optional = 240 if wide else 224
+    head = bytearray(0x400)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x80)
+    struct.pack_into("<4sHHIIIHH", head, 0x80, b"PE\0\0", 0x8664, 1, 0, 0, 0, optional, 0)
+    struct.pack_into("<H", head, 0x98, 0x20B if wide else 0x10B)
+    struct.pack_into("<II", head, 0x98 + (112 if wide else 96) + 48, 0x1010, 56)
+    struct.pack_into("<8sIIII", head, 0x98 + optional, b".rdata", 0x200, 0x1000, 0x200, 0x400)
+    data = bytearray(0x200)
+    struct.pack_into("<IIHHIIII", data, 0x10, 0, 0, 0, 0, 2, 4, 0x1100, 0x500)
+    struct.pack_into("<IIHHIIII", data, 0x10 + 28, 0, 0, 0, 0, 20, 4, 0x1104, 0x504)
+    struct.pack_into("<II", data, 0x100, 0xFFFFFFFF, 1 if cet else 0)
+    return bytes(head + data)
+
+
 class StageGuardTests(unittest.TestCase):
+    def test_a_net_program_marked_for_shadow_stacks_is_named(self):
+        """.NET 10's programs carry that mark by default and then end at their start on a Windows 10 without later
+        updates: the translator did, so no shader was ever drawn there (the audit of 2026-12-23)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            (bundle / "translator").mkdir()
+            (bundle / "nintendo").mkdir()
+            program, helper = bundle / "translator/totk_xlate.exe", bundle / "nintendo/AgeOfDecomp.Nintendo.exe"
+            helper.write_bytes(program_fixture(False, wide=False))
+            for cet, wide in ((False, True), (True, True), (True, False)):
+                program.write_bytes(program_fixture(cet, wide))
+                self.assertEqual(engine.cet_programs(bundle), ["translator/totk_xlate.exe"] if cet else [])
+                self.assertEqual(release.marked_programs(bundle), engine.cet_programs(bundle))
+            helper.write_bytes(b"not a program")
+            with self.assertRaises(SystemExit):
+                engine.cet_programs(bundle)
+        # The two builds that would set it again.
+        self.assertIn('"-p:CETCompat=false"', (ROOT / "engine/source/tools/build_xlate_hwaoi.py").read_text(encoding="utf-8"))
+        self.assertIn("<CETCompat>false</CETCompat>",
+                      (ROOT / "apps/nintendo-bridge/AgeOfDecomp.Nintendo.csproj").read_text(encoding="utf-8"))
+
     def test_dirty_engine_is_refused_before_stage_is_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

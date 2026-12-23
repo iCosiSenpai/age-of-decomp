@@ -12,5 +12,7 @@
     <RepositoryUrl>https://github.com/iCosiSenpai/age-of-decomp</RepositoryUrl>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <DebugType>none</DebugType>
+    <!-- Marked for shadow stacks, .NET 10 ends at once on a Windows 10 without the updates it needs for them. -->
+    <CETCompat>false</CETCompat>
   </PropertyGroup>
 </Project>

@@ -138,7 +138,7 @@ class CompilerFrontendTests(unittest.TestCase):
                 self.assertEqual(backend.fresh_output(fresh, bundle, nup), fresh.resolve())
             self.assertFalse(fresh.exists())
             with patch.object(backend.shutil, "disk_usage", return_value=type("Disk", (), {"free": 1 << 30})()):
-                with self.assertRaisesRegex(ValueError, "20 GiB"):
+                with self.assertRaisesRegex(ValueError, "needs 20 GB free"):
                     backend.fresh_output(fresh, bundle, nup)
 
     def test_malformed_nup_is_read_only(self):
