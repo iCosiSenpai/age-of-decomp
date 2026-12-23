@@ -281,6 +281,8 @@ fn set_game(app: tauri::State<'_, App>, nup: String, update: Option<String>, dlc
         next.dlc_nup = dlc;
         next.set_output(output);
         next.save(&app.paths)?;
+        // A settings file that cannot be read stays where it is, and does not keep the player from the new folder.
+        let _ = settings::follow(&cfg.output(&app.paths), &next.output(&app.paths), &app.paths);
         *cfg = next;
     }
     Ok(state_of(&app))

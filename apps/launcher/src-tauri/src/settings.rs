@@ -243,6 +243,19 @@ pub fn begin_build(cfg: &Config, paths: &Paths) -> Result<(), String> {
     if chosen.is_some() { std::fs::remove_file(pending).map_err(|e| e.to_string()) } else { Ok(()) }
 }
 
+/// The player chose another game folder. The settings of a build that never finished in the one before wait again, as
+/// they did before it began, for the new folder; not where a game has settings of its own.
+pub fn follow(before: &Path, now: &Path, paths: &Paths) -> Result<(), String> {
+    let _file = file_lock();
+    if before == now || paths::game_exe(before).is_file() || paths::game_ini(now).is_file() {
+        return Ok(());
+    }
+    let Some(unfinished) = existing_ini(&paths::game_ini(before))? else { return Ok(()) };
+    let mut pending = load_ini(&paths.pending_ini())?;
+    carry(&unfinished, &mut pending);
+    pending.save(&paths.pending_ini()).map_err(|e| e.to_string())
+}
+
 /// Settings chosen while no game was built in this folder go into its hwaoi.ini, when there is a game.
 pub fn merge_pending(cfg: &Config, paths: &Paths) -> Result<(), String> {
     let _file = file_lock();
@@ -416,8 +429,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// GitHub #152's neighbour (the tenth audit): FSR and 1440p chosen before the first build, DLSS and 4K while the game
-    /// compiled, and FSR and 1440p in the file when it was done.
+    /// FSR and 1440p chosen before the first build, DLSS and 4K while the game compiled: the file said FSR and 1440p when
+    /// it was done (the tenth audit).
     #[test]
     fn a_setting_changed_while_the_first_build_runs_stays() {
         let (root, cfg, paths) = setup("during");
@@ -437,6 +450,27 @@ mod tests {
         let of = |key: &str| file.get(key).map(String::as_str);
         assert_eq!([of("temporal"), of("output_res"), of("volume")], [Some("dlss"), Some("3840x2160"), Some("50")]);
         assert_eq!([of("render_scale"), of("fps_limit")], [Some("100"), Some("60")], "the engine's own lines are there");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_settings_of_a_stopped_first_build_go_along_to_another_folder() {
+        let (root, first, paths) = setup("follow");
+        std::fs::remove_dir_all(first.output(&paths)).unwrap();
+        write(&first, &paths, "volume", "50").unwrap();
+        begin_build(&first, &paths).unwrap();
+        write(&first, &paths, "temporal", "dlss").unwrap();   // ... and the build is stopped, the folder changed
+        let other = root.join("other");
+        let second = Config { output: Some(other.to_string_lossy().into_owned()), ..Config::default() };
+        follow(&first.output(&paths), &other, &paths).unwrap();
+        begin_build(&second, &paths).unwrap();
+        let of = |cfg: &Config, key: &str| read(cfg, &paths).get(key).cloned();
+        assert_eq!([of(&second, "volume"), of(&second, "temporal")], [Some("50".into()), Some("dlss".into())]);
+        // A game that is built keeps its settings to itself, and so does the folder that has some.
+        std::fs::write(paths::game_exe(&other), "a game").unwrap();
+        follow(&other, &root.join("third"), &paths).unwrap();
+        follow(&first.output(&paths), &other, &paths).unwrap();
+        assert!(!paths.pending_ini().exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

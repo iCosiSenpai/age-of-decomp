@@ -464,9 +464,9 @@ mod tests {
         }
         std::fs::write(crate::paths::game_exe(&built), "a game").unwrap();
         std::fs::create_dir_all(stopped.join("work/game/romfs")).unwrap();
-        // 3 GB of its resource cache are there (no real ones: a file can have a length without its bytes on Windows and Linux)
-        std::fs::File::create(stopped.join("work/game/romfs/cache.bin")).unwrap().set_len(3 << 30).unwrap();
-        assert_eq!([&new, &stopped, &built].map(|game| disk_info(game).need_gb), [20.0, 17.0, 2.0]);
+        // 1 GB of its resource cache is there: a length is enough, nothing is written
+        std::fs::File::create(stopped.join("work/game/romfs/cache.bin")).unwrap().set_len(1 << 30).unwrap();
+        assert_eq!([&new, &stopped, &built].map(|game| disk_info(game).need_gb), [20.0, 19.0, 2.0]);
         let here = disk_info(&new);
         assert!(here.free_gb.unwrap() > 0.0 && here.total_gb.unwrap() >= here.free_gb.unwrap(), "{here:?}");
         let engine = include_str!("../../../../engine/source/compiler/backend.py");
