@@ -85,8 +85,8 @@ class A64:
                         else:
                             self.put(a, int.from_bytes(data, "little"))
                     else:
-                        assert op in ("str", "strh") and a[0] in "wx", line
-                        block[off:off + width] = self.reg(a).to_bytes(width, "little")
+                        assert op in ("str", "strh") and a[0] in "wxs", line
+                        block[off:off + width] = self.v[int(a[1:])][:4] if a[0] == "s" else self.reg(a).to_bytes(width, "little")
                     address += width
             elif op == "dup":
                 self.putv(args[0], [self.reg(args[1])] * 4)
@@ -97,9 +97,13 @@ class A64:
             elif op == "fadd" and args[0].endswith(".4s"):
                 a, b = (struct.unpack("<4f", self.v[int(n.split(".")[0][1:])]) for n in args[1:])
                 self.v[int(args[0].split(".")[0][1:])] = struct.pack("<4f", *(p + q for p, q in zip(a, b)))
-            elif op in ("fmul", "fadd", "fsub") and args[0][0] == "s":
+            elif op in ("fmul", "fadd", "fsub", "fdiv") and args[0][0] == "s":
                 a, b = (struct.unpack("<f", self.v[int(n[1:])][:4])[0] for n in args[1:])
-                self.v[int(args[0][1:])] = struct.pack("<f", {"fmul": a * b, "fadd": a + b, "fsub": a - b}[op]).ljust(16, b"\0")
+                self.v[int(args[0][1:])] = struct.pack("<f", a * b if op == "fmul" else a + b if op == "fadd" else a - b
+                                                       if op == "fsub" else a / b).ljust(16, b"\0")
+            elif op == "scvtf":
+                n = self.reg(args[1])
+                self.v[int(args[0][1:])] = struct.pack("<f", n - (n >> 31 << 32)).ljust(16, b"\0")
             elif op == "bsl":   # 8 bytes: the mask's bits choose the second register's, the others the third's
                 mask, a, b = (int.from_bytes(self.v[int(n.split(".")[0][1:])][:8], "little") for n in args)
                 self.v[int(args[0].split(".")[0][1:])] = (mask & a | ~mask & b).to_bytes(8, "little").ljust(16, b"\0")
@@ -124,6 +128,10 @@ class A64:
                 shift = int(args[2][5:]) if len(args) > 2 else 0
                 part = int(args[1][1:], 0)
                 self.put(args[0], self.reg(args[0]) & ~(0xffff << shift) | part << shift)
+            elif op == "addv":
+                self.putv(args[0], [sum(self.lanes(args[1])) & 0xffffffff, 0, 0, 0])
+            elif op == "fabs":
+                self.v[int(args[0][1:])] = struct.pack("<f", abs(struct.unpack("<f", self.v[int(args[1][1:])][:4])[0])).ljust(16, b"\0")
             elif op == "madd":
                 self.put(args[0], self.reg(args[1]) * self.reg(args[2]) + self.reg(args[3]))
             elif op == "nop":
@@ -886,6 +894,13 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertTrue(len(lists[0]) <= 16 and 0 not in lists[0] and [len(names) for names in lists[1:]] == [4, 4])
         struct.pack_into("<24If3I", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920,
                          1920 | 220 << 16, canvas_w - 1920, 0x900306d6)
+        self.assertIn("struct { uint32_t part[4], parent[4]; float side[4], dx; }", body)
+        self.assertIn("{1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f};", body)
+        self.assertIn("memcpy(page + 0x970, &shade, sizeof shade);", body)
+        block = re.sub(r"//.*", "", body[body.index(" shade = {"):body.index("memcpy(page + 0x970")])
+        lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:2]]
+        self.assertEqual([len(names) for names in lists], [3, 3])
+        struct.pack_into("<8I5f", page, 0x970, *lists[0], 0, *lists[1], 0, 1.0, -1.0, -1.0, 0.0, (canvas_w - 1920) / 2)
         return page, frames
 
     def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
@@ -911,7 +926,8 @@ class DisplaySettingsTests(unittest.TestCase):
            "PIC_cmn_parts": 0x1e5d24b0, "PIC_base_tabmenu": 0xa1a24e7b, "PIC_base_keyguide": 0x0f153dea,
            "pic_downside": 0x88d67ace, "pic_upside": 0x96eda447, "NULL_mask": 0x3e38929c, "NULL_keyguide": 0x9877416b,
            "NULL_all": 0x11896829, "PIC_bg_star": 0xa58f3329, "PIC_bg_star_eff": 0xf239e583, "BLUR_still_facilities": 0x291e13b0,
-           "PIC_rendertarget_base": 0x33e289ac}
+           "PIC_rendertarget_base": 0x33e289ac, "WIN_base": 0xe0fd9e74, "PIC_cmn_parts_black": 0xad193fb0,
+           "PIC_cmn_parts_green": 0x5d6f982c, "NULL_base": 0x3e9b6017, "NULL_inout": 0x627c9b91}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -1023,6 +1039,44 @@ class DisplaySettingsTests(unittest.TestCase):
                 self.assertEqual(width(name, parent, canvas), 1.0)
         self.assertEqual(width("BLUR_capture", "NULL_top", 1920), 1.0)
 
+    def test_a_shade_that_ends_at_the_screens_edge_goes_on_to_the_canvass(self):
+        """hwaoi_wide_menu (GitHub #139): the aside quests' panel and the gallery's strip, as high as the screen, end where
+        a 16:9 picture ends; their outer end moves to the canvas's edge and the inner one stays, whatever their pivot."""
+        _, scale = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca8, 0xbd003908)
+        _, move = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffe90, 0x4e141fe3)
+        self.assertEqual((scale[-1], move[-1]), ("str s8, [x8, #0x38]", "mov v3.s[2], wzr"))   # the originals stay
+        f = lambda *x: struct.pack("<%df" % len(x), *x).ljust(16, b"\0")
+
+        def ends(name, parent, left, right, canvas, pivot, height=1080, own=1.0):
+            """Where a pane that spans left..right around its pivot (0 left, 1 middle, 2 right) ends on this canvas."""
+            pane = self.pane(self.MAP.get(name, 0x12345678), self.PARENT if parent else None, width=int(right - left))
+            struct.pack_into("<h", pane, 0xf2, height)
+            pane[0x10c] = pivot << 4 | 1
+            memory = {self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x12345679)),
+                      self.PANE: pane, self.MATRIX: bytearray(0x40)}
+            cpu = A64(memory, {8: self.MATRIX, 11: self.PAGE, 19: self.PANE}, {6: f(own), 8: f(1.0)})
+            cpu.run(scale)
+            wide = struct.unpack("<f", cpu.v[6][:4])[0]
+            at = left + (right - left) * pivot / 2
+            cpu = A64(memory, {11: self.PAGE, 19: self.PANE}, {3: f(at, 7.0, 3.0, 1.0)})
+            cpu.run([*move[:-1], "nop"])
+            at, y = struct.unpack("<2f", cpu.v[3][:8])
+            self.assertEqual(y, 7.0)
+            width = (right - left) * wide
+            return round(at - width * pivot / 2, 2), round(at + width * (2 - pivot) / 2, 2)
+        for canvas in (2560, 2580, 2592, 3840):
+            dx = (canvas - 1920) / 2
+            for pivot in (0, 1, 2):
+                self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, canvas, pivot), (20, 964 + dx))
+                for name in ("PIC_cmn_parts_black", "PIC_cmn_parts_green"):
+                    self.assertEqual(ends(name, "NULL_inout", -960, -672, canvas, pivot), (-960 - dx, -672))
+                # a menu's window of the same name, the same name elsewhere, another pane, a root
+                self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, canvas, pivot, height=600), (20, 964))
+                for name, parent in (("WIN_base", "NULL_all"), ("PIC_cmn_parts_black", "NULL_all"), ("WIN_base", "NULL_inout"),
+                                     ("another", "NULL_base"), ("another", None), ("WIN_base", None)):
+                    self.assertEqual(ends(name, parent, 20, 964, canvas, pivot), (20, 964))
+        self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, 1920, 1), (20, 964))
+
     def test_the_abilities_strip_has_a_target_as_wide_as_the_canvas(self):
         """hwaoi_wide_menu (GitHub #139): the layout factory's width of a render target, kept at main+ae64d8 for its texture
         and its pane, is the canvas's for the one of 1920x220, the strip behind the abilities' list. hwaoi_wide_parked then
@@ -1033,10 +1087,11 @@ class DisplaySettingsTests(unittest.TestCase):
         def kept(width, height, canvas):
             FRAME = 0x60000
             frame = bytearray(0x100)
+            struct.pack_into("<I", frame, 0xa0, height)      # kept by the instruction nine before; w25 is a pointer by now
             cpu = A64({self.PAGE: self.map_page(canvas)[0], FRAME: frame},
-                      {11: self.PAGE, 24: width, 25: height, 29: FRAME + 0x100})
-            cpu.run([*words[:-1], "str w24, [x29, #-0x50]"])
-            self.assertEqual(cpu.x[25], height)
+                      {11: self.PAGE, 24: width, 25: 0x1eaec3990, 29: FRAME + 0x100})
+            cpu.run(line.replace("ldur ", "ldr ").replace("stur ", "str ") for line in words)
+            self.assertEqual(cpu.x[25], 0x1eaec3990)
             return struct.unpack_from("<I", frame, 0xb0)[0]
         for canvas in (2560, 2580, 2592, 3840):
             self.assertEqual(kept(1920, 220, canvas), canvas)

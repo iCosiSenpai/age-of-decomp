@@ -281,6 +281,25 @@ black, the map, its noise and shade, and the picture over them. So the map at th
 frame: the game draws it every frame and its 16:9 screen never shows it. While one of those three pictures is drawn at
 full opacity the map's `NULL_worldmap_size` gets no children to draw; the sides are black, as beside a movie.
 
+**What a menu shows behind itself (set hwaoi_wide_menu, 2026-12-23, GitHub #139).** A menu that opens over the game (Plus, the
+abilities, a battle's results) draws the last picture blurred: `NULL_top` with a copy of the picture, its blur and a
+shade, 1920x1080 each. The copy holds the whole wide picture, so on a wider canvas it stood squeezed in the middle with
+black beside it. Those panes, the bars above and below and the effect that turns a page get the canvas's width; so do the
+stars behind the system menus, a facility's blurred picture and a shop's still, which grows in height too (it is not
+blurred: 1.34 times in one direction showed). With that the map no longer stands beside a shop, and nothing black does.
+- **The strip behind the abilities' list** (`WIN_list_base_two`) is drawn by a render-target pane as wide as the 16:9
+  screen, `RT_rendertarget_base` (1920x220; its twin `PIC_rendertarget_base` stays hidden). Its layout keeps it one screen
+  to the left, so hwaoi_wide_parked took it for a parked pane and added -dx to its place for good; the game then moved it
+  into view by 1920, and it stood dx too far to the left: the strip was cut off at x = 960 - dx, two icons early. A
+  render target's texture and size are made in the layout's factory (main+ae3c24, the case at ae64a4: width in w24, height
+  kept at [x29, #-0x60]); there this one gets the canvas's width. It is then no longer wholly left of the screen.
+- **Shades that end at the 16:9 screen's edge**: the aside quests' panel (`WIN_base` under `NULL_base`, 944x1080, right) and
+  the gallery's strip (`PIC_cmn_parts_black` / `_green` under `NULL_inout`, 288x1080, left). Their outer end goes to the
+  canvas's edge, the inner one stays. In a battle's pause menu the same panel is 928x1120.
+- Found by writing panes' matrices into the running game (play/poke139.py, pokexy.py) before any patch word was written.
+- Kept at 16:9 with black beside it: the paper a battle is announced on while it loads (`PIC_paper` and what is drawn on it),
+  as beside a movie.
+
 Cosmetic and left as it is: art that is drawn wider than 16:9 shows its extra width (the gallery's description frame,
 the light border right of the narration pages, 320 units), and the map stays visible beside the menus opened over it.
 
