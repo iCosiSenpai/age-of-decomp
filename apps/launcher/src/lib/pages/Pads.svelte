@@ -149,6 +149,8 @@
 
   {#if app.launcher?.game.status !== 'complete'}
     <div class="note"><Icon name="info" size={18} /> {tr('These settings are saved now and used once the game is built.')}</div>
+  {:else if app.game.running}
+    <div class="note"><Icon name="info" size={18} /> {tr('What you change here waits for the next start of the game. The menu in the game (Esc) changes most settings at once.')}</div>
   {/if}
 
   <div class="card">

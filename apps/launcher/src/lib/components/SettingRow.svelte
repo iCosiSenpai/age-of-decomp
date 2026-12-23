@@ -53,8 +53,9 @@
       for (const p of app.pads) opts.push({ value: padValue(app.pads, p), label: padTitle(app.pads, p) });
       if (!opts.some((o) => o.value === value)) {
         // A value an older launcher wrote names its pad another way: the game still finds that pad, so it is shown.
+        // While the game has the controllers none is listed here.
         const known = padOfValue(app.pads, value);
-        opts.push({ value, label: known ? padTitle(app.pads, known) : tr('A controller not connected now') });
+        opts.push({ value, label: known ? padTitle(app.pads, known) : app.game.running ? tr('The controller you chose') : tr('A controller not connected now') });
       }
       return opts;
     }
@@ -69,7 +70,7 @@
     <div class="label">
       {trc(s.label)}
       {#if waits}<span class="badge" title={tr('The running game uses it after a restart')}>{tr('restart')}</span>
-      {:else if s.restart}<span class="at-start">{tr('read when the game starts')}</span>{/if}
+      {:else if s.restart}<span class="at-start">{tr('only when the game starts')}</span>{/if}
       {#if changed}<span class="changed" title={tr('Changed from the default')}></span>{/if}
     </div>
     <p class="help">{brief ? firstSentence(trc(s.help)) : trc(s.help)}</p>

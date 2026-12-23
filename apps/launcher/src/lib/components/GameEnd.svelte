@@ -19,7 +19,7 @@
     <div class="actions">
       {#if end.next === 'logs'}
         <button class="btn" onclick={() => app.openFolder('logs')}><Icon name="folder" size={16} /> {tr('Open the logs')}</button>
-      {:else if end.next === 'setup'}
+      {:else if end.next === 'setup' && app.page !== 'setup'}
         <button class="btn" onclick={() => (app.page = 'setup')}><Icon name="setup" size={16} /> {tr('Open Setup')}</button>
       {/if}
       <button class="btn ghost" onclick={() => (app.game.end = null)}>{tr('Close')}</button>
@@ -48,6 +48,8 @@
   .text {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;   /* it can name a file, to be copied */
+    user-select: text;
   }
   .text .faint {
     margin-left: 10px;
@@ -57,8 +59,6 @@
     margin: 5px 0 0;
     max-width: 680px;
     color: var(--text-dim);
-    overflow-wrap: anywhere;
-    user-select: text;
   }
   .actions {
     display: flex;

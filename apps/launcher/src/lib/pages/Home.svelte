@@ -58,7 +58,7 @@
         {!app.game.running ? tr('Play') : app.game.fetching !== null ? tr('Downloading AMD FSR… {percent}%', { percent: Math.round(app.game.fetching * 100) }) : app.game.opened ? tr('Playing…') : tr('Starting…')}
       </button>
       {#if app.game.running && !app.game.opened}
-        <button class="btn danger" data-autofocus onclick={() => api.stopGame()}>{tr('Stop')}</button>
+        <button class="btn danger" data-autofocus onclick={() => api.stopGame().catch((e) => app.toast(said(e), 'err'))}>{tr('Stop')}</button>
         {#if app.late}<span class="hint faint">{tr('The game has no window yet. The first start can take a few minutes on a slow PC.')}</span>{/if}
       {:else}
         <span class="hint faint"><Glyph button="start" family={app.hintPad} /> {tr('from anywhere in the launcher')}</span>
