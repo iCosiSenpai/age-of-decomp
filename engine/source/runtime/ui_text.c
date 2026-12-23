@@ -290,6 +290,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_USED_BY] = "For: %s.",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Joy-Con pair",
     [UI_MENU_PLAYER2_OFF_NOTE] = "not connected",
+    [UI_MENU_NOTICE_PLAYER2] = "Player 2 needs a controller.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Connect one, then choose two players again. With a single controller, set \"Player 1 plays "
+                                   "with\" to the keyboard: Esc, Controls.",
     [UI_BINDS_HELP] = "Select a cell and press the confirm button or Enter, then the key, mouse button or controller "
                       "button, or click Leave unbound to leave it empty. Delete or X also clears a cell. A key in use "
                       "moves here; a controller button swaps with the one it replaces.",
@@ -656,6 +659,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DEVICE_MISSING] = "Геймпад не подключён",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Пара Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "не подключён",
+    [UI_MENU_NOTICE_PLAYER2] = "Игроку 2 нужен контроллер.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Подключите его и снова выберите игру вдвоём. Если контроллер один, переключите «Игрок 1 "
+                                   "играет на» на клавиатуру и мышь: Esc, «Управление».",
     [UI_BINDS_UNBIND] = "Оставить пустым",
     [UI_BINDS_HELP] = "Выберите ячейку и нажмите кнопку подтверждения или Enter, затем клавишу, кнопку мыши или кнопку контроллера. "
                       "Delete или X очищает ячейку. Занятая клавиша переходит сюда; кнопка контроллера меняется "
@@ -1088,6 +1094,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TYPE_PRO] = "Pro 手柄",
     [UI_MENU_TYPE_DUAL] = "一对 Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "未连接",
+    [UI_MENU_NOTICE_PLAYER2] = "玩家 2 需要一个手柄。",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "请连接手柄，然后重新选择双人游戏。如果只有一个手柄，请按 Esc 打开“控制”，将“玩家 1 使用”设为键盘和鼠标。",
     [UI_BINDS_HELP] = "选中一格并按确认键或 Enter，再按键盘、鼠标或手柄上的目标键。选择不绑定，或按 Delete 或 X，可清除该格。已占用的键盘键会移到新位置，已占用的手柄键会交换位置。",
     [UI_BINDS_UNBIND] = "不绑定",
     [UI_BINDS_COL_KEY1] = "按键 1",
@@ -1602,6 +1610,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_DEVICE_NONE] = "Nessuno", [UI_MENU_DEVICE_MISSING] = "Controller non collegato",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Coppia di Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "non collegato",
+    [UI_MENU_NOTICE_PLAYER2] = "Al giocatore 2 serve un controller.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Collegane uno e scegli di nuovo due giocatori. Con un solo controller, metti \"Il giocatore "
+                                   "1 gioca con\" su tastiera e mouse: Esc, Comandi.",
     [UI_BINDS_HELP] = "Seleziona una cella e premi il pulsante di conferma o Invio, poi il tasto, il pulsante del "
                       "mouse o del controller, oppure scegli Lascia vuoto. Canc o X svuota la cella. Un tasto già "
                       "usato viene spostato qui; un pulsante del controller viene scambiato con quello che sostituisce.",
