@@ -15,6 +15,8 @@
     {:else if app.pads.length}
       <span class="pad"><span class="dot"></span>{tr('Keyboard and mouse')}</span>
       <span class="faint">+{app.pads.length}</span>
+    {:else if app.game.running}
+      <span class="faint">{tr('The game has the controllers while it runs')}</span>
     {:else}
       <span class="faint">{tr('No controller connected: keyboard and mouse work everywhere')}</span>
     {/if}

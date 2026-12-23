@@ -3,14 +3,17 @@
 import { api, PREPARE_STAGES } from './api';
 import { padFamily, type PadFamily } from './controller-glyphs';
 import catalogJson from './settings/catalog.json';
-import { resolveLocale, setLocale, tr } from './i18n.svelte';
-import type { Catalog, CatalogSetting, DlssStatus, LauncherState, NvidiaFile, PageId, Pad, PrepareEvent, SettingValues, SystemInfo, UpdateInfo } from './types';
+import { resolveLocale, said, setLocale, tr } from './i18n.svelte';
+import type { Catalog, CatalogSetting, DlssStatus, LauncherState, NvidiaFile, PageId, Pad, PlayState, PrepareEvent, SettingValues, SystemInfo, UiPrefs, UpdateInfo } from './types';
 
 export const catalog = catalogJson as unknown as Catalog;
 
+const NO_GAME: PlayState = { running: false, fetching: null, note: null, opened: false, settings: {}, end: null };
+
 class AppState {
-  update = $state<{ checking: boolean; installing: boolean; progress: number; info: UpdateInfo | null; error: string | null }>({
-    checking: false, installing: false, progress: 0, info: null, error: null,
+  /** `failed`: why the update this start comes from was not installed; it stays until the next try. */
+  update = $state<{ checking: boolean; installing: boolean; progress: number; info: UpdateInfo | null; error: string | null; failed: string | null }>({
+    checking: false, installing: false, progress: 0, info: null, error: null, failed: null,
   });
   page = $state<PageId>('home');
   launcher = $state<LauncherState | null>(null);
@@ -25,7 +28,12 @@ class AppState {
   prepare = $state<{ running: boolean; stage: number; fraction: number; elapsed: number; eta: number | null; log: string[]; result: 'done' | 'error' | 'cancelled' | null; error: string | null; code: string | null }>({
     running: false, stage: 0, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null, code: null,
   });
-  game = $state<{ running: boolean; lastExit: number | null; fps: number | null }>({ running: false, lastExit: null, fps: null });
+  game = $state<PlayState>(NO_GAME);
+  /** The game has run for a minute and has no window yet: it may never open one. */
+  late = $state(false);
+  private lateTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What was changed in this window while the game runs: its own menu applies most settings at once, this one none. */
+  private changedHere = $state<SettingValues>({});
   /** NVIDIA's DLSS file for Upscaling = NVIDIA DLSS (src-tauri/src/dlss.rs): its status, the download or the check of a file the player
    *  chose, the download's progress and the error. Kept here so the Display page shows them again after a page
    *  change. */
@@ -63,6 +71,8 @@ class AppState {
       if (this.launcher) this.launcher.controllers = on;
     });
     this.launcher = await api.state();
+    this.onGame(this.launcher.play);
+    this.update.failed = this.launcher.update_failed;
     if (reading !== null) this.launcher.controllers = reading;
     setLocale(resolveLocale(this.launcher.ui.language, this.launcher.system_locale));
     api.onUpdateProgress((fraction) => (this.update.progress = fraction));
@@ -86,17 +96,49 @@ class AppState {
     for (const type of ['keydown', 'pointerdown', 'wheel']) window.addEventListener(type, keyboard, { capture: true, passive: true });
     api.onPrepare((e) => this.onPrepare(e));
     // The build is looked at again each time the window comes back: the game file may have moved, the build may
-    // have been made or removed outside this window.
+    // have been made or removed outside this window. The settings too: the game's own menu writes the same file.
     window.addEventListener('focus', () => {
       if (!this.prepare.running) api.state().then((s) => (this.launcher = s)).catch(() => {});
+      this.readSettings();
     });
-    api.onGame((e) => {
-      if (e.kind === 'started') this.game = { running: true, lastExit: null, fps: null };
-      else if (e.kind === 'exited') {
-        this.game = { running: false, lastExit: e.code, fps: null };
-        api.settings().then((s) => (this.settings = s)).catch(() => {}); // the in-game menu may have changed hwaoi.ini
-      } else if (e.kind === 'perf') this.game.fps = e.fps;
-    });
+    api.onGame((play) => this.onGame(play));
+  }
+
+  /** The settings as the file has them now, unless one is being changed here. */
+  private readSettings() {
+    const sent = this.settingsSent;
+    api.settings().then((s) => { if (sent === this.settingsSent) this.settings = s; }).catch(() => {});
+  }
+
+  private onGame(play: PlayState) {
+    const ended = this.game.running && !play.running;
+    if (!play.running || !this.game.running) this.changedHere = {};
+    this.game = play;
+    clearTimeout(this.lateTimer);
+    this.late = false;
+    if (play.running && !play.opened && play.fetching === null) this.lateTimer = setTimeout(() => (this.late = true), 60_000);
+    if (ended) this.readSettings();
+  }
+
+  /** Starts the game: Play on Home, Start or F5 anywhere. */
+  async play() {
+    if (this.game.running) return;
+    this.game = { ...NO_GAME, running: true };
+    try { await api.play(); }
+    catch (e) {
+      this.game = NO_GAME;
+      this.toast(said(e), 'err');
+    }
+  }
+
+  /** Saves the launcher's own preferences; the reason in a toast when that fails. */
+  async setUi(patch: Partial<UiPrefs>) {
+    try { this.launcher = await api.setUi(patch); }
+    catch (e) { this.toast(said(e), 'err'); }
+  }
+
+  openFolder(kind: Parameters<typeof api.openFolder>[0]) {
+    api.openFolder(kind).catch((e) => this.toast(said(e), 'err'));
   }
 
   setPads(p: Pad[]) {
@@ -111,7 +153,6 @@ class AppState {
     this.update.error = null;
     try {
       this.update.info = await api.checkUpdates();
-      this.update.error = this.update.info.previous_error;
     } catch (e) {
       this.update.info = null;
       this.update.error = String(e);
@@ -122,7 +163,7 @@ class AppState {
     try {
       this.launcher = await api.setDiagnostics(enabled);
     } catch (e) {
-      this.toast(String(e), 'err');
+      this.toast(said(e), 'err');
     }
   }
 
@@ -130,7 +171,7 @@ class AppState {
     if (this.update.installing || this.prepare.running || this.game.running) return;
     this.update.installing = true;
     this.update.progress = 0;
-    this.update.error = null;
+    this.update.error = this.update.failed = null;
     try { await api.installUpdate(); }
     catch (e) { this.update.error = String(e); this.update.installing = false; }
   }
@@ -212,6 +253,14 @@ class AppState {
     return this.settings[s.key] ?? s.default;
   }
 
+  /** The running game was started with another value of this setting and uses the new one only when it starts again.
+   *  `of`: the value a row shows for a settings file. A setting the game's own menu applies at once counts only when it
+   *  was changed here. */
+  waits(s: CatalogSetting, of: (settings: SettingValues) => string): boolean {
+    const now = of(this.settings);
+    return this.game.running && now !== of(this.game.settings) && (!!s.restart || this.changedHere[s.key] === now);
+  }
+
   /** A setting greyed out because its `when` condition does not hold, or, for HDR output and its brightness values,
    *  because no screen of this PC shows HDR now (the game would draw its usual picture). */
   inactive(s: CatalogSetting): boolean {
@@ -234,6 +283,7 @@ class AppState {
   async set(key: string, value: string, opts: { takeFromOther?: boolean } = {}): Promise<boolean> {
     const before = this.settings;
     this.settings = { ...this.settings, [key]: value };
+    if (this.game.running) this.changedHere[key] = value;
     const sent = ++this.settingsSent;
     const write = this.settingsQueue.then(() => api.setSetting(key, value));
     this.settingsQueue = write.catch(() => {});
@@ -252,7 +302,7 @@ class AppState {
     } catch (err) {
       // What the file holds is what the game reads: show that again, not the value that was not saved.
       this.settings = await api.settings().catch(() => before);
-      this.toast(String(err), 'err');
+      this.toast(said(err), 'err');
       return false;
     }
   }
@@ -280,10 +330,11 @@ class AppState {
     try {
       const saved = await write;
       if (sent === this.settingsSent) this.settings = saved;
+      if (this.game.running) for (const k of keys) this.changedHere[k] = catalog.settings.find((s) => s.key === k)?.default ?? '';
       this.toast(done, 'ok');
     } catch (err) {
       this.settings = await api.settings().catch(() => this.settings);
-      this.toast(String(err), 'err');
+      this.toast(said(err), 'err');
     }
   }
 

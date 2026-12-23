@@ -1,6 +1,7 @@
-// Checks the Italian and Simplified Chinese dictionaries against the UI: every literal tr('...') in src and every English
-// label/help/tip in src/lib/settings/catalog.json must have a translation in both, an English key must not get two different
-// translations, the two dictionaries hold the same keys, and every {placeholder} of a key is in its translations.
+// Checks the Italian and Simplified Chinese dictionaries against the UI: every literal tr('...') in src, every English
+// label/help/tip in src/lib/settings/catalog.json and every error of the backend's written for a player must have a
+// translation in both, an English key must not get two different translations, the two dictionaries hold the same keys,
+// every {placeholder} of a key is in its translations, and what said() translates is still what the backend says.
 // Run by `pnpm check`. Adapted from the maintainer's Deluxe8 launcher.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -88,7 +89,37 @@ for (const t of texts) {
   if (!native.has(t) && !chinese.has(t)) problems.push(`catalog: no Chinese for "${t}"`);
 }
 
-// `node scripts/check-i18n.mjs --unused`: the dictionary entries no string of the UI uses any more, one per line.
+// What the backend says goes through said(), with its values as {1}, {2}… in the dictionaries. An error in the Rust
+// sources that starts with a capital letter is a sentence for the player and needs both languages; one in lower case is a
+// detail inside such a sentence, or answers a call the window never makes.
+const repo = join(root, '..', '..');
+const plain = (literal) => literal.replace(/\\\r?\n\s*/g, '').replace(/\\(["\\])/g, '$1').replace(/\{[^{}]*\}/g, '{}');
+const LITERAL = /'(?:[^'\\]|\\.)'|"((?:[^"\\]|\\[^])*)"/g;   // a character, which can be a quote itself, or a text
+let backend = '';   // every text in the sources of the launcher's backend, of the .nup reader and of the setup
+for (const file of [join(root, 'src-tauri', 'src'), join(repo, 'crates', 'aod-nup', 'src')].flatMap(walk)) {
+  const source = readFileSync(file, 'utf8').split(/\r?\n#\[cfg\(test\)\]\r?\nmod /)[0].replace(/^\s*\/\/.*$/gm, '');
+  for (const m of source.matchAll(LITERAL)) backend += plain(m[1] ?? '') + '\n';
+  if (/(?:cli|main)\.rs$/.test(file)) continue;   // the command line's own words
+  for (const m of source.matchAll(/\b(?:Err|ok_or|NotBuilt|GameFile|Other)\(\s*(?:format!\(\s*)?"([A-Z](?:[^"\\]|\\[^])*)"/g)) {
+    let n = 0;
+    const en = plain(m[1]).replace(/\{\}/g, () => `{${++n}}`);
+    used++;
+    usedTexts.add(en);
+    if (!italian.has(en)) problems.push(`${relative(repo, file)}: no Italian for "${en}"`);
+    if (!chinese.has(en)) problems.push(`${relative(repo, file)}: no Chinese for "${en}"`);
+  }
+}
+for (const file of ['compiler/backend.py', 'compiler/cache.py', 'tools/hwaoi_romfs.py']) {
+  const source = readFileSync(join(repo, 'engine', 'source', file), 'utf8').replace(/"\s*\n\s*f?"/g, '');   // one text on several lines
+  for (const m of source.matchAll(LITERAL)) backend += plain(m[1] ?? '') + '\n';
+}
+for (const en of italian.keys()) {
+  if (usedTexts.has(en)) continue;
+  if (en.replace(/\{\d\}/g, '{}').split(/(?<=[.:]) (?=[A-Z{])/).every((sentence) => backend.includes(sentence))) usedTexts.add(en);
+  else if (en.includes('{1}')) problems.push(`"${en}" is not what the backend says any more`);
+}
+
+// `node scripts/check-i18n.mjs --unused`: the dictionary entries nothing uses any more, one per line.
 if (process.argv.includes('--unused')) {
   for (const en of italian.keys()) if (!usedTexts.has(en)) console.log(JSON.stringify(en));
   process.exit(0);

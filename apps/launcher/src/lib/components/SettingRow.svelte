@@ -4,7 +4,7 @@
   import { app } from '../state.svelte';
   import { padOfValue, padTitle, padValue } from '../controls';
   import { gpuByName, gpuChosen } from '../gpus';
-  import type { CatalogSetting } from '../types';
+  import type { CatalogSetting, SettingValues } from '../types';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
   import Cycle from './Cycle.svelte';
@@ -17,9 +17,11 @@
   // the help's first sentence (Latin or CJK full stop), for brief rows
   const firstSentence = (text: string) => text.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/)?.[0] ?? text;
 
-  let value = $derived(s.source === 'gpus' ? gpuChosen(app.system?.gpus ?? [], app.settings) : app.value(s));
+  const valueIn = (settings: SettingValues) => (s.source === 'gpus' ? gpuChosen(app.system?.gpus ?? [], settings) : (settings[s.key] ?? s.default));
+  let value = $derived(valueIn(app.settings));
   let off = $derived(app.inactive(s));
   let changed = $derived(value !== s.default);
+  let waits = $derived(app.waits(s, valueIn));
 
   let dynamicOptions = $derived.by(() => {
     if (s.source === 'gpus') {
@@ -66,7 +68,8 @@
   <div class="text">
     <div class="label">
       {trc(s.label)}
-      {#if s.restart}<span class="badge" title={tr('Applies the next time the game starts')}>{tr('restart')}</span>{/if}
+      {#if waits}<span class="badge" title={tr('The running game uses it after a restart')}>{tr('restart')}</span>
+      {:else if s.restart}<span class="at-start">{tr('read when the game starts')}</span>{/if}
       {#if changed}<span class="changed" title={tr('Changed from the default')}></span>{/if}
     </div>
     <p class="help">{brief ? firstSentence(trc(s.help)) : trc(s.help)}</p>
@@ -160,6 +163,12 @@
     color: var(--warn);
     background: var(--warn-soft);
     font-weight: 700;
+  }
+  /* A fact about the setting, not a state: no colour of its own. */
+  .at-start {
+    color: var(--text-faint);
+    font-size: 12.5px;
+    font-weight: 400;
   }
   .changed {
     width: 7px;

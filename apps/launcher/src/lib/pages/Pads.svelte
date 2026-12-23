@@ -190,7 +190,7 @@
       {#if !app.pads.length}
         <div class="card empty">
           <Icon name="controls" size={40} />
-          <p>{tr('No controller connected. Connect one with a cable or pair it in your system’s Bluetooth settings: it shows up here at once.')}</p>
+          <p>{app.game.running ? tr('The game has the controllers while it runs: they are back here when it ends.') : tr('No controller connected. Connect one with a cable or pair it in your system’s Bluetooth settings: it shows up here at once.')}</p>
         </div>
       {/if}
       <p class="help">{tr('Controller support follows the connection and model. On Windows, Pro Controller 2 Bluetooth connects through the Nintendo transport included with Age of Decomp. Close other controller bridge apps and press Sync.')}</p>

@@ -221,7 +221,29 @@ pub(crate) fn carry(from: &Ini, to: &mut Ini) {
     }
 }
 
-/// After a build: settings chosen before the game existed go into its hwaoi.ini.
+/// The settings file of a game that has none, as the engine writes it (compiler/backend.py, its last stage).
+const FIRST_INI: &str = "[settings]\nrender_scale=100\nfps_limit=60\n";
+
+/// A build has begun in its folder: the game's hwaoi.ini is made now, with the settings chosen before there was one. From
+/// here on every change goes into that file, from this window and from RecompLauncher, and the build leaves it alone. The
+/// settings chosen before used to go in at the end, over what the player had changed while the game was built. A file
+/// that is there already was written since the build began: its values are the newer ones.
+pub fn begin_build(cfg: &Config, paths: &Paths) -> Result<(), String> {
+    let _file = file_lock();
+    let (pending, target) = (paths.pending_ini(), paths::game_ini(&cfg.output(paths)));
+    let (chosen, since) = (existing_ini(&pending)?, existing_ini(&target)?);
+    if chosen.is_none() && since.is_some() {
+        return Ok(());
+    }
+    let mut ini = Ini::parse(FIRST_INI);
+    for newer in [&chosen, &since].into_iter().flatten() {
+        carry(newer, &mut ini);
+    }
+    ini.save(&target).map_err(|e| e.to_string())?;
+    if chosen.is_some() { std::fs::remove_file(pending).map_err(|e| e.to_string()) } else { Ok(()) }
+}
+
+/// Settings chosen while no game was built in this folder go into its hwaoi.ini, when there is a game.
 pub fn merge_pending(cfg: &Config, paths: &Paths) -> Result<(), String> {
     let _file = file_lock();
     let pending = paths.pending_ini();
@@ -392,6 +414,51 @@ mod tests {
         assert_eq!(read(&cfg, &paths).get("lang").map(String::as_str), Some("zh-Hant"));
         assert!(validate("lang", "zh-CN").is_err() && validate("lang", "zh-Hant").is_ok());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// GitHub #152's neighbour (the tenth audit): FSR and 1440p chosen before the first build, DLSS and 4K while the game
+    /// compiled, and FSR and 1440p in the file when it was done.
+    #[test]
+    fn a_setting_changed_while_the_first_build_runs_stays() {
+        let (root, cfg, paths) = setup("during");
+        std::fs::remove_dir_all(cfg.output(&paths)).unwrap();
+        for (key, value) in [("temporal", "fsr"), ("output_res", "2560x1440"), ("volume", "50")] {
+            write(&cfg, &paths, key, value).unwrap();
+        }
+        assert!(paths.pending_ini().is_file());
+        begin_build(&cfg, &paths).unwrap();
+        assert!(!paths.pending_ini().exists());
+        for (key, value) in [("temporal", "dlss"), ("output_res", "3840x2160")] {
+            write(&cfg, &paths, key, value).unwrap();
+        }
+        begin_build(&cfg, &paths).unwrap();   // a build that is stopped and started again
+        merge_pending(&cfg, &paths).unwrap();
+        let file = load_ini(&paths::game_ini(&cfg.output(&paths))).unwrap().values();
+        let of = |key: &str| file.get(key).map(String::as_str);
+        assert_eq!([of("temporal"), of("output_res"), of("volume")], [Some("dlss"), Some("3840x2160"), Some("50")]);
+        assert_eq!([of("render_scale"), of("fps_limit")], [Some("100"), Some("60")], "the engine's own lines are there");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// RecompLauncher writes the file itself, also between the start of the setup and the folder's first stage.
+    #[test]
+    fn a_file_written_since_the_build_began_is_the_newer_choice() {
+        let (root, cfg, paths) = setup("since");
+        std::fs::create_dir_all(&paths.data).unwrap();
+        std::fs::write(paths.pending_ini(), "fps_limit=30\ntemporal=fsr\n").unwrap();
+        std::fs::write(ini_path(&cfg, &paths), "fps_limit=120\n").unwrap();
+        begin_build(&cfg, &paths).unwrap();
+        let file = read(&cfg, &paths);
+        assert_eq!(file.get("fps_limit").map(String::as_str), Some("120"));
+        assert_eq!(file.get("temporal").map(String::as_str), Some("fsr"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_first_settings_file_is_the_engines() {
+        let engine = include_str!("../../../../engine/source/compiler/backend.py");
+        assert!(engine.contains(r#"write_text("[settings]\n" + asked + "render_scale=100\nfps_limit=60\n""#));
+        assert_eq!(FIRST_INI, "[settings]\nrender_scale=100\nfps_limit=60\n");
     }
 
     #[test]

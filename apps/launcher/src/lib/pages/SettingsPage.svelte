@@ -1,7 +1,7 @@
 <script lang="ts">
   // A settings page for one catalogue group. The Controls group has its own page (Pads.svelte).
   import { api } from '../api';
-  import { tr, trc } from '../i18n.svelte';
+  import { said, tr, trc } from '../i18n.svelte';
   import { app, catalog } from '../state.svelte';
   import SettingRow from '../components/SettingRow.svelte';
   import Icon from '../components/Icon.svelte';
@@ -9,7 +9,7 @@
   let { group }: { group: string } = $props();
 
   const INTRO: Record<string, string> = {
-    display: 'Resolution, window, frame rate and image quality. Changes are saved at once; the ones marked restart apply the next time the game starts.',
+    display: 'Resolution, window, frame rate and image quality. Changes are saved at once, and the game uses them from its next start.',
     picture: 'Colour adjustments applied when the picture is shown. They cost nothing in performance.',
     game: 'Language and console mode.',
     audio: 'Sound output.',
@@ -71,6 +71,8 @@
 
   {#if app.launcher?.game.status !== 'complete'}
     <div class="note"><Icon name="info" size={18} /> {tr('These settings are saved now and used once the game is built.')}</div>
+  {:else if app.game.running}
+    <div class="note"><Icon name="info" size={18} /> {tr('What you change here waits for the next start of the game. The menu in the game (Esc) changes most settings at once.')}</div>
   {/if}
 
   <div class="card list">
@@ -106,7 +108,7 @@
               </div>
             {/if}
           {/if}
-          {#if app.dlss.error}<p class="error" role="alert">{tr(app.dlss.error)}</p>{/if}
+          {#if app.dlss.error}<p class="error" role="alert">{said(app.dlss.error)}</p>{/if}
         </div>
       {/if}
       {#if s.key === 'frame_gen' && wantsFg && app.dlss.status}
@@ -138,7 +140,7 @@
               </div>
             {/if}
           {/if}
-          {#if app.fg.error}<p class="error" role="alert">{tr(app.fg.error)}</p>{/if}
+          {#if app.fg.error}<p class="error" role="alert">{said(app.fg.error)}</p>{/if}
         </div>
       {/if}
     {/each}

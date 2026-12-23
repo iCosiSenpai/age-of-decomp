@@ -131,7 +131,7 @@ pub fn status(paths: &Paths, gpus: &[crate::system::Gpu]) -> Status {
 
 /// Downloads one of NVIDIA's files (the player accepted NVIDIA's licence in the UI) and keeps it only when its size
 /// and SHA-256 are the pinned ones. `progress` gets 0..1.
-pub fn download(paths: &Paths, kind: Kind, progress: impl FnMut(f64)) -> Result<(), String> {
+pub fn download(paths: &Paths, kind: Kind, mut progress: impl FnMut(f64)) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     if !cfg!(windows) {
         return Err("NVIDIA DLSS is only used on Windows".into());
@@ -151,16 +151,33 @@ pub fn download(paths: &Paths, kind: Kind, progress: impl FnMut(f64)) -> Result<
         return Err(pin.busy.into());
     }
     let _running = Running(running);
-    fetch_verified(pin.url, pin.size, pin.sha256, &file(paths, kind), pin.failed, pin.mismatch, progress)
+    let fetch = Fetch { url: pin.url, size: pin.size, sha256: pin.sha256, quiet: Duration::from_secs(60),
+        failed: pin.failed, mismatch: pin.mismatch };
+    fetch_verified(&fetch, &file(paths, kind), |fraction| {
+        progress(fraction);
+        true
+    })
 }
 
-/// `failed`: what the player reads when the download does not come through; `mismatch`: when it is another file.
-fn fetch_verified(url: &str, size: u64, sha256: &str, dest: &Path, failed: &str, mismatch: &str,
-                  mut progress: impl FnMut(f64)) -> Result<(), String> {
+/// A file to download, and what it must be.
+pub(crate) struct Fetch<'a> {
+    pub url: &'a str,
+    pub size: u64,
+    pub sha256: &'a str,
+    /// How long the server may stay silent, at the start and between two pieces of the file.
+    pub quiet: Duration,
+    /// What the player reads when the download does not come through, and when it is another file.
+    pub failed: &'a str,
+    pub mismatch: &'a str,
+}
+
+/// `progress` gets 0..1 and says whether to go on.
+pub(crate) fn fetch_verified(file: &Fetch, dest: &Path, mut progress: impl FnMut(f64) -> bool) -> Result<(), String> {
+    let Fetch { url, size, sha256, quiet, failed, mismatch } = *file;
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("AgeOfDecomp/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(600))
+        .timeout(quiet)   // of this client: for the answer, then for each read
         .build()
         .map_err(|e| e.to_string())?;
     let mut response = client.get(url).send().and_then(|r| r.error_for_status()).map_err(|_| failed.to_string())?;
@@ -184,7 +201,9 @@ fn fetch_verified(url: &str, size: u64, sha256: &str, dest: &Path, failed: &str,
             }
             out.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
             hasher.update(&buffer[..n]);
-            progress(count as f64 / size.max(1) as f64);
+            if !progress(count as f64 / size.max(1) as f64) {
+                return Err(failed.into());
+            }
         }
         out.sync_all().map_err(|e| e.to_string())?;
         if count != size || hex(&hasher.finalize()) != sha256 {
@@ -296,15 +315,19 @@ mod tests {
         let dir = temp("download");
         let dest = dir.join("ngx").join("nvngx_dlss.dll");
         let mut last = 0.0;
-        fetch_verified(&serve(body.clone()), body.len() as u64, &digest, &dest, "failed", "mismatch", |p| last = p).unwrap();
+        let get = |size: usize, sha256: &str, progress: &mut dyn FnMut(f64) -> bool| {
+            let file = Fetch { url: &serve(body.clone()), size: size as u64, sha256, quiet: Duration::from_secs(10),
+                failed: "failed", mismatch: "mismatch" };
+            fetch_verified(&file, &dest, progress)
+        };
+        get(body.len(), &digest, &mut |p| { last = p; true }).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
         assert_eq!(last, 1.0);
         std::fs::remove_file(&dest).unwrap();
-        // Another hash, or another size: nothing is kept, not even the partial file.
-        let other_hash = fetch_verified(&serve(body.clone()), body.len() as u64, &"0".repeat(64), &dest, "failed", "mismatch", |_| {});
-        assert_eq!(other_hash.unwrap_err(), "mismatch");
-        let other_size = fetch_verified(&serve(body.clone()), 4, &digest, &dest, "failed", "mismatch", |_| {});
-        assert_eq!(other_size.unwrap_err(), "failed");
+        // Another hash, another size, or a player who does not want it any more: nothing is kept, not even the partial file.
+        assert_eq!(get(body.len(), &"0".repeat(64), &mut |_| true).unwrap_err(), "mismatch");
+        assert_eq!(get(4, &digest, &mut |_| true).unwrap_err(), "failed");
+        assert_eq!(get(body.len(), &digest, &mut |_| false).unwrap_err(), "failed");
         assert_eq!(std::fs::read_dir(dest.parent().unwrap()).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }

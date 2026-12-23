@@ -57,8 +57,9 @@ export interface SystemInfo {
 
 export interface DiskInfo {
   path: string;
-  free_gb: number;
-  total_gb: number;
+  free_gb: number | null; // null: the system does not say
+  total_gb: number | null;
+  need_gb: number; // what a setup in this folder needs: little where the game is built already
 }
 
 export interface GameState {
@@ -99,7 +100,6 @@ export interface UpdateInfo {
   current: string;
   latest: string | null;
   available: boolean;
-  previous_error: string | null;
 }
 
 export interface LauncherState {
@@ -117,6 +117,9 @@ export interface LauncherState {
   /** The backend reads the controllers through SDL 3 and sends `pad-nav` events (lib.rs `controllers`): the WebView's
    *  own gamepad reading stays off then, so a press does not count twice. It changes with a `pads-reading` event. */
   controllers: boolean;
+  /** Why the update this start comes from was not installed. */
+  update_failed: string | null;
+  play: PlayState;
 }
 
 export type PrepareKind = 'stage' | 'progress' | 'log' | 'done' | 'error' | 'cancelled';
@@ -176,7 +179,30 @@ export interface PadState {
   accel: [number, number, number] | null;
 }
 
-export type GameEvent = { kind: 'started' } | { kind: 'exited'; code: number | null } | { kind: 'perf'; fps: number };
+/** The game now, and how it ended (lib.rs `Play`): the `game` event carries all of it each time something changes. */
+export interface PlayState {
+  /** From the press on Play until the game has ended and the controllers are back. */
+  running: boolean;
+  /** AMD's FSR files on their way before the start: 0..1. */
+  fetching: number | null;
+  /** Something to know of this start; the game runs. */
+  note: string | null;
+  /** The game's window is there. */
+  opened: boolean;
+  /** The settings the running game was started with. */
+  settings: SettingValues;
+  end: GameEnd | null;
+}
+
+/** An end the player did not choose, or a start that was refused (game.rs `End`). */
+export interface GameEnd {
+  text: string;
+  code: string | null;
+  /** The last FATAL line of the game's log. */
+  fatal: string | null;
+  /** The game ran: there is a log. */
+  ran: boolean;
+}
 
 export type SettingValues = Record<string, string>;
 

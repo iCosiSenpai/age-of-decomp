@@ -4,8 +4,13 @@
 
 use crate::config::{self, Config};
 use crate::paths::{self, Paths};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub enum LaunchError {
@@ -53,7 +58,7 @@ pub fn check(cfg: &Config, paths: &Paths, copy: Option<&Path>) -> Result<(), Lau
         return Err(LaunchError::NotBuilt("The engine was updated. Open Setup and rebuild the game before playing.".into()));
     }
     let recorded_nup = state.get("nup").and_then(|s| s.as_str())
-        .ok_or_else(|| LaunchError::NotBuilt("The build does not record its game file".into()))?;
+        .ok_or_else(|| LaunchError::NotBuilt("The build does not say which game file it was made from: open Setup and build again".into()))?;
     let nup = copy.map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|| recorded_nup.to_string());
     let recorded = state.get("nup_identity").cloned().unwrap_or_default();
     let opened = aod_nup::Nup::open(&nup).map_err(|e| LaunchError::GameFile(if copy.is_some() {
@@ -78,10 +83,45 @@ pub fn check(cfg: &Config, paths: &Paths, copy: Option<&Path>) -> Result<(), Lau
     Ok(())
 }
 
+/// The game runs from this folder already (another launcher started it): neither system opens a running program for
+/// writing. The engine asks the same before it builds (compiler/backend.py).
+fn in_use(exe: &Path) -> bool {
+    let refused = if cfg!(windows) { 32 } else { 26 };   // a sharing violation; ETXTBSY
+    std::fs::OpenOptions::new().write(true).open(exe).is_err_and(|e| e.raw_os_error() == Some(refused))
+}
+
+/// All a start needs before the controllers go to the game: the build and the player's copy are right, no game runs from
+/// this folder, and AMD's FSR files are there when FSR is chosen. `Ok(Some(why))`: those could not be fetched, and the
+/// game starts without FSR.
+pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool, progress: impl FnMut(f64))
+             -> Result<Option<String>, LaunchError> {
+    check(cfg, paths, copy)?;
+    let output = cfg.output(paths);
+    // A game that has just ended, or a scan of the file, can hold it for a moment.
+    let until = Instant::now() + Duration::from_secs(2);
+    while in_use(&paths::game_exe(&output)) {
+        if Instant::now() > until {
+            return Err(LaunchError::Other("The game is already running".into()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(crate::fsr::fetch(&crate::settings::read(cfg, paths), &paths::game_bin_dir(&output), stop, progress).err())
+}
+
 pub struct Launched {
-    pub child: Child,
+    child: Child,
     pub log: std::path::PathBuf,
-    pub started: std::time::Instant,
+    started: Instant,
+    /// The settings this game was started with: it reads them only then.
+    pub settings: BTreeMap<String, String>,
+    window: Arc<GameWindow>,
+}
+
+/// What the thread that waits for the game's window (`watch_window`) and the one that waits for its end tell each other.
+#[derive(Default)]
+struct GameWindow {
+    opened: AtomicBool,
+    ended: AtomicBool,
 }
 
 /// The game's exit code for the in-game menu's Restart (a setting read only at start was changed): the caller starts
@@ -105,11 +145,130 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 impl Launched {
+    /// Waits for the game to end and returns its exit code (`None`: the system does not say). `opened` is called once, when
+    /// the game's window is there and in front; `stop` ends the game, for one that never gets that far. The end goes into
+    /// the game's log: a game that is ended from outside, or that Windows ends, writes nothing there itself (GitHub #149).
+    pub fn wait(&mut self, stop: &AtomicBool, opened: impl FnOnce()) -> Option<i32> {
+        let mut opened = Some(opened);
+        let mut stopping = false;
+        let code = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(exit_code(status)),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            if stop.load(Ordering::SeqCst) && !stopping {
+                stopping = true;
+                kill_tree(&mut self.child);
+            }
+            if self.window.opened.load(Ordering::SeqCst) && let Some(tell) = opened.take() {
+                tell();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        self.window.ended.store(true, Ordering::SeqCst);
+        let line = format!(
+            "[launcher] Age of Decomp {}: the game ended with code {} after {} s{}{}\n",
+            crate::VERSION,
+            code.map_or_else(|| "unknown".into(), code_text),
+            self.started.elapsed().as_secs(),
+            if self.window.opened.load(Ordering::SeqCst) { "" } else { ", before its window opened" },
+            if stopping { ", stopped by the player" } else { "" },
+        );
+        let _ = std::fs::OpenOptions::new().append(true).open(&self.log)
+            .and_then(|mut log| std::io::Write::write_all(&mut log, line.as_bytes()));
+        code
+    }
+
     /// Exited with [`RESTART_EXIT`] after running a few seconds: start it again. A game that ends that way at once is
     /// not started again, so nothing can loop.
     pub fn wants_restart(&self, code: Option<i32>) -> bool {
-        code == Some(RESTART_EXIT) && self.started.elapsed() >= std::time::Duration::from_secs(3)
+        code == Some(RESTART_EXIT) && self.started.elapsed() >= Duration::from_secs(3)
     }
+
+    /// What the window says about this end; `None` when the player closed the game.
+    pub fn end(&self, code: Option<i32>, stopped: bool) -> Option<End> {
+        let tail = log_end(&self.log, 256 * 1024).unwrap_or_default();
+        // A game built before the runtime had a code of its own for it ends with 70 when the graphics driver stops.
+        let said = if code == Some(70) && crate::diagnostics::failure_kind(70, &tail) == "device_lost" { Some(72) } else { code };
+        let text = end_text(said, self.window.opened.load(Ordering::SeqCst), stopped)?;
+        Some(End { text: text.into(), code: code.map(code_text), fatal: fatal_line(&tail), ran: true })
+    }
+}
+
+/// Ends the game with everything it started. On Windows it runs itself again when an address it needs is taken
+/// (runtime/memory.c), and the first process only waits for the second.
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).creation_flags(0x0800_0000)
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let _ = child.kill();
+}
+
+/// How a game ended, or why it did not start, for the window (GameEnd.svelte).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct End {
+    /// The sentence, in English: the window has it in the player's language too.
+    pub text: String,
+    pub code: Option<String>,
+    /// The last FATAL line of the game's log.
+    pub fatal: Option<String>,
+    /// The game ran, so there is a log; else the start was refused.
+    pub ran: bool,
+}
+
+impl End {
+    pub fn refused(e: &LaunchError) -> End {
+        End { text: e.to_string(), code: None, fatal: None, ran: false }
+    }
+}
+
+/// An exit code as it is written where a player can look it up: Windows' own codes in hexadecimal, a Linux signal named.
+fn code_text(code: i32) -> String {
+    match code {
+        129..=192 => format!("{code} (signal {})", code - 128),
+        _ if code as u32 >= 0x4000_0000 => format!("0x{:08X}", code as u32),
+        _ => code.to_string(),
+    }
+}
+
+/// The sentence for a game that ended with `code`: `None` only when the player closed it. 70 to 72 are the runtime's own
+/// (dispatch.h), the large ones Windows', 128 + n a Linux signal.
+fn end_text(code: Option<i32>, opened: bool, stopped: bool) -> Option<&'static str> {
+    if stopped {
+        return Some("You stopped the game.");
+    }
+    let Some(code) = code else { return Some("How the game ended is not known.") };
+    Some(match (code, code as u32) {
+        (0, _) if opened => return None,
+        (0, _) => "The game ended before its window opened.",
+        (70, _) => "The game stopped on an error.",
+        (72, _) => "The graphics driver stopped, and the game with it.",
+        (RESTART_EXIT, _) => "The game asked to be started again right after its start. Press Play.",
+        (1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager.",
+        // Ctrl+C, the end of the session; SIGHUP, SIGINT, SIGQUIT, SIGTERM
+        (_, 0xC000_013A | 0x4001_0004 | 0xC000_026B) | (129 | 130 | 131 | 143, _) => "The game was ended from outside.",
+        (137, _) => "The system or another program ended the game. The system does that when memory runs out.",
+        (_, 0xC000_0017 | 0xC000_012D) => "Windows ran out of memory. Close other programs and try again.",
+        // a DLL that is not there, is not one, lacks a function or does not start
+        (_, 0xC000_0135 | 0xC000_007B | 0xC000_0139 | 0xC000_0142) => {
+            "Windows could not load a file the game needs. Build the game again in Setup."
+        }
+        (71 | 129..=192, _) | (_, 0x8000_0000..) => "The game crashed.",
+        _ => "The game ended with an error.",
+    })
+}
+
+/// The last FATAL line of a log, short enough to show.
+fn fatal_line(text: &str) -> Option<String> {
+    let line = text.lines().rev().find_map(|l| l.find("FATAL: ").map(|at| l[at..].trim_end()))?;
+    Some(match line.char_indices().nth(300) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
+    })
 }
 
 /// What the game is told of the graphics card its settings file asks for. A number (`gpu_index`, up to 0.4.3) is a place
@@ -128,8 +287,9 @@ fn gpu_env(settings: &std::collections::BTreeMap<String, String>, older_game: bo
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| ("HWAOI_GPU_NAME", stem.to_string()))
 }
 
+/// Starts the game. The caller waits for its end and starts it again when the in-game menu's Restart asks for it.
 pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&crate::nintendo::Handoff>,
-              restart: bool, copy: Option<&Path>, dlss: Option<&Path>) -> Result<Launched, LaunchError> {
+              copy: Option<&Path>, dlss: Option<&Path>) -> Result<Launched, LaunchError> {
     let copy = copy.map(std::path::absolute).transpose().map_err(|e| LaunchError::Other(e.to_string()))?;
     check(cfg, paths, copy.as_deref())?;
     // The child runs from its bin directory. Resolve CLI-relative paths before changing
@@ -210,7 +370,8 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         env.push(("HWAOI_FULLSCREEN", "1".into()));
     }
     let older_game = crate::config::game_state(cfg, paths).engine_changed;
-    env.extend(gpu_env(&crate::settings::read(cfg, paths), older_game, crate::system::gpus));
+    let settings = crate::settings::read(cfg, paths);
+    env.extend(gpu_env(&settings, older_game, crate::system::gpus));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -233,7 +394,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     }
     cmd.env_remove("AOD_NINTENDO_HANDOFF");
     if let Some(handoff) = handoff { handoff.pass_to(&mut cmd); }
-    if restart { cmd.env("AOD_RESTART_EXIT", RESTART_EXIT.to_string()); } else { cmd.env_remove("AOD_RESTART_EXIT"); }
+    cmd.env("AOD_RESTART_EXIT", RESTART_EXIT.to_string());
     // The copy where the player keeps it now (checked above to be the one of the build); else where it was.
     match &copy {
         Some(c) => { cmd.env("HWAOI_NUP_PATH", c); }
@@ -246,56 +407,116 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console; the game opens its own window
     }
     let child = cmd.spawn().map_err(|e| LaunchError::Other(format!("Could not start the game: {e}")))?;
+    let window = Arc::new(GameWindow::default());
     #[cfg(windows)]
-    hand_foreground(child.id());
-    Ok(Launched { child, log: log_path, started: std::time::Instant::now() })
+    watch_window(child.id(), &exe, window.clone());
+    #[cfg(not(windows))]
+    watch_window(&log_path, window.clone());
+    Ok(Launched { child, log: log_path, started: Instant::now(), settings, window })
 }
 
 /// The game opens its window behind the others without taking focus, and reads no controller until that window is in
 /// the foreground (runtime gfx_window_win.c, input.c `pad_focus_gate`): a player who pressed Play with a pad saw the
 /// game ignore it until they clicked the window (player reports RL-10, RL-7). This process may set the foreground at
 /// Play (the player just used our window, or RecompLauncher started us from its own), so it lets the game take it
-/// (the runtime's own call in Big Picture) and brings the game's window up as soon as it shows.
+/// (the runtime's own call in Big Picture) and brings the game's window up as soon as it shows. That is for as long as the
+/// game runs: a first start on a slow PC takes minutes.
 #[cfg(windows)]
-fn hand_foreground(pid: u32) {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+fn watch_window(pid: u32, exe: &Path, game: Arc<GameWindow>) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow,
         GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
     };
-    struct Found {
-        pid: u32,
+    struct Find {
+        exe: std::path::PathBuf,
+        /// The game's process, and those already seen to be other programs.
+        game: Vec<u32>,
+        others: Vec<u32>,
         window: HWND,
     }
+    /// The game that has run itself again (`kill_tree`) has its window in a process of its own.
+    fn runs(pid: u32, exe: &Path) -> bool {
+        let mut name = [0u16; 2048];
+        let mut len = name.len() as u32;
+        // SAFETY: a handle of our own, closed here; the buffer has the length the call is told.
+        let known = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() { return false; }
+            let known = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(process);
+            known
+        };
+        known && std::fs::canonicalize(String::from_utf16_lossy(&name[..len as usize])).is_ok_and(|p| p == exe)
+    }
     // The game's main window: visible, top-level, of the game's process, with no owner (the software keyboard has one).
-    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> windows_sys::core::BOOL {
-        let found = unsafe { &mut *(found as *mut Found) };
+    unsafe extern "system" fn each(window: HWND, find: LPARAM) -> windows_sys::core::BOOL {
+        let find = unsafe { &mut *(find as *mut Find) };
+        if unsafe { IsWindowVisible(window) } == 0 || !unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+            return 1;
+        }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(window, &mut pid) };
-        if pid == found.pid && unsafe { IsWindowVisible(window) } != 0 && unsafe { GetWindow(window, GW_OWNER) }.is_null() {
-            found.window = window;
+        if !find.game.contains(&pid) && !find.others.contains(&pid) {
+            if runs(pid, &find.exe) { find.game.push(pid) } else { find.others.push(pid) }
+        }
+        if find.game.contains(&pid) {
+            find.window = window;
             return 0;
         }
         1
     }
     unsafe { AllowSetForegroundWindow(pid) };
+    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     // The window shows after the first pipelines are built, which takes longer on a first, cold start. Windows itself
     // refuses the foreground once the player has turned to another program meanwhile: the taskbar button flashes then.
     std::thread::spawn(move || {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while std::time::Instant::now() < until {
-            let mut found = Found { pid, window: std::ptr::null_mut() };
-            unsafe { EnumWindows(Some(each), &mut found as *mut Found as LPARAM) };
-            if !found.window.is_null() {
+        let mut find = Find { exe, game: vec![pid], others: Vec::new(), window: std::ptr::null_mut() };
+        while !game.ended.load(Ordering::SeqCst) {
+            unsafe { EnumWindows(Some(each), &mut find as *mut Find as LPARAM) };
+            if !find.window.is_null() {
                 unsafe {
-                    if GetForegroundWindow() != found.window {
-                        BringWindowToTop(found.window);
-                        SetForegroundWindow(found.window);
+                    if GetForegroundWindow() != find.window {
+                        BringWindowToTop(find.window);
+                        SetForegroundWindow(find.window);
                     }
                 }
+                game.opened.store(true, Ordering::SeqCst);
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
+/// What the runtime writes once the game's window is there (gfx_present.c gfx_window_start, gfx_window_focus_changed).
+#[cfg(any(test, not(windows)))]
+const WINDOW_LINE: &[u8] = b"[host] gfx: window ";
+
+/// Whether the log has said so in what was written since the last look; `tail` keeps the end of that for the next one.
+#[cfg(any(test, not(windows)))]
+fn window_in_log(log: &mut impl std::io::Read, tail: &mut Vec<u8>) -> bool {
+    let _ = log.read_to_end(tail);
+    if tail.windows(WINDOW_LINE.len()).any(|w| w == WINDOW_LINE) {
+        return true;
+    }
+    tail.drain(..tail.len().saturating_sub(WINDOW_LINE.len()));
+    false
+}
+
+/// Elsewhere the desktop puts a new window in front by itself; the game's log says when there is one.
+#[cfg(not(windows))]
+fn watch_window(log: &Path, game: Arc<GameWindow>) {
+    let Ok(mut log) = std::fs::File::open(log) else { return };
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        while !game.ended.load(Ordering::SeqCst) {
+            if window_in_log(&mut log, &mut tail) {
+                game.opened.store(true, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
     });
 }
@@ -362,20 +583,114 @@ mod tests {
         assert_eq!(of("fov", "100", true), None);
     }
 
+    /// A program in the game's place, with a log of its own.
+    fn started(name: &str, script: &str) -> Launched {
+        let log = std::env::temp_dir().join(format!("aod-game-{name}-{}.log", std::process::id()));
+        std::fs::write(&log, "[host] boot\n").unwrap();
+        let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        let child = cmd.args([if cfg!(windows) { "/C" } else { "-c" }, script]).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        Launched { child: child.unwrap(), log, started: Instant::now(), settings: BTreeMap::new(), window: Arc::default() }
+    }
+
+    #[test]
+    fn only_a_game_the_player_closed_ends_without_a_word() {
+        let say = |code: i32| end_text(Some(code), true, false);
+        assert_eq!(say(0), None);
+        assert_eq!(end_text(Some(0), false, false), Some("The game ended before its window opened."));
+        assert_eq!(end_text(Some(0), false, true), Some("You stopped the game."));
+        assert_eq!(end_text(None, true, false), Some("How the game ended is not known."));
+        for code in (1..=255).chain([0xC000_0005u32, 0xC000_0135, 0x4001_0004, 0x8000_0003, u32::MAX].map(|c| c as i32)) {
+            for opened in [true, false] {
+                assert!(end_text(Some(code), opened, false).is_some(), "{code} says nothing");
+            }
+        }
+        assert_eq!(say(70), Some("The game stopped on an error."));
+        assert_eq!(say(72), Some("The graphics driver stopped, and the game with it."));
+        for crash in [71, 0xC000_0005u32 as i32, 0xC000_0409u32 as i32, 128 + 11, 128 + 6] {
+            assert_eq!(say(crash), Some("The game crashed."), "{crash}");
+        }
+        assert!(say(0xC000_0135u32 as i32).unwrap().contains("could not load a file"));
+        assert!(say(128 + 9).unwrap().contains("memory runs out"));
+        assert_eq!(say(128 + 15), Some("The game was ended from outside."));
+        assert_eq!([70, -1073741819, 139, 1].map(code_text), ["70", "0xC0000005", "139 (signal 11)", "1"]);
+    }
+
+    /// GitHub #149: the log ended in the middle of the start, and nothing said how.
+    #[test]
+    fn the_games_log_ends_with_its_exit_code_and_time() {
+        let mut l = started("end", "exit 71");
+        let code = l.wait(&AtomicBool::new(false), || panic!("no window here"));
+        assert_eq!(code, Some(71));
+        let log = std::fs::read_to_string(&l.log).unwrap();
+        let line = log.strip_prefix("[host] boot\n").unwrap();
+        assert!(line.starts_with(&format!("[launcher] Age of Decomp {}: the game ended with code 71 after ", crate::VERSION)), "{line}");
+        assert!(line.ends_with(" s, before its window opened\n"), "{line}");
+        std::fs::remove_file(&l.log).unwrap();
+    }
+
+    #[test]
+    fn a_game_that_never_opens_its_window_can_be_stopped() {
+        // As the game that ran itself again: the program started here only waits for another one.
+        let mut l = started("stop", if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" });
+        let stop = Arc::new(AtomicBool::new(false));
+        let press = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            press.store(true, Ordering::SeqCst);
+        });
+        let code = l.wait(&stop, || panic!("no window here"));
+        assert!(l.started.elapsed() < Duration::from_secs(20) && code != Some(0), "{code:?}");
+        assert!(std::fs::read_to_string(&l.log).unwrap().ends_with("before its window opened, stopped by the player\n"));
+        assert_eq!(l.end(code, true).unwrap().text, "You stopped the game.");
+        std::fs::remove_file(&l.log).unwrap();
+    }
+
+    #[test]
+    fn the_end_shows_the_last_fatal_line_and_a_lost_graphics_device() {
+        let mut l = started("fatal", "exit 70");
+        let code = l.wait(&AtomicBool::new(false), || {});
+        std::fs::write(&l.log, "FATAL: an older line\n[host] x\nFATAL: vk: upload submit failed (-4)\n[host] fatal: memory\n").unwrap();
+        let end = l.end(code, false).unwrap();
+        assert_eq!(end.fatal.as_deref(), Some("FATAL: vk: upload submit failed (-4)"));
+        assert_eq!((end.text.as_str(), end.code.as_deref()), ("The graphics driver stopped, and the game with it.", Some("70")));
+        std::fs::write(&l.log, format!("FATAL: {}\n", "é".repeat(400))).unwrap();
+        let end = l.end(code, false).unwrap();
+        assert_eq!((end.text.as_str(), end.fatal.unwrap().chars().count()), ("The game stopped on an error.", 301));
+        std::fs::remove_file(&l.log).unwrap();
+    }
+
+    #[test]
+    fn the_log_says_when_the_games_window_is_there() {
+        let mut tail = Vec::new();
+        assert!(!window_in_log(&mut &b"[host] gfx: monitor refresh rate 60.000 Hz\nFATAL: gfx: window creation failed\n[host] gfx: win"[..], &mut tail));
+        assert!(window_in_log(&mut &b"dow 1920x1080 at DPI 144, swapchain 1920x1080 format 44\n"[..], &mut tail), "a line cut by the look");
+        let runtime = include_str!("../../../../engine/source/runtime/gfx_present.c");
+        assert!(runtime.contains("rt_log(\"gfx: window %dx%d at DPI"), "the runtime still writes the line");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_seen_as_in_use() {
+        assert!(in_use(&std::env::current_exe().unwrap()));
+        let copy = std::env::temp_dir().join(format!("aod-in-use-{}.exe", std::process::id()));
+        std::fs::write(&copy, "not running").unwrap();
+        assert!(!in_use(&copy) && !in_use(&copy.with_extension("missing")));
+        std::fs::remove_file(copy).unwrap();
+    }
+
     #[test]
     fn restart_only_on_its_code_after_a_few_seconds() {
-        let mut cmd = if cfg!(windows) { Command::new("cmd") } else { Command::new("true") };
-        if cfg!(windows) { cmd.args(["/C", "exit 0"]); }
-        let mut child = cmd.spawn().unwrap();
-        let _ = child.wait();
-        let ago = |s| std::time::Instant::now().checked_sub(std::time::Duration::from_secs(s)).unwrap();
-        let mut l = Launched { child, log: "game.log".into(), started: ago(10) };
+        let mut l = started("restart", "exit 0");
+        let _ = l.child.wait();
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        l.started = ago(10);
         assert!(l.wants_restart(Some(RESTART_EXIT)));
         assert!(!l.wants_restart(Some(0)));
         assert!(!l.wants_restart(Some(64)));
         assert!(!l.wants_restart(None));
         l.started = ago(1);
         assert!(!l.wants_restart(Some(RESTART_EXIT)), "a game that asks again at once is not started again");
+        std::fs::remove_file(&l.log).unwrap();
     }
 
     #[test]
