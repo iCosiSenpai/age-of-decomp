@@ -36,8 +36,11 @@ PAYLOADS = {"movie.bin": bytes.fromhex("1a45dfa3") + b"film" * 20,   # sorted, a
 # for reads that cover FIXTURE_FLIP_AT (a file offset), FIXTURE_FLIP=once puts a wrong byte at that offset into the
 # first and FIXTURE_FLIP=always a different one into each. Covering, not starting at it: the second read of a failed
 # entry from the .nup goes past the file cache in sector-aligned reads (romfs.c sha_range_direct, GitHub #105).
+# FIXTURE_FLIP=refused: the first three reads find their buffer read-only. FIXTURE_STAY: the process lives on for so many
+# milliseconds; every write of romfs-verified.bin is a line.
 READER = r'''
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "platform/platform.h"
@@ -47,6 +50,7 @@ int64_t fixture_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     const char *flip = getenv("FIXTURE_FLIP"), *at = getenv("FIXTURE_FLIP_AT");
     uint64_t pos = at ? strtoull(at, NULL, 0) : 0;
     // cached: every read that starts at the offset (the cache's reads of the entry), not the aligned ones from the disk
+    if (got > 0 && flip && at && !strcmp(flip, "refused")) return flips++ < 3 && pos >= off && pos < off + n ? -2 : got;
     if (got > 0 && flip && at && !strcmp(flip, "cached") && off == pos) {
         ((uint8_t *)buf)[0] ^= 0x5a;
         return got;
@@ -57,6 +61,14 @@ int64_t fixture_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         ((uint8_t *)buf)[pos - off] ^= (uint8_t)flips;
     }
     return got;
+}
+int fixture_write_atomic(const char *path, const void *data, size_t n) {
+    printf("writes %s\n", strstr(path, "romfs-verified.bin") ? "romfs-verified.bin" : path);
+    return plat_file_write_atomic(path, data, n);
+}
+__attribute__((destructor)) static void stay(void) {
+    const char *ms = getenv("FIXTURE_STAY");
+    if (ms) plat_sleep_ms((uint32_t)atoi(ms)), fflush(stdout);
 }
 '''
 
@@ -105,8 +117,8 @@ class RomfsVerify(unittest.TestCase):
         flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections",
                  "-I", str(cls.build), "-I", str(RUNTIME)]
         romfs_o = cls.build / "romfs.o"
-        subprocess.run([cc, *flags, "-Dplat_file_pread=fixture_pread", "-c", str(RUNTIME / "romfs.c"), "-o",
-                        str(romfs_o)], check=True)
+        subprocess.run([cc, *flags, "-Dplat_file_pread=fixture_pread", "-Dplat_file_write_atomic=fixture_write_atomic",
+                        "-c", str(RUNTIME / "romfs.c"), "-o", str(romfs_o)], check=True)
         cls.exe = top / ("fixture.exe" if windows else "fixture")
         subprocess.run([cc, *flags, str(romfs_o), str(cls.build / "reader.c"), str(RUNTIME / "sha256.c"),
                         str(platform), str(RUNTIME / "platform/common.c"),
@@ -134,11 +146,11 @@ class RomfsVerify(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def run_fixture(self, path, **env):
+    def run_fixture(self, *paths, **env):
         environ = {k: v for k, v in os.environ.items() if not k.startswith(("TOTK_", "HWAOI_", "DKB_", "FIXTURE_"))}
         environ.update(FIXTURE_ROMFS=str(self.cache_dir), FIXTURE_PROFILE=str(self.profile),
                        TOTK_ROMFS_INDEX=str(self.bin / "romfs-index.bin"), HWAOI_NUP_PATH=str(self.nup), **env)
-        return subprocess.run([str(self.exe), path], env=environ, capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(self.exe), *paths], env=environ, capture_output=True, text=True, timeout=60)
 
     def damage(self, file: Path, at: int):
         data = bytearray(file.read_bytes())
@@ -216,6 +228,23 @@ class RomfsVerify(unittest.TestCase):
         self.assertEqual(done.returncode, 70, done.stdout + done.stderr)
         self.assertIn("the .nup on the drive is right, but the copy of it the system keeps in memory", done.stdout)
         self.assertNotIn("playing on", done.stdout)
+
+    def test_loading_does_not_wait_for_the_note_of_what_was_verified(self):
+        # Up to 0.4.5 each first open wrote and flushed the file on the thread that loads.
+        names = ["movie.bin", "raw.bin", "z.bin", "zz.bin"]
+        done = self.run_fixture(*names, FIXTURE_STAY="1500")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines.count("writes romfs-verified.bin"), 1, done.stdout)
+        self.assertEqual(lines[-1], "writes romfs-verified.bin", "a file was opened after a write: " + done.stdout)
+        self.assertIn(f"RomFS: 4 of {len(self.rows)} entries already verified", self.run_fixture("raw.bin").stdout)
+
+    def test_a_read_whose_buffer_was_read_only_is_made_again(self):
+        # memory.c makes idle memory read-only; a read that takes longer than its hold of 5 s meets that. It ended the game.
+        done = self.run_fixture("raw.bin", FIXTURE_FLIP="refused", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("refused, the buffer is not writable: once more", done.stdout)
+        self.assertIn("file raw.bin 17 raw fixture bytes", done.stdout)
 
     def test_bytes_that_change_at_every_read(self):
         done = self.run_fixture("raw.bin", FIXTURE_FLIP="always", FIXTURE_FLIP_AT=str(self.rows["raw.bin"]["offset"]))

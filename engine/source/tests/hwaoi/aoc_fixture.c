@@ -27,7 +27,8 @@ void rt_log(const char *fmt, ...) {
     va_end(ap);
     fputc('\n', stdout);
 }
-void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n; }
+static int frozen;   // so many reads find their buffer read-only (memory.c), unless mem_thaw comes in between
+void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n, frozen -= frozen > 0; }
 const RtConfig *rt_config(void) { return NULL; }
 void fs_trace(const char *what, const char *path) { (void)what, (void)path; }
 int romfs_owns(const char *path) { return path && !strncmp(path, "rom:", 4); }
@@ -57,6 +58,7 @@ void plat_file_close(PlatFile *f) {
     free(f);
 }
 int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
+    if (frozen) return -2;
     if (_fseeki64(f->f, (long long)off, SEEK_SET)) return -1;
     return (int64_t)fread(buf, 1, n, f->f);
 }
@@ -97,6 +99,8 @@ static void read_all(const char *path, const char *want) {
     CHECK(aoc_size(&size, h) == 0 && size == (int64_t)strlen(want), "size %s", path);
     CHECK(aoc_read(&got, h, 0, buf, sizeof buf) == 0 && got == strlen(want) && !memcmp(buf, want, got), "read %s", path);
     CHECK(aoc_read(&got, h, 2, buf, 1) == 0 && got == 1 && buf[0] == want[2], "offset read %s", path);
+    memset(buf, 0, sizeof buf), frozen = 3;
+    CHECK(aoc_read(&got, h, 0, buf, sizeof buf) == 0 && got == strlen(want) && !memcmp(buf, want, got), "refused read %s", path);
     CHECK(aoc_read(&got, h, size, buf, 4) == 0 && got == 0, "read at end %s", path);
     CHECK(aoc_read(&got, h, size + 1, buf, 4) == FS_R_INVALID, "read past end %s", path);
     aoc_close(h);

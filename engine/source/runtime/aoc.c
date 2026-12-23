@@ -400,9 +400,13 @@ uint32_t aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint6
     if ((uint64_t)offset > fsize || (!buffer && size)) return FS_R_INVALID;
     uint64_t n = size < fsize - (uint64_t)offset ? size : fsize - (uint64_t)offset, done = 0;
     if (n) mem_thaw((uint64_t)(uintptr_t)buffer, n);
-    while (done < n) {
+    for (int again = 0; done < n;) {
         uint32_t chunk = n - done > AOC_READ_CHUNK ? AOC_READ_CHUNK : (uint32_t)(n - done);
         int64_t r = plat_file_pread(e.f, (uint8_t *)buffer + done, chunk, (uint64_t)offset + done);
+        if (r == -2 && again++ < 8) {   // the buffer is not writable any more, as in romfs.c read_at
+            mem_thaw((uint64_t)(uintptr_t)buffer, n);
+            continue;
+        }
         if (r <= 0) rt_fatal("aoc: read failure in %s", aocs[e.aoc].files[e.file].path);
         done += (uint64_t)r;
     }

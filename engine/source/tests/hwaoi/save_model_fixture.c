@@ -90,6 +90,7 @@ typedef struct {
     int posix;                   // as on Linux: a folder is renamed whoever has a file in it open
     int cow;                     // as on Btrfs: writing over a file needs room too
     int slow;                    // the game takes its time between two files, and does not flush them
+    int refuse;                  // so many reads find their buffer read-only (memory.c froze it)
     int saving;                  // scenario "closing": the game has begun a save
     int says;                    // print the log
     int in_work, committed_gen, ok_gen, told, told_done, failures_said;   // what the game wrote last and committed, what a
@@ -451,6 +452,7 @@ void plat_file_close(PlatFile *f) { f->used = 0; }
 int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     step();
     const Ino *i = &W->now.i[f->ino];
+    if (W->refuse > 0 && W->refuse--) return -2;
     if (off >= i->size) return 0;
     if (n > i->size - off) n = (uint32_t)(i->size - off);
     memcpy(buf, i->data + off, n);
@@ -937,6 +939,12 @@ static void refused_session(void *arg) {
     pass(3000);
     if (f->how) fs_save_flush();
 }
+static void refused_read(void *arg) {
+    (void)arg;
+    game_start();
+    W->refuse = 4;
+    K->found = game_read();
+}
 static void refused(void) {
     int n = 0;
     for (int left = 0; left < 2; left++)
@@ -955,6 +963,9 @@ static void refused(void) {
                 EXPECT(v == (next ? 4 : 2), "after a write the disk refused %s: the next start finds %d",
                        next ? "and a save after it" : "", v);
             }
+    W->ok_gen = 0;
+    run(refused_read, NULL, 0);
+    EXPECT(!W->fatal && K->found == 4, "a read whose buffer was read-only: %s, the game reads %d", W->fatal_text, K->found);
     printf("refused: %d writes of the game the disk refused\n", n);
 }
 
