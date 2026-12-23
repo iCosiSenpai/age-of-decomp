@@ -5,10 +5,12 @@ import { PREPARE_STAGES } from './api';
 import type {
   DiskInfo,
   DlssStatus,
+  GameEnd,
   LauncherState,
   NupReport,
   Pad,
   PadState,
+  PlayState,
   PrepareEvent,
   SettingValues,
   SystemInfo,
@@ -52,7 +54,40 @@ const demoState: LauncherState = {
   diagnostics: null,
   hdr_screen: params.get('hdr') !== '0',   // ?hdr=0: a PC with no HDR screen turned on
   controllers: false,   // the browser preview reads pads through the WebView's Gamepad API
+  // ?update=failed: the update this start comes from was not installed
+  update_failed: params.get('update') === 'failed' ? 'Windows kept a file of Age of Decomp open, so the update was not installed. Nothing has changed. Close the game and any other window of Age of Decomp, then try again.' : null,
+  play: { running: false, fetching: null, note: null, opened: false, settings: null, end: null },
 };
+
+/** `?end=` for a game that ends another way than by being closed: crash, fatal, refused; `?end=never`: it never opens a
+ *  window; `?fsr`: AMD's files are fetched first. */
+const ENDS: Record<string, GameEnd> = {
+  crash: { text: 'The game crashed.', code: '0xC0000005', fatal: null, next: 'logs', stopped: false },
+  fatal: { text: 'The game stopped on an error.', code: '70', fatal: 'FATAL: resolution: HWAoI display patch page unavailable', next: 'logs', stopped: false },
+  refused: { text: 'Your game file cannot be read (not a NUP package (wrong header)): D:\\Games\\game (1).nup. Put it back where it was, or set up again.', code: null, fatal: null, next: 'setup', stopped: false },
+};
+let demoStopped = false;
+async function demoPlay() {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const tell = (play: Partial<PlayState>) => demoListeners['game']?.(Object.assign(demoState.play, play));
+  const over = (end: GameEnd | null) => {
+    demoListeners['pads']?.(demoPads);
+    tell({ running: false, fetching: null, note: null, opened: false, settings: null, end });
+  };
+  const kind = params.get('end') ?? '';
+  demoStopped = false;
+  tell({ running: true, end: null });
+  if (params.has('fsr')) for (let i = 0; i <= 10; i++) { tell({ fetching: i / 10 }); await wait(200); }
+  if (kind === 'refused') return over(ENDS.refused);
+  demoListeners['pads']?.([]);   // the game has them
+  tell({ fetching: null, settings: { ...demoSettings }, note: params.get('fsr') === 'failed' ? "AMD's FSR files could not be downloaded: the game starts without FSR." : null });
+  while (kind === 'never' && !demoStopped) await wait(100);
+  if (demoStopped) return over({ text: 'You stopped the game.', code: null, fatal: null, next: 'logs', stopped: true });
+  await wait(1500);
+  tell({ opened: true });
+  await wait(Number(params.get('playfor') ?? 4) * 1000);
+  over(ENDS[kind] ?? null);
+}
 
 let demoSettings: SettingValues = { fps_limit: '60' };
 if (params.get('gpu') === 'weak') demoSettings.gpu_name = 'Intel(R) UHD Graphics';
@@ -72,7 +107,7 @@ const demoPads: Pad[] = [
 ];
 
 export async function demo(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  if (cmd === 'check_updates') return { current: '0.4.2', latest: params.has('update') ? 'v0.4.3' : 'v0.4.2', available: params.has('update'), previous_error: null };
+  if (cmd === 'check_updates') return { current: '0.4.2', latest: params.has('update') ? 'v0.4.3' : 'v0.4.2', available: params.has('update') };
   if (cmd === 'install_update') throw new Error('Update installation is available in the desktop compiler.');
   await new Promise((r) => setTimeout(r, 120));
   switch (cmd) {
@@ -95,7 +130,11 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
         vulkan: '1.4.363',
       } satisfies SystemInfo;
     case 'disk_info':
-      return { path: String(args?.path ?? ''), free_gb: 106.2, total_gb: 239 } satisfies DiskInfo;
+      // ?free=10: that many GB; ?free=unknown: the system does not say
+      return {
+        path: String(args?.path ?? ''), total_gb: params.get('free') === 'unknown' ? null : 239, need_gb: demoState.game.status === 'none' ? 20 : 2,
+        free_gb: params.get('free') === 'unknown' ? null : Number(params.get('free') ?? 106.2),
+      } satisfies DiskInfo;
     case 'find_nups':
       return ['D:\\Games\\Hyrule_Warriors_Age_of_Imprisonment.nup'];
     case 'inspect_nup':
@@ -112,6 +151,8 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
         ],
       } satisfies NupReport;
     case 'set_game':
+      // ?savefail: the launcher cannot write its settings
+      if (params.has('savefail')) throw new Error('Access is denied. (os error 5)');
       demoState.game.nup = String(args?.nup);
       demoState.game.output = String(args?.output);
       return structuredClone(demoState);
@@ -144,8 +185,10 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
     case 'pad_rumble':
       return true;
     case 'play':
-      setTimeout(() => demoListeners['game']?.({ kind: 'started' }), 300);
-      setTimeout(() => demoListeners['game']?.({ kind: 'exited', code: 0 }), 4000);
+      void demoPlay();
+      return;
+    case 'stop_game':
+      demoStopped = true;
       return;
     case 'licenses':
       return 'Age of Decomp — GPL-3.0-or-later (demo)';

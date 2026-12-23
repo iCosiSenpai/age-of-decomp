@@ -27,6 +27,32 @@ export function tr(en: string, params?: Record<string, string | number>): string
   return text;
 }
 
+/** The keys with {1}, {2}… in the place of values, each with the pattern its English sentences fit, the longest first. */
+const patterns: Partial<Record<Locale, [string, RegExp][]>> = {};
+function patternsOf(words: Record<string, string>): [string, RegExp][] {
+  return (patterns[current] ??= Object.keys(words)
+    .filter((key) => key.includes('{1}'))
+    .sort((a, b) => b.length - a.length)
+    .map((key) => [key, new RegExp(`^${key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{\d\}/g, '([^]+?)')}$`)]));
+}
+
+/**
+ * What the backend says (an error, a check's result), in the interface language. It comes in English with its values in
+ * it, "Game file not found: D:\\game.nup", and its key has them as {1}, {2}…; a value can be such a sentence itself.
+ * check-i18n.mjs finds these sentences in the Rust sources. One without a translation stays English.
+ */
+export function said(message: unknown): string {
+  const text = message instanceof Error ? message.message : String(message);
+  const words = dictionaries[current];
+  if (!words) return text;
+  if (words[text]) return words[text];
+  for (const [key, pattern] of patternsOf(words)) {
+    const values = pattern.exec(text);
+    if (values) return words[key].replace(/\{(\d)\}/g, (_, n) => said(values[Number(n)]));
+  }
+  return text;
+}
+
 /** Catalogue labels and help come from catalog.json (English); they are looked up in the same dictionary. */
 export function trc(en: string): string {
   return dictionaries[current]?.[en] ?? en;

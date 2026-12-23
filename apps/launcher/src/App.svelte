@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, isTauri } from './lib/api';
-  import { tr } from './lib/i18n.svelte';
+  import { isTauri } from './lib/api';
+  import { said, tr } from './lib/i18n.svelte';
   import { installKeyboardNav, installWebGamepadNav, moveFocus, Repeater, type NavButton, type NavHandlers } from './lib/nav';
   import { app, NAV } from './lib/state.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
   import NavRail from './lib/components/NavRail.svelte';
   import HintBar from './lib/components/HintBar.svelte';
+  import GameEnd from './lib/components/GameEnd.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import Home from './lib/pages/Home.svelte';
   import Setup from './lib/pages/Setup.svelte';
@@ -40,7 +41,7 @@
     start: () => {
       // Start plays when Play on the home page would; otherwise it goes where the next step is.
       const game = app.launcher?.game;
-      if (game?.status === 'complete' && game.nup_present && !app.game.running) api.play().catch((e) => app.toast(String(e), 'err'));
+      if (game?.status === 'complete' && game.nup_present && !app.game.running) void app.play();
       else app.page = game?.status === 'complete' ? 'home' : 'setup';
     },
   };
@@ -56,8 +57,8 @@
     installKeyboardNav(handlers);
     // The WebView's gamepad reading only where the backend reads no controller (a plain browser, or no SDL 3): with
     // both, a pad's first press could reach the window twice, once from each, before the first SDL event turned the
-    // WebView's off.
-    installWebGamepadNav(handlers, () => {}, () => !sdlNav && !app.launcher?.controllers);
+    // WebView's off. And while a game that opens no window has the controllers: Stop must be in a pad's reach.
+    installWebGamepadNav(handlers, () => {}, () => app.late || (!sdlNav && !app.launcher?.controllers));
     if (isTauri) {
       // The backend reads every controller through SDL 3 (Switch 2 pads included) and sends logical buttons.
       const { listen } = await import('@tauri-apps/api/event');
@@ -84,6 +85,7 @@
   <TitleBar version={app.launcher?.version ?? ''} />
   {#if ready}
     <Updates startup />
+    <GameEnd />
     {#if app.launcher?.diagnostics_available && app.launcher.diagnostics === null}
       <aside class="consent" aria-label={tr('Anonymous diagnostics')}>
         <div>
@@ -119,7 +121,7 @@
     <div class="loading">
       {#if initError !== null}
         <div class="failed">
-          <p class="error" role="alert"><Icon name="warn" size={20} /> {tr('Age of Decomp could not start.')} <span class="faint">{tr(initError)}</span></p>
+          <p class="error" role="alert"><Icon name="warn" size={20} /> {tr('Age of Decomp could not start.')} <span class="faint">{said(initError)}</span></p>
           <button class="btn primary" data-autofocus onclick={() => location.reload()}>{tr('Try again')}</button>
         </div>
       {:else}

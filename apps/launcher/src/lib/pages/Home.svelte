@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../api';
-  import { tr } from '../i18n.svelte';
+  import { said, tr } from '../i18n.svelte';
   import { gpuInUse } from '../gpus';
   import { app, catalog } from '../state.svelte';
   import Logo from '../components/Logo.svelte';
@@ -18,19 +18,6 @@
   // The graphics card the game will use: the one chosen in Display when it can run the game, else the best that can.
   let gpu = $derived(gpuInUse(app.system?.gpus ?? [], app.settings));
   let quick = $derived(catalog.settings.filter((s) => ['output_res', 'fps_limit', 'fullscreen'].includes(s.key)));
-  let starting = $state(false);
-
-  async function play() {
-    if (!built || app.game.running || starting) return;
-    starting = true;
-    try {
-      await api.play();
-    } catch (e) {
-      app.toast(String(e), 'err');
-    } finally {
-      setTimeout(() => (starting = false), 1500);
-    }
-  }
 </script>
 
 <section class="home">
@@ -66,11 +53,16 @@
 
   <div class="play-row">
     {#if built}
-      <button class="btn primary play" data-autofocus disabled={app.game.running || starting || !nupOk} onclick={play}>
+      <button class="btn primary play" data-autofocus disabled={app.game.running || !nupOk} onclick={() => app.play()}>
         <Icon name="play" size={22} />
-        {app.game.running ? tr('Playing…') : starting ? tr('Starting…') : tr('Play')}
+        {!app.game.running ? tr('Play') : app.game.fetching !== null ? tr('Downloading AMD FSR… {percent}%', { percent: Math.round(app.game.fetching * 100) }) : app.game.opened ? tr('Playing…') : tr('Starting…')}
       </button>
-      <span class="hint faint"><Glyph button="start" family={app.hintPad} /> {tr('from anywhere in the launcher')}</span>
+      {#if app.game.running && !app.game.opened}
+        <button class="btn danger" data-autofocus onclick={() => api.stopGame().catch((e) => app.toast(said(e), 'err'))}>{tr('Stop')}</button>
+        {#if app.late}<span class="hint faint">{tr('The game has no window yet. The first start can take a few minutes on a slow PC.')}</span>{/if}
+      {:else}
+        <span class="hint faint"><Glyph button="start" family={app.hintPad} /> {tr('from anywhere in the launcher')}</span>
+      {/if}
     {:else if status === 'stale'}
       <button class="btn primary play" data-autofocus onclick={() => (app.page = 'setup')}>
         <Icon name="refresh" size={20} />
@@ -90,8 +82,8 @@
       </button>
       <span class="hint faint">{tr('About 10 minutes on a fast PC. Your game file is never changed.')}</span>
     {/if}
-    {#if app.game.lastExit !== null && app.game.lastExit !== 0}
-      <span class="chip err">{tr('The game closed with code {code}', { code: app.game.lastExit })}</span>
+    {#if app.game.note}
+      <span class="chip warn"><Icon name="warn" size={15} /> {said(app.game.note)}</span>
     {/if}
   </div>
 
@@ -132,6 +124,8 @@
             </li>
           {/each}
         </ul>
+      {:else if app.game.running}
+        <p class="muted">{tr('The game has the controllers while it runs: they are back here when it ends.')}</p>
       {:else}
         <p class="muted">{tr('No controller connected. Xbox, PlayStation, Switch and Switch 2 controllers work natively: just connect one.')}</p>
       {/if}

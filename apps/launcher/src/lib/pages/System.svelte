@@ -11,8 +11,8 @@
   let licenses = $state<string | null>(null);
 
   async function setLanguage(v: string) {
-    app.launcher = await api.setUi({ language: v as UiLanguage });
-    setLocale(resolveLocale(app.launcher.ui.language, app.launcher.system_locale));
+    await app.setUi({ language: v as UiLanguage });
+    if (app.launcher) setLocale(resolveLocale(app.launcher.ui.language, app.launcher.system_locale));
   }
 </script>
 
@@ -24,7 +24,7 @@
     <div class="row">
       <div class="l">{tr('Check for updates at startup')}</div>
       <Toggle label={tr('Check for updates at startup')} checked={app.launcher?.ui.check_updates ?? true}
-        onchange={async (v) => (app.launcher = await api.setUi({ check_updates: v }))} />
+        onchange={(v) => app.setUi({ check_updates: v })} />
     </div>
   </div>
 
@@ -40,8 +40,8 @@
       />
     </div>
     <div class="row">
-      <div><div class="l">{tr('Close the launcher when the game starts')}</div><div class="faint">{tr('Otherwise it waits and shows how the session went.')}</div></div>
-      <Toggle label={tr('Close the launcher when the game starts')} checked={app.launcher?.ui.close_on_play ?? false} onchange={async (v) => (app.launcher = await api.setUi({ close_on_play: v }))} />
+      <div><div class="l">{tr('Close the launcher when the game starts')}</div><div class="faint">{tr('It goes away when the game’s window opens, and comes back only if the game stops on an error.')}</div></div>
+      <Toggle label={tr('Close the launcher when the game starts')} checked={app.launcher?.ui.close_on_play ?? false} onchange={(v) => app.setUi({ close_on_play: v })} />
     </div>
   </div>
 
@@ -64,11 +64,11 @@
   <div class="card">
     <h3>{tr('Folders')}</h3>
     <div class="folders">
-      <button class="btn" onclick={() => api.openFolder('game')}><Icon name="folder" size={16} /> {tr('Game')}</button>
-      <button class="btn" onclick={() => api.openFolder('saves')}><Icon name="folder" size={16} /> {tr('Saves')}</button>
-      <button class="btn" onclick={() => api.openFolder('logs')}><Icon name="folder" size={16} /> {tr('Logs')}</button>
-      <button class="btn" onclick={() => api.openFolder('mods')}><Icon name="folder" size={16} /> {tr('Mods')}</button>
-      <button class="btn" onclick={() => api.openFolder('data')}><Icon name="folder" size={16} /> {tr('Launcher data')}</button>
+      <button class="btn" onclick={() => app.openFolder('game')}><Icon name="folder" size={16} /> {tr('Game')}</button>
+      <button class="btn" onclick={() => app.openFolder('saves')}><Icon name="folder" size={16} /> {tr('Saves')}</button>
+      <button class="btn" onclick={() => app.openFolder('logs')}><Icon name="folder" size={16} /> {tr('Logs')}</button>
+      <button class="btn" onclick={() => app.openFolder('mods')}><Icon name="folder" size={16} /> {tr('Mods')}</button>
+      <button class="btn" onclick={() => app.openFolder('data')}><Icon name="folder" size={16} /> {tr('Launcher data')}</button>
     </div>
     <dl class="facts">
       <dt>{tr('Game file')}</dt><dd class="mono">{app.launcher?.game.nup ?? '—'}</dd>

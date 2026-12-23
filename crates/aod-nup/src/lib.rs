@@ -26,6 +26,10 @@ const MAX_PACKAGES: usize = 256;
 const MAX_META_TOTAL: u64 = 64 << 20;
 const MAX_READ_ALL: u64 = 512 << 20;
 const MAX_READ_RESERVE: u64 = 64 << 20;
+/// A name longer than any file system takes, and more text than the paths of any game have (the HWAoI dump's whole TOC
+/// is 389 KiB): a file made to do harm could ask for gigabytes, with names of 4 MB for folders inside each other.
+const MAX_NAME: usize = 1024;
+const MAX_PATHS: usize = 64 << 20;
 const NONE: u32 = u32::MAX;
 
 #[derive(Debug, thiserror::Error)]
@@ -316,8 +320,8 @@ impl Nup {
     fn name(&self, off: u32, len: u32) -> Result<String> {
         let (pool_off, pool_size) = self.pool;
         let (off, len) = (off as usize, len as usize);
-        if off.checked_add(len).is_none_or(|e| e > pool_size) {
-            return corrupt("a name is out of bounds");
+        if len > MAX_NAME || off.checked_add(len).is_none_or(|e| e > pool_size) {
+            return corrupt("a name is too long or out of bounds");
         }
         Ok(String::from_utf8_lossy(&self.toc[pool_off + off..pool_off + off + len]).into_owned())
     }
@@ -406,6 +410,11 @@ impl Nup {
         }
         let mut visited = vec![0u8; (self.dir_count as usize).div_ceil(8)];
         visited[dir as usize / 8] |= 1 << (dir % 8);
+        let mut text = 0usize;
+        let mut path = |prefix: &str, name: &str, end: &str| {
+            text += prefix.len() + name.len() + end.len();
+            if text > MAX_PATHS { corrupt("the names of its files are too long") } else { Ok(format!("{prefix}{name}{end}")) }
+        };
         let mut out = Vec::new();
         let mut stack = vec![(dir, String::new(), 0usize)];
         while let Some((d, prefix, depth)) = stack.pop() {
@@ -421,15 +430,14 @@ impl Nup {
                             return corrupt("folder listed twice");
                         }
                         *byte |= bit;
-                        let name = self.dir_name(c)?;
-                        stack.push((c, format!("{prefix}{name}/"), depth + 1));
+                        stack.push((c, path(&prefix, &self.dir_name(c)?, "/")?, depth + 1));
                     }
                     Node::File(f) => {
                         if out.len() as u64 >= self.file_count {
                             return corrupt("too many files listed");
                         }
                         let e = self.entry(f)?;
-                        out.push((format!("{prefix}{}", e.name), e));
+                        out.push((path(&prefix, &e.name, "")?, e));
                     }
                 }
             }
@@ -730,6 +738,32 @@ mod tests {
             assert!(matches!(nup.children(0), Err(Error::Corrupt(s)) if s == "folder listing out of bounds"));
             assert!(nup.children(1).unwrap().is_empty());
         });
+    }
+
+    /// Folders inside each other with names of 4 MB: the paths of a small file took gigabytes.
+    #[test]
+    fn rejects_names_and_paths_without_an_end() {
+        // 41 folders deep, and 2000 more in the last one; the whole table of contents serves as their name
+        let (deep, wide) = (40u32, 2000u32);
+        let dirs: Vec<(u32, u32)> =
+            (0..deep).map(|i| (i, 1)).chain([(deep, wide)]).chain((0..wide).map(|_| (0, 0))).collect();
+        let children: Vec<u32> = (1..=deep + wide).collect();
+        let named = |length: u32| {
+            let mut bytes = synthetic_graph(&dirs, &children, false);
+            let toc_size = u64_at(&bytes, 0x10);
+            bytes[SUPERBLOCK_SIZE + 24..SUPERBLOCK_SIZE + 32].copy_from_slice(&0u64.to_le_bytes());
+            bytes[SUPERBLOCK_SIZE + 32..SUPERBLOCK_SIZE + 40].copy_from_slice(&toc_size.to_le_bytes());
+            for i in 1..dirs.len() {
+                let d = SUPERBLOCK_SIZE + TOC_HEADER + PACKAGE_SIZE + i * DIR_SIZE;
+                bytes[d + 4..d + 8].copy_from_slice(&length.to_le_bytes());
+            }
+            rehash_toc(&mut bytes);
+            bytes
+        };
+        let refused = |length: u32| with_synthetic("names", &named(length), |nup| nup.walk(0).map(|_| ()));
+        assert!(refused(8).is_ok());
+        assert!(matches!(refused(1000), Err(Error::Corrupt(s)) if s == "the names of its files are too long"));
+        assert!(matches!(refused(1025), Err(Error::Corrupt(s)) if s == "a name is too long or out of bounds"));
     }
 
     #[test]

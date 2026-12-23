@@ -176,14 +176,16 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn from_config(cfg: &Config, paths: &Paths, resolution: String) -> Result<Job, String> {
+    pub fn from_config(cfg: &Config, paths: &Paths) -> Result<Job, String> {
         Ok(Job {
             nup: cfg.nup.as_ref().map(PathBuf::from).ok_or("Choose your game file first")?,
             update: cfg.update_nup.as_ref().map(PathBuf::from),
             dlc: cfg.dlc_nup.as_ref().map(PathBuf::from),
             output: cfg.output(paths),
             jobs: cfg.ui.jobs.min(8),
-            resolution,
+            // The size the player chose is in the settings file, and the engine leaves it alone. Named here, it was
+            // written over what they had changed it to while the game was built.
+            resolution: "auto".into(),
         })
     }
 }
@@ -210,7 +212,7 @@ fn assign_job(child: &std::process::Child) -> Result<(), String> {
     let handle = *JOB.get_or_init(|| unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
-            return Err(format!("Could not create the build job: {}", std::io::Error::last_os_error()));
+            return Err(format!("no build job: {}", std::io::Error::last_os_error()));
         }
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // Below normal for the engine and everything it starts (Python, Ninja, clang, the shader preparation): an
@@ -226,12 +228,12 @@ fn assign_job(child: &std::process::Child) -> Result<(), String> {
         ) == 0 {
             let error = std::io::Error::last_os_error();
             CloseHandle(job);
-            return Err(format!("Could not configure the build job: {error}"));
+            return Err(format!("the build job's limits: {error}"));
         }
         Ok(job as usize)
     }).as_ref().map_err(Clone::clone)?;
     if unsafe { AssignProcessToJobObject(handle as _, child.as_raw_handle() as _) } == 0 {
-        return Err(format!("Could not assign the engine to the build job: {}", std::io::Error::last_os_error()));
+        return Err(format!("the engine's build job: {}", std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -531,6 +533,26 @@ impl Drop for PutBack<'_> {
     }
 }
 
+/// The marker RecompLauncher looks for (`aod-ready-v…json`) goes when a run begins, and comes back here when the run ends
+/// and the finished build is as it was: stopped, or refused by the engine before it changed anything (the game is open,
+/// the disk is full).
+struct Marker<'a> {
+    file: &'a Path,
+    output: &'a Path,
+    was: Option<Vec<u8>>,
+}
+
+impl Drop for Marker<'_> {
+    fn drop(&mut self) {
+        let intact = || crate::config::engine_state(self.output).is_some_and(|state| {
+            state["status"] == "complete" && !crate::config::rebuild_required(&state)
+        }) && paths::game_exe(self.output).is_file();
+        if let Some(bytes) = self.was.take() && !self.file.exists() && intact() {
+            let _ = fs::write(self.file, bytes);
+        }
+    }
+}
+
 /// The variables that name the temporary folder of the compiler the build runs: clang writes its object files there
 /// first and stops with "unable to make temporary file" when the folder does not exist (RecompLauncher #551: its setup
 /// step gave TEMP and TMP a folder of its own that was never made).
@@ -587,11 +609,15 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     }
     let version = crate::config::prepare_version();
     let marker = job.output.join(format!("aod-ready-v{version}.json"));
+    let was = fs::read(&marker).ok();
     let finished = match fs::remove_file(&marker) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
         removed => removed.is_ok(),
     };
+    let _marker = Marker { file: &marker, output: &job.output, was };
     set_aside_early_files(paths, &job.output)?;
+    let cfg = Config { output: Some(job.output.to_string_lossy().into_owned()), ..Config::default() };
+    crate::settings::merge_pending(&cfg, paths)?;
     let _put_back = PutBack(&job.output);
     std::fs::create_dir_all(paths.logs()).map_err(|e| e.to_string())?;
     paths::prune_logs(&paths.logs(), "prepare", paths::LOGS_KEPT - 1);
@@ -692,7 +718,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     if let Err(e) = assign_job(&child) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(e);
+        return Err(format!("Could not start the engine: {e}"));
     }
     control.pid.store(child.id(), Ordering::SeqCst);
     if control.cancel.load(Ordering::SeqCst) {
@@ -723,6 +749,10 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
         let line = String::from_utf8_lossy(&raw).trim_end().to_string();
         let _ = writeln!(log.lock().unwrap(), "{line}");
         if let Some(s) = stage_of(&line) {
+            // With its second stage the engine has made the folder its own.
+            if stage == 1 && s > 1 && let Err(e) = crate::settings::begin_build(&cfg, paths) {
+                let _ = writeln!(log.lock().unwrap(), "Age of Decomp: the settings could not go into the game's file yet ({e})");
+            }
             stage = s;
             emit_progress(stage, engine_share.0 + engine_share.1 * overall(stage, 0.0), &mut sink, true);
             if let Some(c) = check.as_ref().filter(|_| s >= 5) {
@@ -784,11 +814,10 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
                 return Err(msg);
             }
         }
-        let cfg = Config { output: Some(job.output.to_string_lossy().into_owned()), ..Config::default() };
         crate::settings::merge_pending(&cfg, paths)?;
         let part = marker.with_extension(format!("{}.part", std::process::id()));
         let result = serde_json::json!({ "prepare_version": version, "compiler_version": crate::VERSION, "built": paths::stamp() });
-        fs::write(&part, result.to_string()).and_then(|_| fs::rename(part, marker)).map_err(|e| e.to_string())?;
+        fs::write(&part, result.to_string()).and_then(|_| fs::rename(part, &marker)).map_err(|e| e.to_string())?;
         let mut e = Event::new("done");
         e.fraction = Some(1.0);
         e.elapsed_s = Some(started.elapsed().as_secs_f64());

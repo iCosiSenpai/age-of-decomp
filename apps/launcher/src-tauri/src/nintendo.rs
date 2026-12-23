@@ -1,13 +1,26 @@
 //! Windows BLE transport bundled with Age of Decomp; virtual pads live only in our SDL instance.
 use std::path::Path;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+/// This process's helper runs: from `start` until `stop` has seen it end (`aod_nintendo_stop` waits up to 2 s for it).
+static RUNNING: Mutex<bool> = Mutex::new(false);
+static ENDED: Condvar = Condvar::new();
+
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+fn set_running(on: bool) {
+    *RUNNING.lock().unwrap() = on;
+    ENDED.notify_all();
+}
+
+/// Waits until the pad thread has stopped the helper; false when it still runs after `limit`.
+pub fn wait_ended(limit: Duration) -> bool {
+    !*ENDED.wait_timeout_while(RUNNING.lock().unwrap(), limit, |running| *running).unwrap().0
+}
 
 pub struct Handoff {
     #[cfg(windows)]
     data: String,
-    #[cfg(windows)]
-    accepted: OwnedHandle,
 }
 
 impl Handoff {
@@ -16,12 +29,6 @@ impl Handoff {
         command.env("AOD_NINTENDO_HANDOFF", &self.data);
         #[cfg(not(windows))]
         let _ = command;
-    }
-
-    pub fn wait_for_game(&self) {
-        #[cfg(windows)]
-        // SAFETY: the duplicated event is owned by this handoff for the duration of the wait.
-        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.accepted.as_raw_handle(), 8000); }
     }
 }
 
@@ -65,7 +72,7 @@ impl Nintendo {
     pub fn load(_engine: Option<&Path>) -> Option<Self> { None }
 
     #[cfg(windows)]
-    pub fn start(&self) { unsafe { (self.start)(self.helper.as_ptr(), false); } }
+    pub fn start(&self) { set_running(unsafe { (self.start)(self.helper.as_ptr(), false) }); }
     #[cfg(not(windows))]
     pub fn start(&self) {}
     #[cfg(windows)]
@@ -74,29 +81,18 @@ impl Nintendo {
     pub fn tick(&self) {}
     #[cfg(windows)]
     pub fn lend(&self) -> Option<Handoff> {
-        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
         let mut handles = [0; 3];
-        // SAFETY: the adapter writes three machine-word handles. The SDL worker
-        // keeps these handles open until the game exits or accepts ownership.
-        unsafe {
-            if !(self.lend)(handles.as_mut_ptr()) { return None; }
-            let owner = GetCurrentProcess();
-            let mut event = std::ptr::null_mut();
-            if DuplicateHandle(owner, handles[2] as _, owner, &mut event, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
-                return None;
-            }
-            Some(Handoff {
-                data: format!("{}:{:x}:{:x}:{:x}", std::process::id(), handles[0], handles[1], handles[2]),
-                accepted: OwnedHandle::from_raw_handle(event),
-            })
-        }
+        // SAFETY: the adapter writes three machine-word handles. The SDL worker keeps them open until the game has ended.
+        unsafe { (self.lend)(handles.as_mut_ptr()) }
+            .then(|| Handoff { data: format!("{}:{:x}:{:x}:{:x}", std::process::id(), handles[0], handles[1], handles[2]) })
     }
     #[cfg(not(windows))]
     pub fn lend(&self) -> Option<Handoff> { None }
     #[cfg(windows)]
-    pub fn stop(&self) { unsafe { (self.stop)(); } }
+    pub fn stop(&self) {
+        unsafe { (self.stop)(); }
+        set_running(false);
+    }
     #[cfg(not(windows))]
     pub fn stop(&self) {}
 }

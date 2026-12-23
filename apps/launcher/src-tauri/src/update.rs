@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const API: &str = "https://api.github.com/repos/iCosiSenpai/age-of-decomp";
 const OWNED: &[&str] = &["AgeOfDecomp.exe", "aod-cli.exe", "engine", "licenses", "LICENSE.txt", "README.txt",
@@ -25,7 +25,6 @@ pub struct UpdateInfo {
     current: String,
     latest: Option<String>,
     available: bool,
-    previous_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,32 +91,40 @@ pub fn check() -> Result<UpdateInfo, String> {
     // Under RecompLauncher there is no check at all, not only no offer: its guide lists an update check that runs
     // with RECOMPLAUNCHER set among the things a release must not do.
     if managed_by_recomplauncher() {
-        return Ok(UpdateInfo { current: crate::VERSION.into(), latest: None, available: false,
-            previous_error: std::env::var("AOD_UPDATE_ERROR").ok() });
+        return Ok(UpdateInfo { current: crate::VERSION.into(), latest: None, available: false });
     }
     let (_, list) = release_feed()?;
     let latest = newest(&list);
     let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
     Ok(UpdateInfo { current: crate::VERSION.into(), latest: latest.as_ref().map(|(r, _)| r.tag_name.clone()),
-        available: cfg!(windows) && !managed_by_recomplauncher() && latest.is_some_and(|(_, v)| v > current),
-        previous_error: std::env::var("AOD_UPDATE_ERROR").ok() })
+        available: cfg!(windows) && !managed_by_recomplauncher() && latest.is_some_and(|(_, v)| v > current) })
 }
+
+/// Why the update that has just been tried did not go in: `apply` starts the launcher again with it. Not with the check
+/// for updates, which can be turned off or find no GitHub.
+pub fn failed() -> Option<String> {
+    std::env::var("AOD_UPDATE_ERROR").ok().filter(|e| !e.is_empty())
+}
+
+const NO_RELEASE: &str = "No compatible release is available";
+const NOT_WHOLE: &str = "The update did not arrive whole, so it was not installed. Try again.";
 
 fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMut(f64)) -> Result<(), String> {
     if !asset.url.starts_with(&format!("{API}/releases/assets/")) || asset.size > 2 * 1024 * 1024 * 1024 {
-        return Err("Invalid release asset".into());
+        return Err(NO_RELEASE.into());
     }
     let mut response = client.get(&asset.url).header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send().and_then(|r| r.error_for_status()).map_err(|_| "Could not download the update from GitHub")?;
+        .send().and_then(|r| r.error_for_status())
+        .map_err(|_| "Could not download the update from GitHub. Check your connection and try again.")?;
     let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut count = 0u64;
     let mut buffer = [0u8; 65536];
     loop {
-        let n = response.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = response.read(&mut buffer).map_err(|_| NOT_WHOLE)?;
         if n == 0 { break; }
         count += n as u64;
-        if count > asset.size { return Err("Update download exceeds its declared size".into()); }
+        if count > asset.size { return Err(NOT_WHOLE.into()); }
         file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
         hasher.update(&buffer[..n]);
         progress(count as f64 / asset.size.max(1) as f64);
@@ -125,32 +132,32 @@ fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMu
     file.sync_all().map_err(|e| e.to_string())?;
     let digest = format!("sha256:{}", hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
     if count != asset.size || asset.digest.as_deref() != Some(digest.as_str()) {
-        return Err("Update integrity check failed. The installed compiler was kept.".into());
+        return Err(NOT_WHOLE.into());
     }
     Ok(())
 }
 
+/// Err: what is wrong with the package, for the sentence `stage` makes of it.
 fn extract(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let root = format!("AgeOfDecomp-{tag}-Windows-x64");
     let mut total = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let path = file.enclosed_name().ok_or("Unsafe path in update archive")?;
+        let path = file.enclosed_name().ok_or("an unsafe path")?;
         let mut parts = path.components();
         if parts.next().and_then(|c| c.as_os_str().to_str()) != Some(root.as_str()) {
-            return Err("Unexpected update archive layout".into());
+            return Err("an unexpected layout".into());
         }
         let rel = parts.as_path();
         if rel.as_os_str().is_empty() { continue; }
-        let top = rel.components().next().and_then(|c| c.as_os_str().to_str()).ok_or("Invalid update path")?;
+        let top = rel.components().next().and_then(|c| c.as_os_str().to_str()).ok_or("an invalid path")?;
         // A name the archive library cannot read as text is refused like one with a drive or a backslash in it.
         let plain_name = file.name().is_ok_and(|n| !n.contains([':', '\\']));
         if !OWNED.contains(&top) || !plain_name || file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
-            return Err("Unexpected file in update archive".into());
+            return Err(format!("an unexpected file, {}", rel.display()));
         }
-        total = total.checked_add(file.size()).ok_or("Update archive too large")?;
-        if total > 4 * 1024 * 1024 * 1024 { return Err("Update archive too large".into()); }
+        total = total.checked_add(file.size()).filter(|t| *t <= 4 * 1024 * 1024 * 1024).ok_or("too large")?;
         let target = dest.join(rel);
         if file.is_dir() { fs::create_dir_all(&target).map_err(|e| e.to_string())?; }
         else {
@@ -160,20 +167,20 @@ fn extract(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
         }
     }
     for required in ["AgeOfDecomp.exe", "aod-cli.exe", "engine/bundle.json", "recomplauncher.json", "build-info.json"] {
-        if !dest.join(required).is_file() { return Err(format!("Update is missing {required}")); }
+        if !dest.join(required).is_file() { return Err(format!("no {required}")); }
     }
     Ok(())
 }
 
 pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
-    if !cfg!(windows) { return Err("Automatic installation is currently available for the Windows portable compiler.".into()); }
-    if managed_by_recomplauncher() { return Err("RecompLauncher installs Age of Decomp's updates.".into()); }
+    // `check` offers nothing in either case
+    if !cfg!(windows) || managed_by_recomplauncher() { return Err("updates are not installed from here".into()); }
     let destination = std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().to_path_buf();
     if !destination.join("build-info.json").is_file() || !destination.join("engine/bundle.json").is_file() {
         return Err("Run the compiler from the downloaded release folder to install updates.".into());
     }
     let (client, list) = release_feed()?;
-    let (release, version) = newest(&list).ok_or("No compatible release is available")?;
+    let (release, version) = newest(&list).ok_or(NO_RELEASE)?;
     if version <= Version::parse(crate::VERSION).map_err(|e| e.to_string())? { return Err("The compiler is already up to date.".into()); }
     let asset = release.assets.iter().find(|a| a.name == asset_name(&release.tag_name)).unwrap();
     remove_finished_stages(&destination);
@@ -182,10 +189,10 @@ pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
     let started = (|| -> Result<(), String> {
         let package = stage.join("package.zip");
         download(&client, asset, &package, &mut progress)?;
-        extract(&package, &stage.join("new"), &release.tag_name)?;
-        if installed_version(&stage.join("new"))? != version {
-            return Err("The update package version does not match its release tag".into());
-        }
+        extract(&package, &stage.join("new"), &release.tag_name)
+            .and_then(|_| installed_version(&stage.join("new")))
+            .and_then(|v| if v == version { Ok(()) } else { Err(format!("it is version {v}")) })
+            .map_err(|e| format!("The update could not be unpacked ({e}). Nothing has changed."))?;
         fs::remove_file(package).map_err(|e| e.to_string())?;
         fs::copy(destination.join("aod-cli.exe"), stage.join("update-helper.exe")).map_err(|e| e.to_string())?;
         fs::write(stage.join("plan.json"), serde_json::to_vec(&Plan { destination: destination.clone(), parent: std::process::id() }).unwrap())
@@ -208,13 +215,19 @@ const ALREADY_INSTALLED: &str = "Already installed";
 /// Removes the staging folders of earlier updates that ended well. Each one keeps the whole release it replaced in
 /// `backup` (0.3.5's Windows release is 807 MiB unpacked), and nothing else ever removed them, so every update left one
 /// more beside the launcher. Called when the next update starts: the last one stays until then, for a manual rollback.
-/// A folder whose update failed (its backup may hold files a rollback could not put back), one still at work (no
-/// `result.log` yet) and anything that is not a plain folder named `.aod-update-…` are left alone.
+/// A folder whose update failed goes too when its backup is empty (everything is back in its place); one whose backup
+/// holds files a rollback could not put back, one still at work (no `result.log` yet) and anything that is not a plain
+/// folder named `.aod-update-…` are left alone.
 fn remove_finished_stages(destination: &Path) {
+    let nothing_in = |dir: &Path| match fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
     for entry in fs::read_dir(destination).into_iter().flatten().flatten() {
         let done = entry.file_name().to_str().is_some_and(|n| n.starts_with(".aod-update-") && n != ".aod-update.lock")
             && entry.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
-            && fs::read_to_string(entry.path().join("result.log")).is_ok_and(|r| r == INSTALLED || r == ALREADY_INSTALLED);
+            && fs::read_to_string(entry.path().join("result.log"))
+                .is_ok_and(|r| r == INSTALLED || r == ALREADY_INSTALLED || nothing_in(&entry.path().join("backup")));
         if done {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -229,44 +242,73 @@ fn wait_for_parent(pid: u32) -> Result<(), String> {
         if handle.is_null() { return Ok(()); }
         let result = WaitForSingleObject(handle, 120_000);
         CloseHandle(handle);
-        if result == 0 { Ok(()) } else { Err("Compiler did not exit; update was left staged".into()) }
+        if result == 0 { Ok(()) } else { Err("the launcher did not exit; the update was left staged".into()) }
     }
 }
 
-fn swap(stage: &Path, destination: &Path) -> Result<(), String> {
-    let backup = stage.join("backup");
-    fs::create_dir(&backup).map_err(|e| e.to_string())?;
+/// How long a rename that Windows refuses is tried again, on the way in and on the way back.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Windows' words for "a program has it open": 5 (access denied) for a folder with a running program in it, 32 (sharing
+/// violation) for an open file. It passes: a program that has just been closed is still ending, an antivirus is still
+/// reading the files unpacked a moment ago.
+fn held_open(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
+}
+
+fn rename(from: &Path, to: &Path, until: Instant) -> std::io::Result<()> {
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if held_open(&e) && Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            result => return result,
+        }
+    }
+}
+
+/// The new release in the place of the old one, which goes into `backup`; or everything back where it was, and the
+/// unpacked release (800 MB) gone, with the sentence the window shows.
+fn swap(stage: &Path, destination: &Path, patience: Duration) -> Result<(), String> {
+    let (new, backup) = (stage.join("new"), stage.join("backup"));
     let mut moved = Vec::new();
     let mut installed = Vec::new();
+    let until = Instant::now() + patience;
     let result = (|| -> std::io::Result<()> {
+        fs::create_dir(&backup)?;
         for name in OWNED {
-            if !stage.join("new").join(name).exists() { continue; }
+            if !new.join(name).exists() { continue; }
             if destination.join(name).exists() {
-                fs::rename(destination.join(name), backup.join(name))?;
+                rename(&destination.join(name), &backup.join(name), until)?;
                 moved.push(*name);
             }
-            fs::rename(stage.join("new").join(name), destination.join(name))?;
+            rename(&new.join(name), &destination.join(name), until)?;
             installed.push(*name);
         }
         Ok(())
     })();
-    if let Err(error) = result {
-        let mut failures = Vec::new();
-        for name in installed.iter().rev() {
-            if let Err(e) = fs::rename(destination.join(name), stage.join("new").join(name)) { failures.push(e.to_string()); }
-        }
-        for name in moved.iter().rev() {
-            if let Err(e) = fs::rename(backup.join(name), destination.join(name)) { failures.push(e.to_string()); }
-        }
-        return Err(format!("Update failed ({error}). Rollback errors: {failures:?}. Backup: {}", backup.display()));
+    let Err(error) = result else { return Ok(()) };
+    let until = Instant::now() + patience;
+    let back = installed.iter().rev().map(|name| (destination.join(name), new.join(name)))
+        .chain(moved.iter().rev().map(|name| (backup.join(name), destination.join(name))));
+    // every one of them is tried, also after one that failed
+    let stuck = back.filter(|(from, to)| rename(from, to, until).is_err()).count();
+    if stuck > 0 {
+        return Err(format!("The update stopped half way ({error}). Download Age of Decomp again and extract it over this folder: \
+                            your game, settings and saves stay. The version you had is in {}.", crate::paths::plain(backup).display()));
     }
-    Ok(())
+    let _ = fs::remove_dir_all(new);
+    let _ = fs::remove_dir(backup);
+    Err(if held_open(&error) {
+        "Windows kept a file of Age of Decomp open, so the update was not installed. Nothing has changed. Close the game and \
+         any other window of Age of Decomp, then try again.".into()
+    } else {
+        format!("The update was not installed ({error}). Nothing has changed: try again.")
+    })
 }
 
 fn installed_version(dir: &Path) -> Result<Version, String> {
     let info: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("build-info.json")).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    Version::parse(info["compiler_version"].as_str().ok_or("Package has no compiler version")?).map_err(|e| e.to_string())
+    Version::parse(info["compiler_version"].as_str().ok_or("it names no version")?).map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
@@ -280,7 +322,7 @@ fn install_lock(destination: &Path) -> Result<fs::File, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err("Another compiler update is still being installed".into())
+    Err("another update is still being installed".into())
 }
 
 /// Internal helper entry point. The helper and plan live on the installation's filesystem.
@@ -290,7 +332,7 @@ pub fn apply(stage: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let destination = plan.destination.canonicalize().map_err(|e| e.to_string())?;
     if stage.parent() != Some(destination.as_path()) || !stage.file_name().unwrap().to_string_lossy().starts_with(".aod-update-") {
-        return Err("Invalid update staging directory".into());
+        return Err("not an update's staging folder".into());
     }
     #[cfg(windows)]
     wait_for_parent(plan.parent)?;
@@ -302,10 +344,11 @@ pub fn apply(stage: &Path) -> Result<(), String> {
         // package goes, and the next update removes the rest of the folder (remove_finished_stages).
         let _ = fs::remove_dir_all(stage.join("new"));
         let _ = fs::write(stage.join("result.log"), ALREADY_INSTALLED);
-        Command::new(destination.join("AgeOfDecomp.exe")).current_dir(&destination).spawn().map_err(|e| e.to_string())?;
+        Command::new(destination.join("AgeOfDecomp.exe")).current_dir(&destination).env_remove("AOD_UPDATE_ERROR")
+            .spawn().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let result = swap(&stage, &destination);
+    let result = swap(&stage, &destination, PATIENCE);
     // Only a record: the launcher must start again whether or not it can be written (a full drive).
     let _ = fs::write(stage.join("result.log"), match &result { Ok(()) => INSTALLED.into(), Err(e) => e.clone() });
     let mut restart = Command::new(destination.join("AgeOfDecomp.exe"));
@@ -342,7 +385,7 @@ mod tests {
         fs::write(dest.join("game.nup"), "player data").unwrap();
         fs::write(dest.join("aod-cli.exe"), "old cli").unwrap();
         fs::write(stage.join("new/aod-cli.exe"), "new cli").unwrap();
-        assert!(swap(&stage, &dest).is_ok());
+        assert!(swap(&stage, &dest, Duration::ZERO).is_ok());
         assert_eq!(fs::read_to_string(dest.join("AgeOfDecomp.exe")).unwrap(), "new");
         assert_eq!(fs::read_to_string(stage.join("backup/AgeOfDecomp.exe")).unwrap(), "old");
         assert_eq!(fs::read_to_string(dest.join("game.nup")).unwrap(), "player data");
@@ -363,11 +406,16 @@ mod tests {
         let installed = stage(".aod-update-100-1", Some(INSTALLED));
         let already = stage(".aod-update-101-2", Some(ALREADY_INSTALLED));
         let failed = stage(".aod-update-102-3", Some("Update failed (access denied). Rollback errors: []. Backup: x"));
+        // what 0.4.5 and older left after a rollback that put everything back: the unpacked release and an empty backup
+        let undone = stage(".aod-update-104-5", Some("Update failed (Access is denied. (os error 5)). Rollback errors: []. Backup: x"));
+        fs::remove_dir_all(undone.join("backup/engine")).unwrap();
+        fs::create_dir_all(undone.join("new/engine")).unwrap();
         let running = stage(".aod-update-103-4", None);
         let player = stage("saves", Some(INSTALLED));
         fs::write(dest.join(".aod-update.lock"), "").unwrap();
         remove_finished_stages(&dest);
         assert!(!installed.exists() && !already.exists());
+        assert!(!undone.exists(), "nothing of the version before is missing");
         assert!(failed.join("backup/engine/bundle.json").is_file(), "a failed update keeps its backup");
         assert!(running.join("backup").is_dir(), "an update still at work is left alone");
         assert!(player.join("result.log").is_file() && dest.join(".aod-update.lock").is_file());
@@ -387,10 +435,36 @@ mod tests {
             fs::write(stage.join("new").join(name), "new").unwrap();
         }
         let lock = fs::OpenOptions::new().read(true).share_mode(0).open(dest.join("aod-cli.exe")).unwrap();
-        assert!(swap(&stage, &dest).is_err());
+        let said = swap(&stage, &dest, Duration::from_millis(250)).unwrap_err();
+        assert!(said.contains("Nothing has changed. Close the game"), "{said}");
         assert_eq!(fs::read_to_string(dest.join("AgeOfDecomp.exe")).unwrap(), "old");
+        assert!(!stage.join("new").exists() && !stage.join("backup").exists(), "no release of 800 MB is left behind");
         drop(lock);
         assert_eq!(fs::read_to_string(dest.join("aod-cli.exe")).unwrap(), "old");
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    /// The launcher's Bluetooth helper runs from `engine` and ends a moment after the launcher: Windows refuses the
+    /// folder's rename until then.
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_a_file_that_is_open_a_moment_longer() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let stage = std::env::temp_dir().join(format!("aod-patience-test-{}", std::process::id()));
+        let dest = stage.join("dest");
+        for (root, text) in [(&dest, "old"), (&stage.join("new"), "new")] {
+            fs::create_dir_all(root.join("engine/nintendo")).unwrap();
+            fs::write(root.join("engine/nintendo/helper.exe"), text).unwrap();
+        }
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(dest.join("engine/nintendo/helper.exe")).unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(open);
+        });
+        swap(&stage, &dest, PATIENCE).unwrap();
+        closing.join().unwrap();
+        assert_eq!(fs::read_to_string(dest.join("engine/nintendo/helper.exe")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(stage.join("backup/engine/nintendo/helper.exe")).unwrap(), "old");
         fs::remove_dir_all(stage).unwrap();
     }
 
