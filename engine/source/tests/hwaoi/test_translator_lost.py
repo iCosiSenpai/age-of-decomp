@@ -9,8 +9,8 @@ SIGPIPE.
 
 This runs the real gfx_shader.c and platform layer against a small program that stands in for the translator and does each
 of these things for real (its own process, pipes and exit code; no game, no GPU). The pauses and the time limit are
-shortened. With the code of 0.4.5 every case fails but the restart in the middle of its work and, on Windows, the one
-after an idle end.
+shortened. With the code of 0.4.5 every case fails (the hanging ones never end) but three: the restart in the middle of its
+work, on Windows the one after an idle end, and the slow translator, which is there for the time limit itself.
 """
 from pathlib import Path
 import os
