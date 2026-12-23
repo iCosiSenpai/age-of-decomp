@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run every test of the engine (engine/source/tests/hwaoi/test_*.py) and say what passed, skipped and failed.
+"""Run every test of the engine (engine/source/tests/hwaoi/test_*.py, and those of engine/source/tests/ named in
+OUTSIDE) and say what passed, skipped and failed.
 
   py tools/engine_tests.py [--jobs N] [--only NAME ...] [--verbose]
 
@@ -8,7 +9,8 @@ Each test file runs as its own process from engine/source, with engine/source on
 engine/source/tests/hwaoi/aod_toolchain.py: on a PC without upstream's F: tools, `py tools/engine.py toolchain` gives
 them, and its Python (.cache/toolchain/windows/python/python.exe) has the engine's packages the tests import
 (tools/requirements-engine.txt); elsewhere this Python needs them. On Linux the tests use the system's clang.
-The exit code is 1 when a test failed, else 0. A file whose every test skipped is counted as skipped, with its reason.
+The exit code is 1 when a test failed, else 0. A file whose every test skipped is counted as skipped, with its reason, and one that skipped more subtests than it
+ran tests as partly run.
 CI runs it on Windows and Linux (.github/workflows/ci.yml). Python 3.12+ stdlib only.
 """
 from __future__ import annotations
@@ -26,6 +28,33 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "engine" / "source"
 TESTS = ENGINE / "tests" / "hwaoi"
 TIMEOUT = 900
+# Upstream's tests beside tests/hwaoi/ that pass in seconds and need no game files. The plain Python ones run on both
+# systems; those that compile C take the toolchain's compiler and run on Windows only (not tried on Linux).
+# Not run: tests/diff/*, excl_mt, flags_check and jumptables_check need Unicorn (jumptables_check the game too);
+# the geometry_passthrough*, geometry_pipeline, geometry_shader_cache, geometry_subgroup, float_minmax*, vk_*_probe,
+# xlate_*, storage_candidates_gpu, nvn_submit_ticks and vk_resource_frontier tests need a translator build, spirv-val or
+# the Vulkan SDK named on the command line; installer_e2e installs into a folder from the game; menu_preview_test draws
+# on a GPU (AGENTS.md, Testing); prototype/* import a module that is not there; and descriptor_pool_cache,
+# descriptor_pool_registry, geometry_context_log, geometry_replay, native_exit_capture, nvn2_indirect_c0,
+# nvn2_shader_control, nvn_mode_trace, nvn_push_constants, spirv_interface, storage_candidates_runtime, vk_prefix_read,
+# geometry_ordering_probe and shader_failure_replay fail to compile, link or pass against today's runtime.
+OUTSIDE = ["build_xlate_options_test.py", "check_content_test.py", "pack_shader_cache_test.py", "spin_waits_test.py",
+           "worktree_test.py"]
+OUTSIDE_WINDOWS = {"geometry_program_control_test.py": ["cc"], "indirect_reset_test.py": ["cc"],
+                   "nvn2_compute_c0_test.py": ["cc"], "nvn_wait_sync_test.py": ["cc"],
+                   "stencil_clear_test.py": ["cc", "deps"], "vk_memory_inspect_test.py": ["cc", "deps"]}
+
+
+def outside_arguments(name: str) -> list[str]:
+    sys.path.insert(0, str(TESTS))
+    import aod_toolchain   # where the compiler and the libraries are
+    values = {"cc": aod_toolchain.GPU_CC, "deps": aod_toolchain.GPU_DEPS}
+    return [part for key in OUTSIDE_WINDOWS[name] for part in (f"--{key}", str(values[key]))]
+
+
+def test_files() -> list[Path]:
+    named = OUTSIDE + (list(OUTSIDE_WINDOWS) if os.name == "nt" else [])
+    return sorted(TESTS.glob("test_*.py")) + [TESTS.parent / name for name in sorted(named)]
 
 
 def run(path: Path) -> dict:
@@ -33,7 +62,8 @@ def run(path: Path) -> dict:
                PYTHONUTF8="1")
     started = time.time()
     try:
-        r = subprocess.run([sys.executable, str(path), "-v"], cwd=ENGINE, env=env, capture_output=True, text=True,
+        args = outside_arguments(path.name) if path.name in OUTSIDE_WINDOWS else ["-v"]
+        r = subprocess.run([sys.executable, str(path), *args], cwd=ENGINE, env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=TIMEOUT)
         out, code = r.stdout + r.stderr, r.returncode
     except subprocess.TimeoutExpired as e:
@@ -47,6 +77,8 @@ def run(path: Path) -> dict:
         state = "failed"
     elif n is not None and n == s:
         state = "skipped"
+    elif n is not None and s > n:
+        state = "partly"   # unittest counts skipped subtests, not run ones: what ran here is no proof of the file
     else:
         state = "passed"
     return {"name": path.name, "state": state, "tests": n, "skipped": s, "reasons": reasons, "output": out,
@@ -61,7 +93,7 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", default=[], help="test files to run (test_exit or test_exit.py)")
     ap.add_argument("--verbose", action="store_true", help="the whole output of every file, not of failures alone")
     args = ap.parse_args()
-    files = sorted(TESTS.glob("test_*.py"))
+    files = test_files()
     if args.only:
         wanted = {n if n.endswith(".py") else n + ".py" for n in args.only}
         files = [f for f in files if f.name in wanted]
@@ -76,13 +108,14 @@ def main() -> int:
         if r["tests"] is not None:
             line += f", {r['tests']} tests, {r['skipped']} skipped"
         line += ")"
-        if r["state"] == "skipped" and r["reasons"]:
+        if r["state"] in ("skipped", "partly") and r["reasons"]:
             line += ": " + "; ".join(r["reasons"])
         print(line)
         if r["state"] == "failed" or args.verbose:
             print("    " + "\n    ".join(r["output"].strip().splitlines()[-60:]))
-    count = {k: sum(1 for r in results if r["state"] == k) for k in ("passed", "skipped", "failed")}
-    print(f"{len(results)} files: {count['passed']} passed, {count['skipped']} skipped, {count['failed']} failed")
+    count = {k: sum(1 for r in results if r["state"] == k) for k in ("passed", "partly", "skipped", "failed")}
+    print(f"{len(results)} files: {count['passed']} passed, {count['partly']} partly run, {count['skipped']} skipped, "
+          f"{count['failed']} failed")
     return 1 if count["failed"] else 0
 
 

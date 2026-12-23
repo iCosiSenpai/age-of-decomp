@@ -126,7 +126,14 @@ def manifest() -> dict:
         # `release.py linux` checks it), set by LLVM's binaries and the programs built on Ubuntu 22.04; the launcher's
         # own window, which RecompLauncher never opens, needs LINUX_WINDOW_GLIBC.
         "system": {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
-                   "linux": {"glibc": ".".join(map(str, LINUX_GLIBC)), "graphics": {"vulkan": "1.3"}}},
+                   "linux": {"glibc": ".".join(map(str, LINUX_GLIBC)), "graphics": {"vulkan": "1.3"}},
+                   # the README's Requirements in the guide's words: launchers after 0.95 beta 2 show them
+                   "minimum": {"cpu": "A processor with AVX2", "cpu_features": ["avx2"],
+                               "gpu": "A graphics card with Vulkan 1.3 and VK_EXT_external_memory_host",
+                               "ram": "16 GB", "storage": "About 25 GB free for the build"},
+                   "recommended": {"ram": "32 GB"},
+                   "notes": "4K needs a graphics card with 16 GB of video memory. On Linux, kernel 6.7 or newer "
+                            "is faster."},
         # The player's copy is a named input: RecompLauncher's one way to ask for a file from 0.90 beta 68 on (its
         # top-level `game` section is deprecated there, and beta 65 and 66 refused it next to named inputs, player
         # report RL-1). Beta 68 is what players have (released 2026-11-23), so RecompLauncher looks at the picked
@@ -196,11 +203,19 @@ def manifest() -> dict:
         ],
         "exit_codes": {
             "0": "ok",
-            "64": "Build or rebuild the game for this version. Press Set Up Again.",
-            "65": "Your .nup is missing or isn't the copy the game was built from. Pick that copy, or set up again.",
+            # RecompLauncher's crash window offers "Set Up Your Game Copy" only under a text that starts with "The game
+            # is not built yet" or "Game files not found" (its guide at f3c218f)
+            "64": "The game is not built yet for this version. Press Set Up Your Game Copy.",
+            "65": "Game files not found: your .nup is missing or is not the copy the game was built from. Press Set Up "
+                  "Your Game Copy and pick that copy.",
             # the runtime's rt_fatal (dispatch.c) and crash handler (main.c); the log's end is also on stderr (--play)
             "70": "The game stopped on an error. Its log says why: send the newest game-*.log from Logs with your report.",
             "71": "The game crashed. Send the newest game-*.log from Logs with your report.",
+            # dispatch.h RT_EXIT_DEVICE_LOST
+            "72": "The graphics driver stopped the game. Your last save is kept: start the game again, and update the "
+                  "graphics driver if it comes back.",
+            # game.rs RESTART_EXIT, seen only when the menu's Restart comes within seconds of the start
+            "75": "The game asked to start again right after it started. Press Play.",
         },
         # RecompLauncher's looks (its Shader tab: ReShade filters it adds for the game's process). The game draws with
         # Vulkan, which RecompLauncher cannot work out from the start program: AgeOfDecomp.exe is the launcher's

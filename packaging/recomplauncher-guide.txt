@@ -1,6 +1,6 @@
-afdc0a040bc68972926d82bcc14b354b4441b34d
-# The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-12) whose developer guide, manifest
-# schema and setup inputs page Age of Decomp was last checked against (2026-12-12). Read since 023e313 (beta 68):
+f3c218f762b91e696c7e7565b434f07a9990c07a
+# The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-23) whose developer guide, manifest
+# schema and setup inputs page Age of Decomp was last checked against (2026-12-23). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
 # is printed last (cli.rs / prepare.rs end on the engine's ERROR line or the check's sentence); unpacked AppImages
 # (#486): AppRun finds everything from its own path, sets no LD_LIBRARY_PATH, and release.py refuses links that leave
@@ -54,5 +54,16 @@ afdc0a040bc68972926d82bcc14b354b4441b34d
 # a game ended by a signal on Linux shows as a crash, 128+N (#1380): aod-cli already returns 128+N when the game dies
 # by a signal (game.rs exit_code); Close Game ends the whole job or process group (ed3895d): our --play starts no job
 # or group of its own, and Restart (exit 75) stays inside it. Schema at afdc0a0: the manifest validates unchanged.
+# Read since afdc0a0 (GitHub #141; main on 2026-12-23, f3c218f; 0.95 beta 2 has none of it): system minimum,
+# recommended, notes, cpu_features (#1607, #1614): beta 2 ignores unknown keys, the next launcher shows them;
+# mods.stores, loader folder, starts_with (#1555, #1290, #1608): needs a store page, and GameBanana's (26392) had two
+# mods, neither with romfs: none named; handles_discord_presence (#1712): the game sets no Discord status; a refused
+# file leaves its row and shows our wrong-input reason (#1577); exit 0 without the done file is an error (#686): ours
+# writes it; tarballs only as a backup (#1775), one file per system (#1706, #1709), tool words in names (#1658), real
+# Linux builds (#1799): ours fit. Not ours: NSZ and XCZ, disc images, Mac, packs, editions, artwork, the Recommended
+# pick, other launchers reading the file, troubleshooting. Wrappers before %command% (#1539, #1584): a failure in the
+# first minute is reported as the wrapper's, because the launcher looks for AppRun and ours becomes aod-cli. Crash
+# window on our logs: a lost device reads as a stopped graphics driver, 70 and 71 as our text and the FATAL line; 64 and
+# 65 get "Set Up Your Game Copy" only with "The game is not built yet" or "Game files not found" (release.py's texts).
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.

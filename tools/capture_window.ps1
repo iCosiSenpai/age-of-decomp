@@ -7,9 +7,12 @@ using System.Runtime.InteropServices;
 public static class Cap {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
 }
 "@
+# per monitor (-4): else a scaled screen (150 %) gives a smaller size and only the window's top left is saved
+[void][Cap]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $p = Get-Process -Id $ProcessId -ErrorAction Stop
 $h = $p.MainWindowHandle
 if ($h -eq [IntPtr]::Zero) { throw "no main window" }

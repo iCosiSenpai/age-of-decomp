@@ -15,7 +15,20 @@
       "graphics": {
         "vulkan": "1.3"
       }
-    }
+    },
+    "minimum": {
+      "cpu": "A processor with AVX2",
+      "cpu_features": [
+        "avx2"
+      ],
+      "gpu": "A graphics card with Vulkan 1.3 and VK_EXT_external_memory_host",
+      "ram": "16 GB",
+      "storage": "About 25 GB free for the build"
+    },
+    "recommended": {
+      "ram": "32 GB"
+    },
+    "notes": "4K needs a graphics card with 16 GB of video memory. On Linux, kernel 6.7 or newer is faster."
   },
   "inputs": [
     {
@@ -2561,10 +2574,12 @@
   ],
   "exit_codes": {
     "0": "ok",
-    "64": "Build or rebuild the game for this version. Press Set Up Again.",
-    "65": "Your .nup is missing or isn't the copy the game was built from. Pick that copy, or set up again.",
+    "64": "The game is not built yet for this version. Press Set Up Your Game Copy.",
+    "65": "Game files not found: your .nup is missing or is not the copy the game was built from. Press Set Up Your Game Copy and pick that copy.",
     "70": "The game stopped on an error. Its log says why: send the newest game-*.log from Logs with your report.",
-    "71": "The game crashed. Send the newest game-*.log from Logs with your report."
+    "71": "The game crashed. Send the newest game-*.log from Logs with your report.",
+    "72": "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver if it comes back.",
+    "75": "The game asked to start again right after it started. Press Play."
   },
   "looks": {
     "graphics": "vulkan"
