@@ -649,6 +649,17 @@ class OutsideTestsTests(unittest.TestCase):
         self.assertIn("check_content_test.py", [f.name for f in files])
 
 
+class ReleaseInputTests(unittest.TestCase):
+    def test_the_release_build_runs_nothing_that_can_change_under_it(self):
+        script = (ROOT / "packaging/linux/build-launcher.sh").read_text(encoding="utf-8")
+        self.assertNotRegex(script, r"\|\s*(ba)?sh\b")   # nothing from the web into a shell
+        self.assertRegex(script, r"RUSTUP_SHA256=[0-9a-f]{64}\s")
+        self.assertIn("sha256sum -c", script)
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        for image in re.findall(r"^\s*container:\s*(\S+)", workflow, re.M):
+            self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+
+
 class ContentGuardTests(unittest.TestCase):
     def found(self, name, data):
         blobs = SimpleNamespace(read=lambda _blob: (len(data), data))

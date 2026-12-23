@@ -67,7 +67,8 @@ jobs:
   # old enough for SteamOS and every distribution since.
   linux-programs:
     runs-on: ubuntu-latest
-    container: ubuntu:22.04
+    # by digest (the index of 2026-12-23): the tag moves. `docker buildx imagetools inspect ubuntu:22.04` names the new one.
+    container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     permissions:
       contents: read
     steps:

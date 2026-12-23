@@ -14,7 +14,17 @@ if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null; then
         libwebkit2gtk-4.1-dev libssl-dev libxdo-dev librsvg2-dev >/dev/null
 fi
 if ! command -v cargo >/dev/null; then
-    [ -f "$HOME/.cargo/env" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    if [ ! -f "$HOME/.cargo/env" ]; then
+        # one rustup-init, checked before it runs, not the script the web serves that day; both lines change together
+        # (https://static.rust-lang.org/rustup/archive/<version>/x86_64-unknown-linux-gnu/rustup-init.sha256)
+        RUSTUP_VERSION=1.29.4
+        RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+        curl -sSfo /tmp/rustup-init \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+        echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c - >/dev/null
+        chmod +x /tmp/rustup-init
+        /tmp/rustup-init -y --profile minimal
+    fi
     . "$HOME/.cargo/env"
 fi
 cd apps/launcher/src-tauri
