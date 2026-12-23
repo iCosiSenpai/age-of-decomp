@@ -7,6 +7,33 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.6 (unreleased)
+
+### Starting and setting up
+- The game could stay on a black screen for ever while it loaded, before the title or a menu, with the sound still
+  running. It happened when a loading ended faster than the game expected, mostly on a busy PC: the game then wiped its
+  own "finished" and went on waiting for it. It keeps it now.
+- On Windows 10 without its later updates the program that translates the game's shaders could not start: the game ran,
+  with sound, and had no picture. It starts there now, and the setup tries it out before and after the build: if
+  something else stops it, an antivirus for example, the setup says so instead of handing over a game without a picture.
+  Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens; whether this was
+  the cause on their PCs is still open.
+- Moving your `.nup` to another folder or drive no longer makes the setup build 8.5 GB of game data again, which needed
+  16 GB of free space and stopped the game from starting until there was room. A setup stopped halfway no longer leaves
+  8.5 GB behind at every try.
+- After a power cut during a setup, the next one goes on by itself. And when a setup fails it says why, in plain words:
+  a full disk with the space that is missing, too little memory, or the first error.
+
+### Wide screens (21:9 and 32:9)
+- Menus opened over the game, as the pause menu and the abilities in battle, show the game blurred behind them over the
+  whole width: it was squeezed into the middle, with black at both sides. The bars, the stars of the system menus, the
+  shops, the aside quests and the gallery reach the edges too, and the dark strip behind the abilities no longer ends in
+  the middle of the row. Thanks to SCZeag (#139).
+
+### Two players
+- Two new choices for the split screen, both off as on the console: 60 FPS instead of 30, and as many enemies at once as
+  with one player. Both need a fast PC. Thanks to ThePlebacus (#140).
+
 ## 0.4.5 (2026-12-14)
 
 ### Fewer and shorter stops
