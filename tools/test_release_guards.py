@@ -20,6 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_content
 import engine
+import engine_tests
 import release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -609,6 +610,43 @@ class ReleaseGuardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 release.verify_zip(z, folder, folder.name)
 
+
+
+class CaseNameTests(unittest.TestCase):
+    """The Linux bundle on a file system that ignores case (exFAT on a handheld's card)."""
+
+    def test_the_sysroot_leaves_the_netfilter_headers_out(self):
+        for rel in ("usr/include/linux/netfilter/xt_MARK.h", "usr/include/linux/netfilter/xt_mark.h",
+                    "usr/include/linux/netfilter_ipv4/ipt_TTL.h", "usr/include/linux/netfilter_ipv6/ip6t_hl.h",
+                    "usr/include/linux/netfilter.h"):
+            self.assertIsNone(engine.sysroot_keep(rel), rel)
+        self.assertEqual(engine.sysroot_keep("usr/include/linux/fs.h"), "usr/include/linux/fs.h")
+
+    def test_names_that_differ_only_in_case_are_found(self):
+        self.assertEqual(engine.case_clashes(["a/Xt.h", "a/xt.h", "a/b.h", "c/xt.h"]), ["a/Xt.h", "a/xt.h"])
+
+
+class EngineTestSummaryTests(unittest.TestCase):
+    def state(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test_made_up.py"
+            path.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n" + body +
+                            "unittest.main()\n", encoding="utf-8")
+            return engine_tests.run(path)["state"]
+
+    def test_a_file_that_skipped_most_of_its_subtests_is_not_counted_as_passed(self):
+        loop = ("        for n in range(4):\n            with self.subTest(n=n):\n"
+                "                if n: self.skipTest('no GPU')\n")
+        self.assertEqual(self.state(loop), "partly")
+        self.assertEqual(self.state("        pass\n"), "passed")
+        self.assertEqual(self.state("        self.skipTest('no GPU')\n"), "skipped")
+
+
+class OutsideTestsTests(unittest.TestCase):
+    def test_the_engine_tests_named_outside_hwaoi_exist_and_are_run(self):
+        files = engine_tests.test_files()
+        self.assertTrue(all(f.is_file() for f in files), [f.name for f in files if not f.is_file()])
+        self.assertIn("check_content_test.py", [f.name for f in files])
 
 
 class ContentGuardTests(unittest.TestCase):

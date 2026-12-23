@@ -504,7 +504,10 @@ def dpkg_files(root: Path, package: str) -> list[str]:
 def sysroot_keep(rel: str) -> str | None:
     """Where an SDK file goes in llvm/sysroot (GCC 14 moved to the usual places), or None when the build never reads
     it: documentation, gconv and the rest of glibc's runtime, static archives of the C library (the game links it
-    dynamically), GCC's own headers and plugins."""
+    dynamically), GCC's own headers and plugins, and the kernel's netfilter headers, pairs of which differ only in case
+    (xt_MARK.h, xt_mark.h): on exFAT each setup found one of a pair wrong and compiled the whole game again."""
+    if rel.startswith("usr/include/linux/netfilter"):
+        return None
     if rel.startswith(("usr/share/", "etc/", "sbin/", "bin/", "usr/bin/", "usr/sbin/", "usr/libexec/")) or "/gconv/" in rel:
         return None
     for old, new in GCC14_MOVES:
@@ -523,6 +526,15 @@ def sysroot_keep(rel: str) -> str | None:
     if rel.startswith("usr/lib/x86_64-linux-gnu/") and name.endswith(".a") and not name.endswith("_nonshared.a"):
         return None
     return rel
+
+
+def case_clashes(paths) -> list[str]:
+    """The paths that another one differs from only in case: a file system that ignores it (exFAT, FAT, NTFS) keeps one
+    file for both."""
+    seen: dict[str, list[str]] = {}
+    for p in paths:
+        seen.setdefault(p.casefold(), []).append(p)
+    return sorted(p for same in seen.values() if len(same) > 1 for p in same)
 
 
 def deps_keep(rel: str) -> str | None:
@@ -1116,6 +1128,10 @@ def cmd_stage(args) -> None:
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
     files = {p.relative_to(STAGE).as_posix(): sha256(p) for p in sorted(STAGE.rglob("*")) if p.is_file()}
+    clashes = case_clashes(files)
+    if clashes:
+        die(f"names that differ only in case (one file on exFAT or NTFS): {', '.join(clashes[:6])}: "
+            "run `toolchain` again, or leave one out (sysroot_keep)")
     manifest = {"format": "hwaoi-compiler-v1", "version": version, "source_revision": engine_revision(files),
                 "aod_prepare_version": int((ROOT / "packaging/prepare-version.txt").read_text(encoding="ascii")),
                 "files": files, "game_content_included": False}
