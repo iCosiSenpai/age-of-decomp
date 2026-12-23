@@ -28,28 +28,37 @@ CASES = ("start-init", "start-bridge", "start-list", "start-open", "hung", "hot-
          "players", "by-hand", "family", "log", "capture", "exit-hung", "exit")
 
 
-@unittest.skipUnless(CC.is_file() and SDL and (VULKAN / "vulkan" / "vulkan.h").is_file(),
-                     "a C compiler, SDL 3's and Vulkan's headers are required (aod_toolchain)")
+READY = CC.is_file() and SDL is not None and (VULKAN / "vulkan" / "vulkan.h").is_file()
+WHY = "a C compiler, SDL 3's and Vulkan's headers are required (aod_toolchain)"
+
+
+def build(folder, *defines):
+    """input_pads_fixture.c as a program in `folder`; an AssertionError with the compiler's words when it does not build."""
+    exe = folder / ("input-pads" + aod_toolchain.EXE)
+    other = os.environ.get("HWAOI_TEST_INPUT_C")
+    command = [str(CC), "-std=gnu11", "-O1", "-g", "-Wall", "-Wno-unused-function", "-march=x86-64-v3",
+               "-DSDL_STATIC_LIB", "-DSDL_MAIN_HANDLED", *(["-D_WIN32_WINNT=0x0A00"] if os.name == "nt" else []),
+               *([f'-DINPUT_C="{Path(other).as_posix()}"', "-DOLD_INPUT"] if other else ["-Werror"]), *defines,
+               "-I", str(ROOT / "runtime"), "-I", str(SDL), "-I", str(VULKAN), "-I", str(VULKAN / "vma"),
+               str(ROOT / "tests" / "hwaoi" / "input_pads_fixture.c"),
+               *(str(ROOT / "runtime" / f) for f in ("input_map.c", "motion_fusion.c", "cfg.c", "platform/common.c",
+                                                     "platform/" + aod_toolchain.PLATFORM_C)),
+               "-o", str(exe), *(["-luser32", "-lgdi32", "-lole32", "-ladvapi32"] if os.name == "nt" else []),
+               *aod_toolchain.PLATFORM_LIBS]
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+    return exe
+
+
+@unittest.skipUnless(READY, WHY)
 class InputPads(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="aod-input-pads-")
+        cls.addClassCleanup(cls.temp.cleanup)
         folder = Path(cls.temp.name)
-        exe = folder / ("input-pads" + aod_toolchain.EXE)
-        other = os.environ.get("HWAOI_TEST_INPUT_C")
-        command = [str(CC), "-std=gnu11", "-O1", "-g", "-Wall", "-Wno-unused-function", "-march=x86-64-v3",
-                   "-DSDL_STATIC_LIB", "-DSDL_MAIN_HANDLED", *(["-D_WIN32_WINNT=0x0A00"] if os.name == "nt" else []),
-                   *([f'-DINPUT_C="{Path(other).as_posix()}"', "-DOLD_INPUT"] if other else ["-Werror"]),
-                   "-I", str(ROOT / "runtime"), "-I", str(SDL), "-I", str(VULKAN), "-I", str(VULKAN / "vma"),
-                   str(ROOT / "tests" / "hwaoi" / "input_pads_fixture.c"),
-                   *(str(ROOT / "runtime" / f) for f in ("input_map.c", "motion_fusion.c", "cfg.c", "platform/common.c",
-                                                         "platform/" + aod_toolchain.PLATFORM_C)),
-                   "-o", str(exe), *(["-luser32", "-lgdi32", "-lole32", "-ladvapi32"] if os.name == "nt" else []),
-                   *aod_toolchain.PLATFORM_LIBS]
-        build = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if build.returncode:
-            cls.temp.cleanup()
-            raise AssertionError(build.stdout + build.stderr)
+        exe = build(folder)
 
         def run(case):
             started = time.monotonic()
@@ -66,10 +75,6 @@ class InputPads(unittest.TestCase):
             waiting = {case: pool.submit(run, case) for case in CASES if case != "latency"}
             cls.results = {case: future.result() for case, future in waiting.items()}
         cls.results["latency"] = run("latency")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temp.cleanup()
 
     def check(self, case):
         code, text, seconds = self.results[case]

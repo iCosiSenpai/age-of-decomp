@@ -1114,10 +1114,14 @@ static void row_player_device(int p) {
     snprintf(key, sizeof key, "TOTK_PLAYER%d_DEVICE", p + 1);
     const char *now = cfg_value(key);
     int cur = -1;
+    // A chosen gamepad by who plays, not by its value: input.c finds it over another connection too, and one that keeps
+    // its player has another number while the first of its model is gone.
+    InputPadInfo own;
+    bool pad = !strncmp(now, "pad:", 4), plays = pad && input_player_pad(p, &own);
     for (int i = 0; i < n; i++)
-        if (!strcmp(vals[i], now)) cur = i;
+        if (pad ? plays && !strcmp(vals[i], own.value) : !strcmp(vals[i], now)) cur = i;
     static char missing[INPUT_PLAYERS][64];
-    if (cur < 0 && !strncmp(now, "pad:", 4)) {
+    if (cur < 0 && pad) {
         snprintf(missing[p], sizeof missing[p], "%s", now);
         vals[n] = missing[p], names[n] = menu_text(UI_MENU_DEVICE_MISSING), cur = n++;
     }

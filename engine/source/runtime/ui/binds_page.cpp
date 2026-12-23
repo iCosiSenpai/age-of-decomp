@@ -101,9 +101,9 @@ static const char *key_label(int k, char *buf, size_t n) {
 static InputPadInfo g_pad;
 static bool g_pad_ok;
 
-static int pad_family_of_type(int type) {   // SDL_GamepadType: 2, 3 Xbox; 4..6 PlayStation; 7..11 Nintendo
-    return type == 2 || type == 3 ? PAD_FAMILY_XBOX : type >= 4 && type <= 6 ? PAD_FAMILY_PLAYSTATION
-         : type >= 7 ? PAD_FAMILY_NINTENDO : PAD_FAMILY_GENERIC;
+static int pad_family_of_type(int type) {   // SDL_GamepadType: 2, 3 Xbox; 4..6 PlayStation; 7..11 Nintendo; 12 Steam's, as Xbox
+    return type == 2 || type == 3 || type == 12 ? PAD_FAMILY_XBOX : type >= 4 && type <= 6 ? PAD_FAMILY_PLAYSTATION
+         : type >= 7 && type <= 11 ? PAD_FAMILY_NINTENDO : PAD_FAMILY_GENERIC;
 }
 
 // A gamepad button as that gamepad names it: the label on a face button, the maker's own name of a shoulder button,

@@ -21,9 +21,17 @@ export function padTitle(pads: Pad[], pad: Pad): string {
   return same.length > 1 ? `${pad.name} #${same.indexOf(pad) + 1}` : pad.name;
 }
 
-/** The connected pad a saved device value names: the exact one, or by the rule for values written by launchers
+/** The model in an SDL GUID, its vendor and product; '' for a GUID made of a pad's name. The rest of a GUID changes with
+ *  the connection (runtime/input.c value_model). */
+function modelOf(guid: string): string {
+  const ids = guid.slice(8, 12) !== '0000' && guid.slice(12, 16) === '0000' && guid.slice(20, 24) === '0000';
+  return ids ? guid.slice(8, 12) + guid.slice(16, 20) : '';
+}
+
+/** The connected pad a saved device value names: the exact one; or by the rule for values written by launchers
  *  up to 0.1.2, which counted the pads of one model from 1 (a value naming one past the last pad of its model is
- *  that last pad). Null when none. The same two steps as `owners` below, for one value alone. */
+ *  that last pad); or, for a pad chosen on its cable and connected over Bluetooth now (or the other way), the first of
+ *  its model. Null when none. The same three steps as `owners` below, for one value alone. */
 export function padOfValue(pads: Pad[], value: string): Pad | null {
   if (!value.startsWith('pad:')) return null;
   const values = pads.map((p) => padValue(pads, p));
@@ -35,7 +43,8 @@ export function padOfValue(pads: Pad[], value: string): Pad | null {
     const later = pads.slice(i + 1).some((q) => q.guid === pads[i].guid);
     if (!later && `${stem}${Number(values[i].slice(stem.length)) + 1}` === value) return pads[i];
   }
-  return null;
+  const model = modelOf(value.slice(4));
+  return (model && pads.find((p) => modelOf(p.guid) === model)) || null;
 }
 
 /** The player (0 or 1) each device plays as in the game, -1 when the game does not read it. */
@@ -44,7 +53,7 @@ export interface Owners {
   pads: Map<number, number>;
 }
 
-/** runtime/input.c assign(). */
+/** runtime/input.c assign(), as at the game's start. In play it also keeps the place of a pad that drops. */
 export function owners(pads: Pad[], settings: SettingValues): Owners {
   const dev = Array.from({ length: PLAYERS }, (_, p) => settings[`player${p + 1}_device`] || 'auto');
   const values = pads.map((p) => padValue(pads, p));
@@ -62,6 +71,9 @@ export function owners(pads: Pad[], settings: SettingValues): Owners {
       const later = pads.slice(i + 1).some((q) => q.guid === pads[i].guid);
       if (!later && `${stem}${Number(values[i].slice(stem.length)) + 1}` === dev[p]) found = i;
     }
+    // Chosen on its cable and connected over Bluetooth now, or the other way: the first free one of its model.
+    const model = modelOf(dev[p].slice(4));
+    if (found < 0 && model) found = pads.findIndex((q, i) => owner[i] < 0 && modelOf(q.guid) === model);
     if (found >= 0) owner[found] = p;
   }
   for (let p = 0; p < PLAYERS; p++) {
@@ -251,10 +263,11 @@ export function keyLabel(key: string): string {
 /** The maker a pad's button names follow. */
 export type Maker = 'xbox' | 'playstation' | 'nintendo' | 'generic';
 
-/** runtime/input.c input_pads: Nintendo also for a pad of another model whose right button is marked A. The
- *  maker's own button names (Menu, View, Options, L1, ZL) are what is printed on the pad: never translated. */
+/** runtime/input.c pad_family: Nintendo also for a pad of another model whose right button is marked A, and Steam's
+ *  pads (a Steam Deck, a Steam Controller) as Xbox ones. The maker's own button names (Menu, View, Options, L1, ZL) are
+ *  what is printed on the pad: never translated. */
 export function padMaker(pad: Pad): Maker {
-  if (pad.type.startsWith('xbox')) return 'xbox';
+  if (pad.type.startsWith('xbox') || pad.type === 'steam') return 'xbox';
   if (pad.type.startsWith('ps')) return 'playstation';
   if (pad.type.startsWith('switch') || pad.type.startsWith('joycon') || pad.type === 'gamecube') return 'nintendo';
   return pad.gen2 || pad.labels[1] === 'a' ? 'nintendo' : 'generic';
@@ -265,6 +278,7 @@ export function padKind(pad: Pad): string {
   if (pad.type.startsWith('ps')) return 'PlayStation';
   if (pad.type.startsWith('xbox')) return 'Xbox';
   if (pad.type === 'gamecube') return 'GameCube';
+  if (pad.type === 'steam') return 'Steam';
   if (pad.type.startsWith('switch') || pad.type.startsWith('joycon')) return pad.gen2 ? 'Nintendo Switch 2' : 'Nintendo Switch';
   return tr('Generic');
 }

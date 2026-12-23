@@ -5,6 +5,9 @@
 #define INPUT_C "../../runtime/input.c"
 #endif
 #include INPUT_C
+#ifdef BINDS_PAGE_FAMILY   // ui/binds_page.cpp's pad_family_of_type, taken out of it by test_controls_mirror.py
+#include BINDS_PAGE_FAMILY
+#endif
 
 #include <stdarg.h>
 
@@ -678,8 +681,40 @@ static void leave_well(void) {
     CHECK(UNTIL(pads_now() == 1, 3000), "no pad");
 }
 
+// For test_controls_mirror.py, which gives the launcher's controls.ts the same: "<player 1's device> <player 2's>
+// <GUID>..." a line in, "<the keyboard's player> <each pad's>..." a line out; then every SDL type's family.
+static void mirror(void) {
+    char line[1024];
+    state = 1;   // no thread and no SDL: the list is the line's
+    while (fgets(line, sizeof line, stdin)) {
+        const char *word = strtok(line, " \n");
+        if (!word) continue;
+        cfg_set("TOTK_PLAYER1_DEVICE", word);
+        cfg_set("TOTK_PLAYER2_DEVICE", strtok(NULL, " \n"));
+        plat_mutex_lock(&lock);
+        for (npads = 0; npads < MAX_PADS && (word = strtok(NULL, " \n")); npads++) {
+            pads[npads] = (Pad){.place = -1, .layout = 0};
+            snprintf(pads[npads].guid, sizeof pads[npads].guid, "%s", word);
+        }
+        pads_version++;
+        assign();
+        printf("> %d", kb_owner);
+        for (int i = 0; i < npads; i++) printf(" %d", pad_owner[i]);
+        printf("\n");
+        plat_mutex_unlock(&lock);
+    }
+    for (int t = 0; t <= 13; t++) {
+        Pad p = {.type = t, .labels = {PAD_LABEL_A, PAD_LABEL_B, PAD_LABEL_X, PAD_LABEL_Y}};
+#ifdef BINDS_PAGE_FAMILY
+        printf("type %d %d %d\n", t, pad_family(&p), pad_family_of_type(t));
+#else
+        printf("type %d %d\n", t, pad_family(&p));
+#endif
+    }
+}
+
 int main(int argc, char **argv) {
-    static const struct { const char *name; void (*run)(void); } cases[] = {
+    static const struct { const char *name; void (*run)(void); } cases[] = {{"mirror", mirror},
         {"hung", hung}, {"hot-plug", hot_plug}, {"latency", latency}, {"rumble", rumble}, {"motion", motion},
         {"players", players}, {"by-hand", by_hand}, {"family", family}, {"log", in_the_log}, {"capture", capture},
         {"exit-hung", leave_hung}, {"exit", leave_well}};
