@@ -184,7 +184,9 @@ static void picture_look(const VkTexImage *img, const int crop[4], uint64_t fram
         look.value = 0;
         vmaInvalidateAllocation(vk_ctx()->vma, look.buffer_alloc, 0, VK_WHOLE_SIZE);
         for (int i = 0; i < LOOK_W * LOOK_H * 4 && !bright; i++) bright = i % 4 != 3 && look.px[i] > LOOK_BLACK;
-        if (bright) {
+        if (bright) {   // a window that stays black after this line: our passes, the presentation or what lies over it
+            rt_log("picture: the game's own is not black by present %llu, after %llu black ones looked at",
+                   (unsigned long long)frame, (unsigned long long)look.looked);
             look_end();
             return;
         }

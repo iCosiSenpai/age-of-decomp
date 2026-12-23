@@ -39,7 +39,13 @@ def source():
 #define VK(x) REQUIRE((x) == VK_SUCCESS)
 static VkCtx context;
 VkCtx *vk_ctx(void) { return &context; }
-void rt_log(const char *f, ...) { va_list a; va_start(a, f), vfprintf(stderr, f, a), va_end(a), fputc('\n', stderr); }
+static char said[300];
+static int lines;
+void rt_log(const char *f, ...) {
+    va_list a;
+    va_start(a, f), vsnprintf(said, sizeof said, f, a), va_end(a);
+    lines++, fprintf(stderr, "%s\n", said);
+}
 static VkQueue queue;
 static VkCommandBuffer cb;
 static int recording, no_memory, gone_images, gone_buffers;
@@ -216,8 +222,10 @@ int main(void) {
         REQUIRE(!look.over && look.looked == 11);
         paint(0, 0, CH, W, H - CH, 255), present(3, 0);
         REQUIRE(!look.over && look.looked == 14);
+        REQUIRE(lines == (int)(3 * f));
         paint(0, 1740, 910, 60, 90, 250), present(3, 0);   // the game's loading sign
-        REQUIRE(look.over == 1);
+        REQUIRE(look.over == 1 && lines == (int)(3 * f + 1));
+        REQUIRE(strstr(said, "picture: the game's own is not black by present ") && atoi(strstr(said, "after ") + 6) >= 14);
         again(), paint(16, 0, 0, 0, 0, 0), present(1, 0);
         REQUIRE(look.over == 1);
         // A mark smaller than a cell of the look is found too: each look takes other texels of it.
