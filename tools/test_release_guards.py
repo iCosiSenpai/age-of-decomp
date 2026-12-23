@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -367,9 +368,25 @@ class ReleaseGuardTests(unittest.TestCase):
     def test_manifest_says_what_the_pc_needs_for_the_builds_we_ship(self):
         # RecompLauncher's `system` (SDK guide after beta 66): one part per system a release ships a build for. Linux's
         # glibc is the floor `release.py linux` checks every program of the AppImage against.
-        self.assertEqual(release.manifest()["system"], {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
-                                                        "linux": {"glibc": "2.34", "graphics": {"vulkan": "1.3"}}})
+        system = release.manifest()["system"]
+        self.assertEqual({k: system[k] for k in ("windows", "linux")},
+                         {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
+                          "linux": {"glibc": "2.34", "graphics": {"vulkan": "1.3"}}})
+        self.assertEqual(system["minimum"]["cpu_features"], ["avx2"])   # build_game.py's -march=x86-64-v3
+        self.assertEqual((system["minimum"]["ram"], system["recommended"]["ram"]), ("16 GB", "32 GB"))
         self.assertEqual(release.LINUX_GLIBC, (2, 34))
+
+    def test_every_exit_code_players_can_meet_has_its_text(self):
+        codes = release.manifest()["exit_codes"]
+        source = ROOT / "engine/source/runtime/dispatch.h"
+        lost = re.search(r"#define RT_EXIT_DEVICE_LOST (\d+)", source.read_text(encoding="utf-8")).group(1)
+        rust = (ROOT / "apps/launcher/src-tauri/src/game.rs").read_text(encoding="utf-8")
+        restart = re.search(r"pub const RESTART_EXIT: i32 = (\d+);", rust).group(1)
+        self.assertLessEqual({"0", "64", "65", "70", "71", lost, restart}, set(codes))
+        # the words RecompLauncher's crash window looks for to offer the setup button, which has this name
+        for code, start in (("64", "The game is not built yet"), ("65", "Game files not found")):
+            self.assertTrue(codes[code].startswith(start), codes[code])
+            self.assertIn("Press Set Up Your Game Copy", codes[code])
 
     def test_release_notes_join_the_changelogs_wrapped_lines(self):
         # GitHub keeps a release body's line breaks: `release.py notes` puts each list item and paragraph on one line.
