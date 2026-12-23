@@ -9,7 +9,7 @@
 </script>
 
 {#if end}
-  <section class="end" role="alert">
+  <section class="end" class:warn={end.stopped} role="alert">
     <Icon name="warn" size={20} />
     <div class="text">
       <strong>{said(end.text)}</strong>
@@ -17,9 +17,9 @@
       {#if end.fatal}<p class="mono">{end.fatal}</p>{/if}
     </div>
     <div class="actions">
-      {#if end.ran}
+      {#if end.next === 'logs'}
         <button class="btn" onclick={() => app.openFolder('logs')}><Icon name="folder" size={16} /> {tr('Open the logs')}</button>
-      {:else}
+      {:else if end.next === 'setup'}
         <button class="btn" onclick={() => (app.page = 'setup')}><Icon name="setup" size={16} /> {tr('Open Setup')}</button>
       {/if}
       <button class="btn ghost" onclick={() => (app.game.end = null)}>{tr('Close')}</button>
@@ -37,6 +37,10 @@
     border-bottom: 1px solid var(--line);
     background: var(--err-soft);
     color: var(--err);
+  }
+  .end.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
   }
   .end > :global(svg) {
     flex: none;

@@ -62,23 +62,27 @@ const demoState: LauncherState = {
 /** `?end=` for a game that ends another way than by being closed: crash, fatal, refused; `?end=never`: it never opens a
  *  window; `?fsr`: AMD's files are fetched first. */
 const ENDS: Record<string, GameEnd> = {
-  crash: { text: 'The game crashed.', code: '0xC0000005', fatal: null, ran: true },
-  fatal: { text: 'The game stopped on an error.', code: '70', fatal: 'FATAL: resolution: HWAoI display patch page unavailable', ran: true },
-  refused: { text: 'Your game file changed since the build. Set up again with it.', code: null, fatal: null, ran: false },
+  crash: { text: 'The game crashed.', code: '0xC0000005', fatal: null, next: 'logs', stopped: false },
+  fatal: { text: 'The game stopped on an error.', code: '70', fatal: 'FATAL: resolution: HWAoI display patch page unavailable', next: 'logs', stopped: false },
+  refused: { text: 'Your game file cannot be read (not a NUP package (wrong header)): D:\\Games\\game (1).nup. Put it back where it was, or set up again.', code: null, fatal: null, next: 'setup', stopped: false },
 };
 let demoStopped = false;
 async function demoPlay() {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const tell = (play: Partial<PlayState>) => demoListeners['game']?.(Object.assign(demoState.play, play));
-  const over = (end: GameEnd | null) => tell({ running: false, fetching: null, note: null, opened: false, settings: {}, end });
+  const over = (end: GameEnd | null) => {
+    demoListeners['pads']?.(demoPads);
+    tell({ running: false, fetching: null, note: null, opened: false, settings: {}, end });
+  };
   const kind = params.get('end') ?? '';
   demoStopped = false;
   tell({ running: true, end: null });
   if (params.has('fsr')) for (let i = 0; i <= 10; i++) { tell({ fetching: i / 10 }); await wait(200); }
   if (kind === 'refused') return over(ENDS.refused);
+  demoListeners['pads']?.([]);   // the game has them
   tell({ fetching: null, settings: { ...demoSettings }, note: params.get('fsr') === 'failed' ? "AMD's FSR files could not be downloaded: the game starts without FSR." : null });
   while (kind === 'never' && !demoStopped) await wait(100);
-  if (demoStopped) return over({ text: 'You stopped the game.', code: '1', fatal: null, ran: true });
+  if (demoStopped) return over({ text: 'You stopped the game.', code: null, fatal: null, next: 'logs', stopped: true });
   await wait(1500);
   tell({ opened: true });
   await wait(Number(params.get('playfor') ?? 4) * 1000);
@@ -147,6 +151,8 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
         ],
       } satisfies NupReport;
     case 'set_game':
+      // ?savefail: the launcher cannot write its settings
+      if (params.has('savefail')) throw new Error('Access is denied. (os error 5)');
       demoState.game.nup = String(args?.nup);
       demoState.game.output = String(args?.output);
       return structuredClone(demoState);

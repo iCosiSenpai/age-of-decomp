@@ -192,7 +192,11 @@ impl Launched {
         // A game built before the runtime had a code of its own for it ends with 70 when the graphics driver stops.
         let said = if code == Some(70) && crate::diagnostics::failure_kind(70, &tail) == "device_lost" { Some(72) } else { code };
         let text = end_text(said, self.window.opened.load(Ordering::SeqCst), stopped)?;
-        Some(End { text: text.into(), code: code.map(code_text), fatal: fatal_line(&tail), ran: true })
+        let mut end = End { text: text.into(), code: None, fatal: None, next: Some("logs"), stopped };
+        if !stopped {
+            (end.code, end.fatal) = (code.map(code_text), fatal_line(&tail));
+        }
+        Some(end)
     }
 }
 
@@ -216,13 +220,16 @@ pub struct End {
     pub code: Option<String>,
     /// The last FATAL line of the game's log.
     pub fatal: Option<String>,
-    /// The game ran, so there is a log; else the start was refused.
-    pub ran: bool,
+    /// Where to go on: `logs` when the game ran, `setup` for a start that needs it.
+    pub next: Option<&'static str>,
+    /// By the player, with Stop: no error.
+    pub stopped: bool,
 }
 
 impl End {
     pub fn refused(e: &LaunchError) -> End {
-        End { text: e.to_string(), code: None, fatal: None, ran: false }
+        let next = matches!(e, LaunchError::NotBuilt(_) | LaunchError::GameFile(_)).then_some("setup");
+        End { text: e.to_string(), code: None, fatal: None, next, stopped: false }
     }
 }
 
@@ -246,9 +253,12 @@ fn end_text(code: Option<i32>, opened: bool, stopped: bool) -> Option<&'static s
         (0, _) if opened => return None,
         (0, _) => "The game ended before its window opened.",
         (70, _) => "The game stopped on an error.",
-        (72, _) => "The graphics driver stopped, and the game with it.",
+        (72, _) => {
+            "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver \
+             if it comes back."
+        }
         (RESTART_EXIT, _) => "The game asked to be started again right after its start. Press Play.",
-        (1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager.",
+        (1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager or an antivirus.",
         // Ctrl+C, the end of the session; SIGHUP, SIGINT, SIGQUIT, SIGTERM
         (_, 0xC000_013A | 0x4001_0004 | 0xC000_026B) | (129 | 130 | 131 | 143, _) => "The game was ended from outside.",
         (137, _) => "The system or another program ended the game. The system does that when memory runs out.",
@@ -605,7 +615,7 @@ mod tests {
             }
         }
         assert_eq!(say(70), Some("The game stopped on an error."));
-        assert_eq!(say(72), Some("The graphics driver stopped, and the game with it."));
+        assert!(say(72).unwrap().starts_with("The graphics driver stopped the game."));
         for crash in [71, 0xC000_0005u32 as i32, 0xC000_0409u32 as i32, 128 + 11, 128 + 6] {
             assert_eq!(say(crash), Some("The game crashed."), "{crash}");
         }
@@ -641,7 +651,8 @@ mod tests {
         let code = l.wait(&stop, || panic!("no window here"));
         assert!(l.started.elapsed() < Duration::from_secs(20) && code != Some(0), "{code:?}");
         assert!(std::fs::read_to_string(&l.log).unwrap().ends_with("before its window opened, stopped by the player\n"));
-        assert_eq!(l.end(code, true).unwrap().text, "You stopped the game.");
+        let end = l.end(code, true).unwrap();
+        assert_eq!((end.text.as_str(), end.code, end.stopped), ("You stopped the game.", None, true));
         std::fs::remove_file(&l.log).unwrap();
     }
 
@@ -652,7 +663,7 @@ mod tests {
         std::fs::write(&l.log, "FATAL: an older line\n[host] x\nFATAL: vk: upload submit failed (-4)\n[host] fatal: memory\n").unwrap();
         let end = l.end(code, false).unwrap();
         assert_eq!(end.fatal.as_deref(), Some("FATAL: vk: upload submit failed (-4)"));
-        assert_eq!((end.text.as_str(), end.code.as_deref()), ("The graphics driver stopped, and the game with it.", Some("70")));
+        assert!(end.text.starts_with("The graphics driver stopped the game.") && end.code.as_deref() == Some("70"), "{end:?}");
         std::fs::write(&l.log, format!("FATAL: {}\n", "é".repeat(400))).unwrap();
         let end = l.end(code, false).unwrap();
         assert_eq!((end.text.as_str(), end.fatal.unwrap().chars().count()), ("The game stopped on an error.", 301));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { isTauri } from './lib/api';
-  import { tr } from './lib/i18n.svelte';
+  import { said, tr } from './lib/i18n.svelte';
   import { installKeyboardNav, installWebGamepadNav, moveFocus, Repeater, type NavButton, type NavHandlers } from './lib/nav';
   import { app, NAV } from './lib/state.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
@@ -121,7 +121,7 @@
     <div class="loading">
       {#if initError !== null}
         <div class="failed">
-          <p class="error" role="alert"><Icon name="warn" size={20} /> {tr('Age of Decomp could not start.')} <span class="faint">{tr(initError)}</span></p>
+          <p class="error" role="alert"><Icon name="warn" size={20} /> {tr('Age of Decomp could not start.')} <span class="faint">{said(initError)}</span></p>
           <button class="btn primary" data-autofocus onclick={() => location.reload()}>{tr('Try again')}</button>
         </div>
       {:else}

@@ -344,7 +344,8 @@ pub fn apply(stage: &Path) -> Result<(), String> {
         // package goes, and the next update removes the rest of the folder (remove_finished_stages).
         let _ = fs::remove_dir_all(stage.join("new"));
         let _ = fs::write(stage.join("result.log"), ALREADY_INSTALLED);
-        Command::new(destination.join("AgeOfDecomp.exe")).current_dir(&destination).spawn().map_err(|e| e.to_string())?;
+        Command::new(destination.join("AgeOfDecomp.exe")).current_dir(&destination).env_remove("AOD_UPDATE_ERROR")
+            .spawn().map_err(|e| e.to_string())?;
         return Ok(());
     }
     let result = swap(&stage, &destination, PATIENCE);

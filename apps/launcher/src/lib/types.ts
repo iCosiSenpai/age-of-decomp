@@ -200,8 +200,10 @@ export interface GameEnd {
   code: string | null;
   /** The last FATAL line of the game's log. */
   fatal: string | null;
-  /** The game ran: there is a log. */
-  ran: boolean;
+  /** Where to go on, if anywhere. */
+  next: 'logs' | 'setup' | null;
+  /** By the player, with Stop: no error. */
+  stopped: boolean;
 }
 
 export type SettingValues = Record<string, string>;
