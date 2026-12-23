@@ -329,10 +329,10 @@ static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
                 (float)canvas_w / 1920.0f, 1920u | 220u << 16, canvas_w - 1920u, 0x900306d6u};
     memcpy(page + 0x900, &menu, sizeof menu);
     // Shades as high as the screen that end at its left (-1) or right (1) edge: they go on to the canvas's.
-    struct { uint32_t part[4], parent[4]; float side[4], dx; }
+    struct { uint32_t part[4], parent[4]; float side[4], dx; uint32_t strip; }
         shade = {{0xe0fd9e74u, 0xad193fb0u, 0x5d6f982cu},   // WIN_base, PIC_cmn_parts_black, PIC_cmn_parts_green
                  {0x3e9b6017u, 0x627c9b91u, 0x627c9b91u},   // NULL_base, NULL_inout
-                 {1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f};
+                 {1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f, 0x8e0fd16cu};   // RT_rendertarget_base
     memcpy(page + 0x970, &shade, sizeof shade);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));

@@ -414,8 +414,10 @@ site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6
 # The strip behind the abilities' list (WIN_list_base_two) is drawn by a render target as wide as the 16:9 screen, 1920x220
 # (RT_rendertarget_base, the only one of that size), which cut it off there. Where the layout's factory (main+ae5ff8's
 # case of that class) keeps the width of the target it is about to make, in w24, that one gets the canvas's
-# (main+ae64d8; its height is on the stack already; x8, x9 and x11 are free, a call just returned). Being wider, it is no parked pane for hwaoi_wide_parked,
-# which had moved it by half the extra width.
+# (main+ae64d8; its height is on the stack already; x8, x9 and x11 are free, a call just returned). Its pane is given
+# the 1920 of the layout again after that, so where its matrix is first built (main+affca8) it gets the canvas's width
+# too: the target's camera and picture follow it. Being that wide it is no parked pane for hwaoi_wide_parked any more,
+# which had moved it by half the extra width for good.
 # A shade as high as the screen that ends at its left or right edge (the panel on the right of the aside quests, WIN_base
 # under NULL_base; the gallery's strip on the left, PIC_cmn_parts_black and _green under NULL_inout) goes on to the
 # canvas's: at main+affca8 its x scale gets (width + dx) / width, and at main+affe90, after the anchor's offset, its
@@ -424,9 +426,9 @@ site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6
 # size. x11..x14 and v22..v26 are free at the first, x11..x15 and v16..v21 at the second.
 # Page +0x900: sixteen names, +0x940 four more that need +0x950 as their parent's, +0x960 {canvas width / 1920, the
 # strip's size as width | height << 16, the extra width, the name of the picture enlarged both ways}, +0x970 the four
-# shades' names, +0x980 their parents', +0x990 their sides, +0x9a0 dx. Flag-free.
+# shades' names, +0x980 their parents', +0x990 their sides, +0x9a0 dx, +0x9a4 the strip's name. Flag-free.
 set hwaoi_wide_menu TOTK_WIDE_MENU 1
-site hwaoi_wide_menu main 00affca8 bd003908 @page:x11 9125c16b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ef9 4e391f18 6eb0ab18 79c1e66c 528086ed 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 79c1e26c 1e220199 bd40317a 1e392b5a 1e391b5a 1e2e1019 2e791f58 1e3808c6 bd003908
+site hwaoi_wide_menu main 00affca8 bd003908 @page:x11 9125c16b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ef9 4e391f18 6eb0ab18 79c1e66c 528086ed 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 79c1e26c 1e220199 bd40317a 1e392b5a 1e391b5a 1e2e1019 2e791f58 1e3808c6 b940c26c b940356d 4a0d018c 7941e26d 5280f00e 4a0d01ce 2a0e018c 5ac0118c 53057d8c b85f816e 1b0e358d 7901e26d bd003908
 site hwaoi_wide_menu main 00affe90 4e141fe3 @page:x11 9125c16b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d90 4e040db1 ad404d72 6eb28e12 6eb38e33 4e331e52 79c1e66c 528086ed 4b0c01ac 531f7d8c 4b0c03ec 4e040d93 4e331e52 3dc00973 4e331e52 4eb1ba52 3944326c 53047d8c 5100058c 1e220190 1e322a10 1e20c251 1e310a10 bd403171 1e310a10 1e2c1011 1e310a10 4e30d463 4e141fe3
 site hwaoi_wide_menu main 00ae64d8 b81b03b8 b85a03a8 2a084308 @page:x11 b9496569 4a090108 5ac01108 53057d08 b9496969 1b096118 b81b03b8
 site hwaoi_wide_menu main 00affca4 f9001917 @page:x11 9124016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ed9 4eb91f18 ad416979 6eb98ed9 6eba8eda 4eb91f18 4eba1f18 ad426979 6eb98ed9 6eba8efa 4e3a1f39 4eb91f18 6eb0ab18 7941e26c 5280bb8d 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 bd406179 1e2e101a 2e7a1f38 1e3808c6 b9406d6e b940c26d 4a0d01ce 5ac011ce 53057dce 4b0e03ee 0a0c01ce 1e2701d8 1e2e1019 bd40617a 2e791f58 1e380ab5 f9001917
@@ -525,3 +527,13 @@ site aod_cheat_health main 011c5b50 bd004c00 53027d4b 5ac0116b 53057d6b 4b0b03eb
 # a placement showed main+11c9c90 writing it (called from main+edd9a0 and main+ec1500).
 set aod_cheat_battery TOTK_CHEAT_BATTERY 0
 site aod_cheat_battery main 011c9e94 bd00fd22 1e216842 bd00fd22
+# Two players (sets aod_coop_60 and aod_coop_enemies, COOP_60 and COOP_ENEMIES; Age of Decomp, GitHub #140). When a battle
+# is set up, main+11b00c0 compares the number of players (w22) with one and picks three things: the update interval in
+# 60 Hz ticks, 1 or 2 (cinc w14, stored through the pointer at main+284e650 into main+28966a8, which main+1af5ae0 hands to
+# every update: 60 or 30 a second), and which of the mission's two limits of enemies shown at once it reads, the
+# halfword at +0x22 or the lower one at +0x24 (csel x10), then held under the game's own maximum and 200
+# (main+29427d4). The first set keeps the interval at 1, the second reads the limit for one player.
+set aod_coop_60 TOTK_COOP_60 0
+site aod_coop_60 main 011b059c 1a8e95ce 5280002e
+set aod_coop_enemies TOTK_COOP_ENEMIES 0
+site aod_coop_enemies main 011b05a4 9a8f820a aa0f03ea

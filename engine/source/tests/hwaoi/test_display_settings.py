@@ -598,6 +598,24 @@ class DisplaySettingsTests(unittest.TestCase):
         meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
         self.assertIn('{"CHEAT_BATTERY", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
 
+    def test_two_players_can_have_one_players_rate_and_enemies(self):
+        """aod_coop_60 and aod_coop_enemies (GitHub #140): where a battle is set up (main+11b00c0) the number of players picks
+        the update interval, 1 or 2 ticks, and which of the mission's two limits of enemies it reads; each set takes the
+        value for one player, and both are off unless the player turns them on."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table, dis = self.table(), Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = lambda words: [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0)]
+        names = [name for name, _, _ in table.sets]
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        for name, key, at, was, now in (("aod_coop_60", "COOP_60", 0x11b059c, "cinc w14, w14, hi", "mov w14, #1"),
+                                        ("aod_coop_enemies", "COOP_ENEMIES", 0x11b05a4, "csel x10, x16, x15, hi", "mov x10, x15")):
+            index = names.index(name)
+            self.assertEqual(table.sets[index], (name, "TOTK_" + key, 0))
+            self.assertEqual([off for off, row in table.sites["main"].items() if row[0] == index], [at])
+            self.assertEqual(text([table.sites["main"][at][2]]), [was])
+            self.assertEqual(text(table.for_module("main", 0x7000000000)[0x7000000000 + at][1]), [now])
+            self.assertIn(f'{{"{key}", "0", "0|1", RESTART}}', meta)
+
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
@@ -894,13 +912,14 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertTrue(len(lists[0]) <= 16 and 0 not in lists[0] and [len(names) for names in lists[1:]] == [4, 4])
         struct.pack_into("<24If3I", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920,
                          1920 | 220 << 16, canvas_w - 1920, 0x900306d6)
-        self.assertIn("struct { uint32_t part[4], parent[4]; float side[4], dx; }", body)
-        self.assertIn("{1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f};", body)
+        self.assertIn("struct { uint32_t part[4], parent[4]; float side[4], dx; uint32_t strip; }", body)
+        self.assertIn("{1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f, 0x8e0fd16cu};", body)
         self.assertIn("memcpy(page + 0x970, &shade, sizeof shade);", body)
         block = re.sub(r"//.*", "", body[body.index(" shade = {"):body.index("memcpy(page + 0x970")])
         lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:2]]
         self.assertEqual([len(names) for names in lists], [3, 3])
-        struct.pack_into("<8I5f", page, 0x970, *lists[0], 0, *lists[1], 0, 1.0, -1.0, -1.0, 0.0, (canvas_w - 1920) / 2)
+        struct.pack_into("<8I5fI", page, 0x970, *lists[0], 0, *lists[1], 0, 1.0, -1.0, -1.0, 0.0, (canvas_w - 1920) / 2,
+                         0x8e0fd16c)
         return page, frames
 
     def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
@@ -927,7 +946,8 @@ class DisplaySettingsTests(unittest.TestCase):
            "pic_downside": 0x88d67ace, "pic_upside": 0x96eda447, "NULL_mask": 0x3e38929c, "NULL_keyguide": 0x9877416b,
            "NULL_all": 0x11896829, "PIC_bg_star": 0xa58f3329, "PIC_bg_star_eff": 0xf239e583, "BLUR_still_facilities": 0x291e13b0,
            "PIC_rendertarget_base": 0x33e289ac, "WIN_base": 0xe0fd9e74, "PIC_cmn_parts_black": 0xad193fb0,
-           "PIC_cmn_parts_green": 0x5d6f982c, "NULL_base": 0x3e9b6017, "NULL_inout": 0x627c9b91}
+           "PIC_cmn_parts_green": 0x5d6f982c, "NULL_base": 0x3e9b6017, "NULL_inout": 0x627c9b91,
+           "RT_rendertarget_base": 0x8e0fd16c}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -1078,9 +1098,27 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, 1920, 1), (20, 964))
 
     def test_the_abilities_strip_has_a_target_as_wide_as_the_canvas(self):
-        """hwaoi_wide_menu (GitHub #139): the layout factory's width of a render target, kept at main+ae64d8 for its texture
-        and its pane, is the canvas's for the one of 1920x220, the strip behind the abilities' list. hwaoi_wide_parked then
-        no longer takes it for a pane parked left of the screen, which had moved the strip."""
+        """hwaoi_wide_menu (GitHub #139): the layout factory's width of a render target, kept at main+ae64d8 for its
+        texture, is the canvas's for the one of 1920x220, the strip behind the abilities' list. Its pane, set to 1920 again
+        by the layout, gets the same width where its matrix is built, before hwaoi_wide_parked (main+affe84) takes it for a
+        pane parked left of the screen, which had moved the strip."""
+        _, matrix = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca8, 0xbd003908)
+
+        def pane_width(name, width, canvas):
+            pane = self.pane(self.MAP.get(name, 0x12345678), None, width=width)
+            struct.pack_into("<h", pane, 0xf2, 220)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PANE: pane, self.MATRIX: bytearray(0x40)},
+                      {8: self.MATRIX, 11: self.PAGE, 19: self.PANE},
+                      {6: struct.pack("<f", 1.0).ljust(16, b"\0"), 8: struct.pack("<f", 1.0).ljust(16, b"\0")})
+            cpu.run(line.replace("ldur ", "ldr ") for line in matrix)
+            self.assertEqual(struct.unpack("<f", cpu.v[6][:4])[0], 1.0)      # its scale stays: what it holds follows it
+            return struct.unpack_from("<h", pane, 0xf0)[0]
+        for canvas in (2560, 2580, 2592, 3840):
+            self.assertEqual(pane_width("RT_rendertarget_base", 1920, canvas), canvas)
+            self.assertEqual(pane_width("RT_rendertarget_base", canvas, canvas), canvas)      # built again: once is enough
+            for name, width in (("another", 1920), ("RT_rendertarget_base", 960), ("PIC_rendertarget_base", 1920)):
+                self.assertEqual(pane_width(name, width, canvas), width)
+        self.assertEqual(pane_width("RT_rendertarget_base", 1920, 1920), 1920)
         _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xae64d8, 0xb81b03b8)
         self.assertEqual(words[-1], "stur w24, [x29, #-0x50]")   # the original instruction stays
 

@@ -292,7 +292,8 @@ blurred: 1.34 times in one direction showed). With that the map no longer stands
   to the left, so hwaoi_wide_parked took it for a parked pane and added -dx to its place for good; the game then moved it
   into view by 1920, and it stood dx too far to the left: the strip was cut off at x = 960 - dx, two icons early. A
   render target's texture and size are made in the layout's factory (main+ae3c24, the case at ae64a4: width in w24, height
-  kept at [x29, #-0x60]); there this one gets the canvas's width. It is then no longer wholly left of the screen.
+  kept at [x29, #-0x60]); there this one gets the canvas's width, and once more where its matrix is built, as the layout
+  sets the pane back to 1920. It is then no longer wholly left of the screen, and nothing moves it.
 - **Shades that end at the 16:9 screen's edge**: the aside quests' panel (`WIN_base` under `NULL_base`, 944x1080, right) and
   the gallery's strip (`PIC_cmn_parts_black` / `_green` under `NULL_inout`, 288x1080, left). Their outer end goes to the
   canvas's edge, the inner one stays. In a battle's pause menu the same panel is 928x1120.
