@@ -704,6 +704,11 @@ static void run_script(Preview &p, const std::filesystem::path &path) {
             } else if (cmd == "notice") {   // menu_notice with two texts of the catalogue
                 unsigned s; if (!(in >> s)) throw std::runtime_error("expected notice SECONDS");
                 menu_notice(UI_MENU_SAVE_FAILED, UI_MENU_STATUS_RESTART, s);
+            } else if (cmd == "expect-strip") {   // the page's longest description needs no more lines than this
+                int n; if (!(in >> n)) throw std::runtime_error("expected expect-strip LINES");
+                const char *text;
+                int need = opt_strip_lines(&text);
+                if (need > n) throw std::runtime_error("expect-strip: " + std::to_string(need) + " lines, expected at most " + std::to_string(n) + ": " + text);
             } else if (cmd == "expect-tab") {
                 int n; if (!(in >> n)) throw std::runtime_error("expected expect-tab N");
                 if (menu_test_tab() != n) throw std::runtime_error("expect-tab: expected " + std::to_string(n) + ", got " + std::to_string(menu_test_tab()));

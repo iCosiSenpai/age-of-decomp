@@ -1487,10 +1487,22 @@ static float glyph(ImDrawList *dl, ImVec2 p, const char *label, float scale, boo
     return width;
 }
 
-static void status_text(ImDrawList *dl, ImVec2 p, float width, int status, float scale) {
-    if (!status || width <= 0) return;
+static UiTextId status_id(int status) {   // opt_status
     // A save failure stays until a save succeeds; the settings hold for the session.
-    UiTextId id = status == 3 ? UI_MENU_SAVE_FAILED : status == 2 ? UI_MENU_STATUS_RESTART : UI_MENU_STATUS_SAVED;
+    return status == 3 ? UI_MENU_SAVE_FAILED : status == 2 ? UI_MENU_STATUS_RESTART : UI_MENU_STATUS_SAVED;
+}
+
+static float status_room(int status, float scale) {   // the width the status line needs
+    return status ? 14 * scale + ImGui::CalcTextSize(menu_text(status_id(status))).x : 0;
+}
+
+static void status_text(ImDrawList *dl, ImVec2 p, float width, int status, float scale) {
+    if (!status) return;
+    UiTextId id = status_id(status);
+    static int logged;   // a layout check the menu's tests read
+    if (width < status_room(status, scale) && !logged++)
+        rt_log("menu: the status line is cut (%.0f of %.0f): %s", width, status_room(status, scale), menu_text(id));
+    if (width <= 0) return;
     ImU32 c = status == 3 ? theme::err : status == 2 ? theme::warn : theme::ok;
     float fs = ImGui::GetFontSize();
     dl->AddCircleFilled(ImVec2(p.x + 4 * scale, p.y + fs * .5f), 4 * scale, c);
@@ -1673,7 +1685,11 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     }
     float hx = left_x - 20 * scale - total, hy = bar_y + (bar - glyph_h) * .5f;
     float min_hx = origin.x + 20 * scale;
-    if (hx >= min_hx) {
+    // The status line comes first: the hints show where they fit beside it (a small window, long words, Restart shown).
+    int status = opt_status();
+    bool hints = hx - (status ? 30 * scale + status_room(status, scale) : 0) >= min_hx;
+    float status_width = (hints ? hx - 30 * scale : left_x - 20 * scale) - min_hx;
+    if (hints) {
         for (int i = 0; i < 4; i++) {
             int face = pad && (i == 1 || i == 2) ? face_labels[i-1] : 0;
             hx += glyph(dl, ImVec2(hx, hy), keys[i], scale, face != 0, pad && i == 0, face) + gap;
@@ -1682,8 +1698,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
             hx += ImGui::CalcTextSize(labels[i]).x + group_gap;
         }
     }
-    float status_width = fmaxf(0, left_x - total - 50 * scale - min_hx);
-    status_text(dl, ImVec2(min_hx, bar_y + (bar - ImGui::GetFontSize()) * .5f), status_width, opt_status(), scale);
+    status_text(dl, ImVec2(min_hx, bar_y + (bar - ImGui::GetFontSize()) * .5f), status_width, status, scale);
     ImGui::PopFont();
     bool was_modal = g_modal || binds_modal();
     if (g_tab != TAB_ADVANCED) g_modal = false;

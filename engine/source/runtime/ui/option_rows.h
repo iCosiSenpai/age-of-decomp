@@ -18,8 +18,10 @@ extern "C" {
 
 void opt_begin(const char *id, float scale);
 void opt_end(void);
-// The height the next page leaves free for its detail strip and the action bar.
+// The height the next page leaves free for its detail strip, of three lines, and the action bar. A page whose longest
+// description needs more lines takes them from its rows.
 void opt_reserve_bottom(float h);
+int opt_strip_lines(const char **longest);   // tests: the lines the last page's longest description needs, and its start
 // The next page's first row takes the controller's cursor (opening the menu, switching tabs).
 void opt_focus_first(void);
 // The row of key (or button id) takes the cursor, scrolled into view, when it is next drawn.

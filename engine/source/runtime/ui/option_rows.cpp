@@ -44,6 +44,14 @@ struct Desc {
     enum { NOW, LATER, WARN } kind;   // state: applies at once; at the next start; something the player should see (amber)
 };
 static Desc g_hover, g_focus, g_first, g_shown;
+// The strip has as many lines as the longest description of its page needs, at least STRIP_LINES: no text is cut, and
+// the rows above it do not move with the cursor. g_strip: this page's lines; g_strip_need: what its rows asked for when
+// they were last measured (g_strip_text: which one); g_strip_pages: the same for every page.
+enum { STRIP_LINES = 3 };
+static int g_strip = STRIP_LINES, g_strip_need, g_strip_most;
+static bool g_strip_measure;      // this frame's rows are measured
+static char g_strip_text[64];
+static struct { ImGuiID page; int lines; } g_strip_pages[8];
 // opt_select, opt_choice_list: the row applies after restart whatever its keys say
 static bool g_restart_next, g_restart;
 // opt_info: the next row's label and description are these strings, not catalogue texts (a device's own name)
@@ -82,6 +90,47 @@ static void desc_set(Desc &d, UiTextId desc, const char *key, const CfgMeta *m, 
     if (def && *def) snprintf(d.def, sizeof d.def, menu_text(UI_MENU_DEFAULT_IS), def);
 }
 
+// The width of the strip's right column (what applies when, the default) for d, and of the description beside it.
+static float strip_right(const Desc &d) {
+    ImFont *f = theme::fonts().small;
+    float size = f->FontSize * ImGui::GetIO().FontGlobalScale;
+    auto width = [&](const char *s) { return *s ? ceilf(f->CalcTextSizeA(size, FLT_MAX, 0, s).x) : 0; };
+    return fminf(g_page_width * .45f, fmaxf(d.state[0] ? width(d.state) + 16 * g_scale : 0, width(d.def)));
+}
+static float strip_width(const Desc &d) { return g_page_width - strip_right(d) - 30 * g_scale; }
+
+// A description over the width w, at most `most` lines; dl NULL: only counted. Returns the lines it has.
+static int description_lines(ImDrawList *dl, ImVec2 p, float w, const char *text, int most) {
+    ImFont *font = theme::fonts().small;
+    float fs = font->FontSize;
+    int line = 0;
+    ImGui::PushFont(font);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::colour(theme::text));
+    for (const char *s = text, *end = text + strlen(text); line < most && s < end; line++) {
+        const char *br = strchr(s, '\n');
+        const char *limit = br ? br : end;
+        const char *next = font->CalcWordWrapPositionA(1.0f, s, limit, w);
+        if (next <= s) next = limit;
+        if (dl && line == most - 1 && next < end) {
+            ImGui::RenderTextEllipsis(dl, p, ImVec2(p.x + w, p.y + fs), p.x + w, p.x + w, s, end, nullptr);
+        } else if (dl) dl->AddText(font, fs, p, theme::text, s, next);
+        s = next;
+        while (s < end && (*s == ' ' || *s == '\n')) s++;
+        p.y += fs * 1.13f;
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    return line;
+}
+
+// Every row's description, shown or not, has a say in the strip's height.
+static void strip_fit(const Desc &d) {
+    int n = description_lines(nullptr, ImVec2(0, 0), strip_width(d), d.text, 100);
+    if (n <= g_strip_need) return;
+    g_strip_need = n;
+    snprintf(g_strip_text, sizeof g_strip_text, "%s", d.text);
+}
+
 static void card_end() {
     if (!g_card) return;
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -110,6 +159,10 @@ void opt_focus_key(const char *key) { snprintf(g_focus_key, sizeof g_focus_key, 
 void opt_reserve_bottom(float h) { g_bottom = h; }
 void opt_disable_next(UiTextId note) { g_disable_next = true; g_disable_note = note; }
 void opt_describe_next(const char *more) { g_desc_more = more; }
+int opt_strip_lines(const char **longest) {
+    *longest = g_strip_text;
+    return g_strip_need;
+}
 void opt_tip_next(UiTextId tip) { g_tip_next = true; g_tip = tip; }
 
 void opt_begin(const char *id, float scale) {
@@ -122,8 +175,23 @@ void opt_begin(const char *id, float scale) {
     g_page_x = ImGui::GetCursorScreenPos().x;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     g_page_width = avail.x;
-    avail.y = fmaxf(1, avail.y - g_bottom);
     ImGui::PushID(id);
+    ImGuiID page = ImGui::GetID("##strip");
+    int slot = 0;
+    while (slot < 7 && g_strip_pages[slot].page && g_strip_pages[slot].page != page) slot++;
+    g_strip_pages[slot].page = page;
+    // Three rows stay in sight above it.
+    float line_h = theme::fonts().small->FontSize * 1.13f, rows_h = avail.y - g_bottom;
+    g_strip_most = STRIP_LINES + (int)fmaxf(0, (rows_h - 3 * floorf(ImGui::GetFontSize() * 2.4f)) / line_h);
+    int lines = g_strip_pages[slot].lines;
+    g_strip = lines < STRIP_LINES ? STRIP_LINES : lines > g_strip_most ? g_strip_most : lines;
+    // The texts change with the page, a setting (the language too) and the window; with the connected devices, which
+    // twice a second is soon enough for.
+    static struct { ImGuiID page; unsigned cfg; float w, size; int frames; } last;
+    g_strip_measure = last.page != page || last.cfg != cfg_version() || last.w != g_page_width || last.size != line_h ||
+                      ++last.frames >= 30;
+    if (g_strip_measure) last = {page, cfg_version(), g_page_width, line_h, 0}, g_strip_need = 0;
+    avail.y = fmaxf(1, rows_h - (float)(g_strip - STRIP_LINES) * line_h);
     // Rows must be a direct child of the menu so D-pad navigation reaches the action bar without landing on clipped rows.
     ImGui::BeginChild("##rows", avail, ImGuiChildFlags_NavFlattened);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
@@ -131,31 +199,6 @@ void opt_begin(const char *id, float scale) {
     g_channels.Split(dl, 2);
     g_channels.SetCurrentChannel(dl, 1);
     g_card = false;
-}
-
-static void description_lines(ImDrawList *dl, ImVec2 p, float w, const char *text) {
-    ImFont *font = theme::fonts().small;
-    float fs = font->FontSize;
-    const char *end = text + strlen(text), *s = text;
-    ImGui::PushFont(font);
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::colour(theme::text));
-    for (int line = 0; line < 3 && s < end; line++) {
-        const char *br = strchr(s, '\n');
-        const char *limit = br ? br : end;
-        const char *next = font->CalcWordWrapPositionA(1.0f, s, limit, w);
-        if (next <= s) next = limit;
-        bool more = next < end;
-        if (line == 2 && more) {
-            ImGui::RenderTextEllipsis(dl, p, ImVec2(p.x + w, p.y + fs), p.x + w, p.x + w, s, end, nullptr);
-            break;
-        }
-        dl->AddText(font, fs, p, theme::text, s, next);
-        s = next;
-        while (s < end && (*s == ' ' || *s == '\n')) s++;
-        p.y += fs * 1.13f;
-    }
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
 }
 
 void opt_end(void) {
@@ -179,17 +222,22 @@ void opt_end(void) {
     ImVec2 p(g_page_x, ImGui::GetItemRectMax().y + 8 * g_scale);
     float w = g_page_width;
     ImGui::SetCursorScreenPos(p);
-    float h = 3 * theme::fonts().small->FontSize * 1.13f + 16 * g_scale;
+    for (auto &page : g_strip_pages)
+        if (page.page == ImGui::GetID("##strip")) page.lines = g_strip_need;
+    if (g_strip_measure && g_strip_need > g_strip_most) {   // a layout check the menu's tests read, as menu.cpp's
+        static char logged[sizeof g_strip_text];
+        if (strcmp(logged, g_strip_text)) rt_log("menu: a description is cut: %d lines, room for %d: %s", g_strip_need, g_strip_most, g_strip_text);
+        memcpy(logged, g_strip_text, sizeof logged);
+    }
+    float h = (float)g_strip * theme::fonts().small->FontSize * 1.13f + 16 * g_scale;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), theme::surface2, 6 * g_scale);
     dl->AddRectFilled(p, ImVec2(p.x + 3 * g_scale, p.y + h), theme::focus);
     ImGui::PushFont(theme::fonts().small);
     float fs = ImGui::GetFontSize();
     ImVec2 state_end(p.x + w - 12 * g_scale, p.y + 8 * g_scale);
-    float sw = ImGui::CalcTextSize(g_shown.state).x;
-    float dw = ImGui::CalcTextSize(g_shown.def).x;
-    float right = fminf(w * .45f, fmaxf(g_shown.state[0] ? sw + 16 * g_scale : 0, dw));
-    description_lines(dl, ImVec2(p.x + 14 * g_scale, p.y + 8 * g_scale), w - right - 30 * g_scale, g_shown.text);
+    float dw = ImGui::CalcTextSize(g_shown.def).x, right = strip_right(g_shown);
+    description_lines(dl, ImVec2(p.x + 14 * g_scale, p.y + 8 * g_scale), strip_width(g_shown), g_shown.text, g_strip);
     int state_lines = 0;
     if (g_shown.state[0]) {
         const char *s = g_shown.state, *end = s + strlen(s);
@@ -330,9 +378,14 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
         }
     }
-    if (foc) desc_set(g_focus, desc, key, m, disabled, v.def);
-    if (hov) desc_set(g_hover, desc, key, m, disabled, v.def);
-    if (!g_first.text[0]) desc_set(g_first, desc, key, m, disabled, v.def);
+    if (foc || hov || !g_first.text[0] || g_strip_measure) {
+        static Desc d;
+        desc_set(d, desc, key, m, disabled, v.def);
+        if (g_strip_measure) strip_fit(d);
+        if (foc) g_focus = d;
+        if (hov) g_hover = d;
+        if (!g_first.text[0]) g_first = d;
+    }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (hov || foc) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), theme::surface3, 10 * g_scale);
@@ -773,9 +826,14 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
     }
     char k[64];
     snprintf(k, sizeof k, "TOTK_%s", key);
-    if (row_foc) desc_set(g_focus, desc, k, nullptr, nullptr, nullptr, note);
-    if (row_hov) desc_set(g_hover, desc, k, nullptr, nullptr, nullptr, note);
-    if (!g_first.text[0]) desc_set(g_first, desc, k, nullptr, nullptr);
+    if (row_foc || row_hov || !g_first.text[0] || g_strip_measure) {
+        static Desc d;
+        desc_set(d, desc, k, nullptr, nullptr, nullptr, note);
+        if (g_strip_measure) strip_fit(d);
+        if (row_foc) g_focus = d;
+        if (row_hov) g_hover = d;
+        if (!g_first.text[0]) g_first = d;
+    }
     ImGui::SetCursorScreenPos(p);
     ImGui::Dummy(ImVec2(w, h));
     ImGui::PopID();
