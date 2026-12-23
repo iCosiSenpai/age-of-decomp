@@ -399,6 +399,20 @@ set hwaoi_wide_frame TOTK_WIDE_FRAME 1
 site hwaoi_wide_frame main 00affe8c f9407149 @page:x11 911e016b b940c26c b940c14d 4e040d90 3dc00571 6eb18e10 6eb0aa10 1e26020e 4e040d90 3dc05d71 6eb18e11 6eb0aa30 1e26020f 2a0f01ce 294c256f 4a0f018c 5ac0118c 53057d8c 4a0901ad 5ac011ad 53057dad 2a0d018c 4b0c03ec 2a0e018c b940016d 0a0d018c f940766d bd4031b0 1e232a10 1e26020d 120101ad 2a0d018c 1e270191 4e31d463 f9407149
 site hwaoi_wide_frame main 00affca0 b9003d09 @page:x11 911e016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a1301ce aa0e01ad b940c1ad 4e040d96 4e040db7 ad416578 6eb88ed8 6eb98ed9 3dc0117a 6eba8efa 4eb91f18 4eba1f18 6eb0ab18 bd400579 1e2e101a 2e7a1f38 1e3808c6 ad4a6979 6eb98ed9 6eba8eda 4eba1f39 6eb0ab39 1e26032c 7941e26d 5280bb8e 4b0d01cd 531f7dad 4b0d03ed 0a0d018c 1e270199 bd41617a 1e2e1018 2e781f59 1e3908c6 b940c26c b941716d 4a0d018c 5ac0118c 53057d8c 4b0c03ec 1e270199 bd41657a 2e781f59 1e3908c6 b9003d09
 
+# The menus' background and bars on a wider picture (set hwaoi_wide_menu; Age of Decomp, GitHub #139). A menu that opens
+# over the game (Plus, the abilities, the options, a battle's results) shows the last picture blurred behind itself: a
+# layout with NULL_top as its root holds a copy of the picture (PIC_ktglkids_scl_capture_plane_full_rgba8), its blur
+# (BLUR_capture) and a shade (PIC_cmn_parts), each 1920x1080, or 1920x540 for one player's half. On a wider canvas the
+# whole wide picture was squeezed into the 16:9 middle, with black at both sides, and the bars above and below
+# (PIC_base_tabmenu, PIC_base_keyguide) ended there too. Where a pane's own matrix is built, two instructions after its
+# scale is read into s6 (main+affca4; sets hwaoi_wide_fade and hwaoi_wide_frame have the two before), those panes and the
+# two halves of the effect that turns a page (pic_downside, pic_upside, whose children follow them) get the canvas's
+# width. The copy and the shade have names other layouts use too (a character panel's mask, the page effect's own copy):
+# they count only under NULL_top. A pane of 1500 or less keeps its width. x9..x14 and v22..v26 are free there.
+# Page +0x900: sixteen names, +0x940 four more that need +0x950 as their parent's, +0x960 canvas width / 1920. Flag-free.
+set hwaoi_wide_menu TOTK_WIDE_MENU 1
+site hwaoi_wide_menu main 00affca4 f9001917 @page:x11 9124016b b940c26c f9406a6d dac011ae d346fdce cb0e03ee 8a0e026e aa0e01ad b940c1ad 4e040d96 4e040db7 ad406578 6eb88ed8 6eb98ed9 4eb91f18 ad416979 6eb98ed9 6eba8eda 4eb91f18 4eba1f18 ad426979 6eb98ed9 6eba8efa 4e3a1f39 4eb91f18 6eb0ab18 7941e26c 5280bb8d 4b0c01ac 531f7d8c 4b0c03ec 1e270199 0e391f18 bd406179 1e2e101a 2e7a1f38 1e3808c6 f9001917
+
 # What counts as on the screen for a marker (set hwaoi_wide_onscreen; Age of Decomp, GitHub #104). The game places its
 # markers (the map's pointer to a mission on another layer, the markers of a battle) in a screen of 1920x1080 whose x
 # starts at the 16:9 screen's left edge, and leaves one out that lies further out than its margins (+0x78 and +0x7c of
@@ -426,6 +440,23 @@ site hwaoi_wide_onscreen main 01610448 1e242800 @page:x10 bd478145 1e252884 1e24
 set hwaoi_wide_cover TOTK_WIDE_COVER 1
 site hwaoi_wide_cover main 00b04548 b9010408 @page:x10 b9010408 911e014a b940c00b 4e040d70 3dc01551 6eb18e10 6eb0aa10 1e26020b 39444c0c 1100058c 53087d8c 4b0c03ec 0a0c016b 2941354c 4a0d018c 0a0b018c 4a0d018c b9000d4c
 site hwaoi_wide_cover main 00afe400 b9403ab6 @page:x9 b9403ab6 911e0129 b940c2aa b940692b 4a0b014a 5ac0114a 53057d4a 2941312b 4b0c016b 53027d6b 5ac0116b 53057d6b 0a0b014a 5100054a 0a0a02d6
+
+# A loading screen that never ended (set hwaoi_load_signal; Age of Decomp, 2026-12-23). Two of the game's flow objects
+# (vtables main+27d2e30 and main+27d2c90) enter their loading state in this order: they start the task that loads
+# (main+1ed6420 signals its thread: main+154fd28 for the task main+154f2a0, main+1548450 for main+1547a80) and only then
+# clear the flag that task sets when it has finished (globals+0x2036c18; set at main+154f3e8, 154f480 and 1547d98,
+# cleared by the `swpal wzr` of main+154fd48 and main+1548470). The task main+14d5fa0 waits for that flag before the
+# loading screen ends. When the thread that starts the task is held up between the two for longer than the whole
+# loading takes, the late clear wipes the "finished" out and the loading icon turns for ever on a black screen, at full
+# frame rate and without an error. Seen on 2026-12-23 in one start of 16, with the PC busy: the memory of that game had
+# the loading task finished (its done byte 1, globals+0x188f45c = 1, which it writes just before the flag) and the flag
+# at 0. The set clears the flag before the task is started, at the `str x19, [x19, #0x48]` that hands the task its
+# argument (x9 and x10 are free there), and leaves the late clear out; nothing reads its w8, and no branch lands between.
+set hwaoi_load_signal TOTK_LOAD_SIGNAL 1
+site hwaoi_load_signal main 0154fd20 f9002673 f00097e9 f942c929 528d830a 72a0406a f9400129 8b0a0129 b8ff812a f9002673
+site hwaoi_load_signal main 0154fd48 b8ff8108 d503201f
+site hwaoi_load_signal main 01548448 f9002673 d0009829 f942c929 528d830a 72a0406a f9400129 8b0a0129 b8ff812a f9002673
+site hwaoi_load_signal main 01548470 b8ff8108 d503201f
 
 # Cheats (GitHub #65), each off unless its setting is on.
 # Infinite rupees (set aod_cheat_rupees, CHEAT_RUPEES): the rupees are a u32 at +8 of the player's data record, which

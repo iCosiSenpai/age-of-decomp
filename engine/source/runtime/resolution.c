@@ -315,10 +315,20 @@ static void wide_panes_page(uint8_t *page, unsigned canvas_w) {
                  ((float)canvas_w * 0.5f - 168.0f) / 792.0f, ((float)canvas_w * 0.5f - 360.0f) / 600.0f, {0.0f, 0.0f},
                  {0x77ef0219u, 0x77ef0219u, 0x77ef0219u, 0x77ef0219u}};   // PIC_cmn_bg_gra_l
     memcpy(page + 0x8c0, &ready, sizeof ready);
+    // What a menu that opens over the game shows behind itself, and its bars (GitHub #139). Names of 0 are free places.
+    struct { uint32_t part[16], under[4], parent[4]; float wide, unused[3]; }
+        menu = {{0x9aad57aeu, 0x5000b3cbu,               // BLUR_capture, PIC_ktglkids_scl_capture_plane_full_rgba8_2
+                 0x88d67aceu, 0x96eda447u,               // pic_downside, pic_upside
+                 0xa1a24e7bu, 0x0f153deau},              // PIC_base_tabmenu, PIC_base_keyguide
+                {0x2a8c059eu, 0x1e5d24b0u, 0x2a8c059eu, 0x1e5d24b0u},   // PIC_ktglkids_scl_capture_plane_full_rgba8, PIC_cmn_parts
+                {0x8755109du, 0x8755109du, 0x8755109du, 0x8755109du},   // NULL_top
+                (float)canvas_w / 1920.0f, {0.0f, 0.0f, 0.0f}};
+    memcpy(page + 0x900, &menu, sizeof menu);
     if (canvas_w <= 1920) {
         rt_patch_disable(rt_patch_set("hwaoi_wide_parked"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_fade"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_frame"));
+        rt_patch_disable(rt_patch_set("hwaoi_wide_menu"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_cover"));
         rt_patch_disable(rt_patch_set("hwaoi_wide_onscreen"));
     }

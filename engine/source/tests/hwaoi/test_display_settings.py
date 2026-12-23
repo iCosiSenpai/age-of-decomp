@@ -66,9 +66,14 @@ class A64:
             op, _, rest = line.partition(" ")
             memory = re.search(r"\[(\w+)(?:, #(-?\w+))?\]", rest)
             args = [a.strip() for a in re.sub(r"\[.*", "", rest).split(",") if a.strip()]
-            imm = int(args[-1][1:], 0) if args[-1].startswith("#") and "." not in args[-1] else None
+            imm = int(args[-1][1:], 0) if args and args[-1].startswith("#") and "." not in args[-1] else None
             size = {"w": 4, "x": 8, "s": 4, "q": 16}
-            if memory:
+            if op == "swpal":      # swpal w<new>, w<old>, [x<address>]
+                block, off = self.at(self.reg(memory.group(1)), 4)
+                old = int.from_bytes(block[off:off + 4], "little")
+                block[off:off + 4] = self.reg(args[0]).to_bytes(4, "little")
+                self.put(args[1], old)
+            elif memory:
                 address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
                 for a in args:
                     width = {"b": 1, "h": 2}.get(op[-1], size[a[0]])
@@ -98,8 +103,9 @@ class A64:
             elif op == "bsl":   # 8 bytes: the mask's bits choose the second register's, the others the third's
                 mask, a, b = (int.from_bytes(self.v[int(n.split(".")[0][1:])][:8], "little") for n in args)
                 self.v[int(args[0].split(".")[0][1:])] = (mask & a | ~mask & b).to_bytes(8, "little").ljust(16, b"\0")
-            elif op == "orr" and args[0][0] == "v":
-                self.putv(args[0], [a | b for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))])
+            elif op in ("orr", "and") and args[0][0] == "v":   # 16 bytes, or 8 with the upper ones cleared
+                lanes = [a | b if op == "orr" else a & b for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))]
+                self.putv(args[0], lanes[:2] + [0, 0] if args[0].endswith(".8b") else lanes)
             elif op == "fmov" and args[1].startswith("#"):
                 self.v[int(args[0][1:])] = struct.pack("<f", float(args[1][1:])).ljust(16, b"\0")
             elif op == "fmov" and args[0][0] == "w":
@@ -112,6 +118,14 @@ class A64:
                 self.put(args[0], -self.reg(args[1]))
             elif op == "mov" and imm is not None:
                 self.put(args[0], imm)
+            elif op == "adrp":
+                self.put(args[0], imm)
+            elif op == "movk":     # movk w10, #0x203, lsl #16
+                shift = int(args[2][5:]) if len(args) > 2 else 0
+                part = int(args[1][1:], 0)
+                self.put(args[0], self.reg(args[0]) & ~(0xffff << shift) | part << shift)
+            elif op == "nop":
+                pass
             elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
                 a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
                 if args[-1].startswith("lsl #"):
@@ -787,6 +801,52 @@ class DisplaySettingsTests(unittest.TestCase):
             "clz w12, w12", "lsr w12, w12, #5", "add x11, x11, #8", "ldr s22, [x11, x12, lsl #2]", "fmul s6, s6, s22"])
         self.assertEqual(self.wide_block()[3:], [0xd19a5ef1, 1920])
 
+    def test_a_loading_that_ends_at_once_is_not_missed(self):
+        """hwaoi_load_signal: the game starts the task that loads and only then clears the flag the task sets at its end.
+        Here the task ends before the thread that started it goes on: with the game's own order the flag stays 0 and the
+        loading screen for ever; the set clears it before the start, so what the task said stays."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [row[0] for row in table.sets].index("hwaoi_load_signal")
+        self.assertEqual(table.sets[index], ("hwaoi_load_signal", "TOTK_LOAD_SIGNAL", 1))
+        self.assertIn('"LOAD_SIGNAL",', (ROOT / "runtime/cfg.c").read_text(encoding="utf-8"))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+
+        def text(site, words):
+            return [f"{i.mnemonic} {i.op_str}".strip() for n, w in enumerate(words)
+                    for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site)]
+        GLOBALS, POINTER, STATE, TASK = 0x9000000000, 0x9100000000, 0x9200000000, 0x9300000000
+        FLAG = GLOBALS + 0x2036c18
+        starts = {0x154fd20: 0x154fd48, 0x1548448: 0x1548470}     # where the task gets its argument: the late clear
+        self.assertEqual({off for off, row in table.sites["main"].items() if row[0] == index},
+                         {*starts, *starts.values()})
+        for start, late in starts.items():
+            _, before, handed = table.sites["main"][start]
+            _, after, clear = table.sites["main"][late]
+            self.assertEqual((handed, clear), (0xf9002673, 0xb8ff8108))   # str x19, [x19, #0x48]; swpal wzr, w8, [x8]
+
+            def loading(first, second, ends_at_once):
+                """The flag after a loading whose start runs first, whose late clear runs second."""
+                state = bytearray(0x200)
+                memory = {0x700284e590: bytearray(struct.pack("<Q", POINTER)), POINTER: bytearray(struct.pack("<Q", GLOBALS)),
+                          FLAG: bytearray(struct.pack("<I", 1)), STATE: state}     # 1: from the loading before this one
+                cpu = A64(memory, {8: TASK, 19: STATE})
+                cpu.run(text(start, first))
+                self.assertEqual(struct.unpack_from("<Q", state, 0x48)[0], STATE)  # the task has its argument
+                self.assertEqual((cpu.x[8], cpu.x[19]), (TASK, STATE))
+                if ends_at_once:                                   # the task's own `swpal w9 = 1` on another processor
+                    memory[FLAG][:] = struct.pack("<I", 1)
+                cpu.x[8] = FLAG
+                cpu.run(text(late, second))
+                if not ends_at_once:
+                    self.assertEqual(memory[FLAG], bytes(4))       # nobody ends the loading screen before the task does
+                    memory[FLAG][:] = struct.pack("<I", 1)
+                return struct.unpack("<I", memory[FLAG])[0]
+            for at_once in (False, True):
+                self.assertEqual(loading(before, after, at_once), 1)
+            self.assertEqual(loading([handed], [clear], False), 1)
+            self.assertEqual(loading([handed], [clear], True), 0)  # the game's own order: the "finished" is lost
+
     PAGE, PANE, PARENT, MATRIX, CONTEXT = 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
 
     def map_page(self, canvas_w):
@@ -795,7 +855,8 @@ class DisplaySettingsTests(unittest.TestCase):
         source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
         body = source[source.index("static void wide_panes_page("):]
         body = body[:body.index("\n}\n")]
-        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame", "hwaoi_wide_cover", "hwaoi_wide_onscreen"):
+        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame", "hwaoi_wide_menu", "hwaoi_wide_cover",
+                     "hwaoi_wide_onscreen"):
             self.assertIn(f'rt_patch_disable(rt_patch_set("{name}"));', body)   # at 16:9 the game's own code runs
         self.assertIn("struct { float dx, wide; uint32_t frame, covered, corner[4], part[8], parent[4], cover[4], "
                       "strip, side, map, unused; }", body)
@@ -815,6 +876,13 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(len(hashes), 8 + 4)
         struct.pack_into("<8I4f4I", page, 0x8c0, *hashes[:8], (canvas_w / 2 - 168) / 792, (canvas_w / 2 - 360) / 600,
                          0.0, 0.0, *hashes[8:])
+        self.assertIn("struct { uint32_t part[16], under[4], parent[4]; float wide, unused[3]; }", body)
+        self.assertIn("(float)canvas_w / 1920.0f, {0.0f, 0.0f, 0.0f}};", body)
+        self.assertIn("memcpy(page + 0x900, &menu, sizeof menu);", body)
+        block = re.sub(r"//.*", "", body[body.index(" menu = {"):body.index("memcpy(page + 0x900")])
+        lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:3]]
+        self.assertTrue(len(lists[0]) <= 16 and 0 not in lists[0] and [len(names) for names in lists[1:]] == [4, 4])
+        struct.pack_into("<24If", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920)
         return page, frames
 
     def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
@@ -835,7 +903,11 @@ class DisplaySettingsTests(unittest.TestCase):
            "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26, "PIC_base_header": 0x8f0666da, "PIC_base": 0xe0f89d86,
            "PIC_bg_btl_preparation": 0x0e614eed, "WIN_base_bk": 0xbf0b258c, "PIC_base_green": 0xafd2ec8a,
            "PIC_base_zonau": 0xf5db3c94, "PIC_eff_wave_00": 0xc2b6e189, "PIC_eff_wave_01": 0xa448bf68,
-           "PIC_cmn_bg_gra_l": 0x77ef0219}
+           "PIC_cmn_bg_gra_l": 0x77ef0219, "NULL_top": 0x8755109d, "BLUR_capture": 0x9aad57ae,
+           "PIC_ktglkids_scl_capture_plane_full_rgba8": 0x2a8c059e, "PIC_ktglkids_scl_capture_plane_full_rgba8_2": 0x5000b3cb,
+           "PIC_cmn_parts": 0x1e5d24b0, "PIC_base_tabmenu": 0xa1a24e7b, "PIC_base_keyguide": 0x0f153dea,
+           "pic_downside": 0x88d67ace, "pic_upside": 0x96eda447, "NULL_mask": 0x3e38929c, "NULL_keyguide": 0x9877416b,
+           "NULL_all": 0x11896829}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -906,6 +978,41 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertAlmostEqual(left + 600 * width("PIC_cmn_bg_gra_l", "NULL_bg", canvas, 600), -360.0, places=3)
         self.assertEqual((place("NULL_lt", "NULL_all", -960.0, 1920), width("PIC_appline_u", "NULL_all", 1920)),
                          (-960.0, 1.0))
+
+    def test_a_menus_background_and_bars_fill_a_wider_canvas(self):
+        """hwaoi_wide_menu (GitHub #139): the copy of the last picture a menu shows blurred behind itself, its shade, the
+        bars above and below and the effect that turns a page get the canvas's width; panes of other layouts with the
+        same names, narrower ones and everything else keep theirs."""
+        _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca4, 0xf9001917)
+        self.assertEqual(words[-1], "str x23, [x8, #0x30]")       # the original instruction stays
+        patches_c = (ROOT / "runtime/patches.c").read_text(encoding="utf-8")
+        self.assertIn('"hwaoi_wide_menu", "hwaoi_wide_cover", "hwaoi_wide_onscreen"};', patches_c)   # off with the canvas
+
+        def width(name, parent, canvas, units=1920, scale=1.0):
+            matrix = bytearray(0x40)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x12345679)),
+                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), self.PARENT if parent else None, width=units),
+                       self.MATRIX: matrix},
+                      {8: self.MATRIX, 11: self.PAGE, 19: self.PANE, 23: 0x3f800000},
+                      {6: struct.pack("<f", scale).ljust(16, b"\0")})
+            cpu.run(words)
+            self.assertEqual((cpu.x[8], cpu.x[19], cpu.x[23]), (self.MATRIX, self.PANE, 0x3f800000))
+            self.assertEqual(matrix[0x30:0x38], struct.pack("<Q", 0x3f800000))
+            return struct.unpack("<f", cpu.v[6][:4])[0]
+        capture = "PIC_ktglkids_scl_capture_plane_full_rgba8"
+        for canvas in (2560, 2580, 2592, 3840):
+            for name, parent in ((capture, "NULL_top"), ("BLUR_capture", "NULL_top"), ("PIC_cmn_parts", "NULL_top"),
+                                 (capture + "_2", "NULL_top"), ("PIC_base_tabmenu", "NULL_all"),
+                                 ("PIC_base_keyguide", "NULL_keyguide"), ("pic_downside", "NULL_top"), ("pic_upside", "NULL_top")):
+                self.assertAlmostEqual(width(name, parent, canvas) * 1920, canvas, places=3)
+                self.assertAlmostEqual(width(name, parent, canvas, scale=0.5) * 1920, canvas / 2, places=3)
+                self.assertEqual(width(name, parent, canvas, units=560), 1.0)
+            # a character panel's mask, the page effect's own copy (its parent is widened), other panes, a root
+            for name, parent in (("PIC_cmn_parts", "NULL_mask"), (capture, "pic_downside"), ("PIC_cmn_parts", None),
+                                 ("PIC_cmn_parts", "NULL_all"), ("another", "NULL_top"), ("another", None),
+                                 ("NULL_top", "NULL_root")):
+                self.assertEqual(width(name, parent, canvas), 1.0)
+        self.assertEqual(width("BLUR_capture", "NULL_top", 1920), 1.0)
 
     def test_a_marker_counts_as_on_the_screen_up_to_the_canvass_edges(self):
         """hwaoi_wide_onscreen (GitHub #104): the two bounds of x a marker's place is compared with move out by half the

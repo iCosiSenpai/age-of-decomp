@@ -61,12 +61,12 @@ void rt_patches_init(void) {
     }
     // HWAoI: the 2D recorder's quads (set hwaoi_ui_quads), rectangles and lines (hwaoi_ui_shapes) are scaled for the
     // canvas of hwaoi_ui_canvas, the shared text texture is laid out in its units (hwaoi_ui_text, GitHub #23), and
-    // the parked panes, the fade, the map's frame and what covers the map follow its width (GitHub #104, #103): they
-    // only make sense with it.
+    // the parked panes, the fade, the map's frame, the menus' background and what covers the map follow its width
+    // (GitHub #104, #103, #139): they only make sense with it.
     int canvas = rt_patch_set("hwaoi_ui_canvas");
     static const char *const canvas_parts[] = {"hwaoi_ui_quads", "hwaoi_ui_shapes", "hwaoi_ui_text",
                                                "hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame",
-                                               "hwaoi_wide_cover", "hwaoi_wide_onscreen"};
+                                               "hwaoi_wide_menu", "hwaoi_wide_cover", "hwaoi_wide_onscreen"};
     for (size_t k = 0; k < sizeof canvas_parts / sizeof *canvas_parts; k++) {
         int part = rt_patch_set(canvas_parts[k]);
         if (canvas >= 0 && part >= 0 && !rt_patch_on[canvas]) rt_patch_on[part] = 0;
