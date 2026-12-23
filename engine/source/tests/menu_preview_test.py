@@ -237,6 +237,39 @@ sleep 500
 expect-status 1
 expect-ini FPS_LIMIT=60
 """, {"AOD_RESTART_EXIT": "75"}, 1280, 720, lang
+    # GitHub #152: the "restart" mark of a setting read at start is amber (ffb547) only while the setting has another
+    # value than the one the running game started with. Fourth row down: the graphics card, whose description strip says
+    # when it applies; then the frame rate, a live setting that needs a restart only for 90 and 120.
+    yield "restart-mark", """
+open
+key DownArrow tap
+key DownArrow tap
+key DownArrow tap
+shot restart-mark-nothing
+expect-no-color ffb547 6 0
+set OUTPUT_RES=2560x1440
+frames 2
+shot restart-mark-another-row
+expect-color ffb547 6 100
+set OUTPUT_RES=auto
+key RightArrow tap
+expect GPU_NAME=NVIDIA GeForce RTX 5070 Ti
+shot restart-mark-this-row
+expect-color ffb547 6 100
+key LeftArrow tap
+expect GPU_NAME=
+frames 2
+shot restart-mark-back
+expect-no-color ffb547 6 0
+key E tap
+shot restart-mark-rate-60
+expect-no-color ffb547 6 0
+key RightArrow tap
+expect FPS_LIMIT=90
+frames 2
+shot restart-mark-rate-90
+expect-color ffb547 6 100
+""", {"AOD_RESTART_EXIT": ""}, 1920, 1080, "en"
     # The narrowest bar: the longest words (Russian) at 720p, with the Restart button beside Quit and Continue.
     for lang in ("ru", "it"):
         yield "restart-" + lang + "-720p", """

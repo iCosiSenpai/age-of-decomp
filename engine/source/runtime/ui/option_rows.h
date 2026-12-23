@@ -1,7 +1,8 @@
 // Settings pages (ui/option_rows.cpp): cards of option rows and a detail strip for the selected or hovered row.
 // Each row shows a cfg setting and changes it through cfg_set. A or a click steps it (toggle, next value), left and
-// right step it. A row says when it applies after a restart and is greyed out with a note when an environment variable
-// fixes it; it stays focusable so its description shows. A segment or slider track can be clicked directly.
+// right step it. A row says when it applies after a restart, in amber once its value differs from the one the game
+// started with, and is greyed out with a note when an environment variable fixes it; it stays focusable so its
+// description shows. A segment or slider track can be clicked directly.
 //
 //   opt_begin("##screen", scale);
 //   opt_toggle("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);

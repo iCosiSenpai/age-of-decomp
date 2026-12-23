@@ -41,7 +41,7 @@ static float g_card_width, g_card_last_y, g_page_x, g_page_width;
 // The detail strip: this frame's hovered and selected rows, the page's first row, and the last one shown.
 struct Desc {
     char text[UI_DESC_BYTES], state[256], def[256];
-    bool warning;
+    enum { NOW, LATER, WARN } kind;   // state: applies at once; at the next start; something the player should see (amber)
 };
 static Desc g_hover, g_focus, g_first, g_shown;
 // opt_select, opt_choice_list: the row applies after restart whatever its keys say
@@ -52,8 +52,12 @@ static const char *g_desc_more;   // opt_describe_next: a line after the next ro
 static bool g_tip_next;           // opt_tip_next: the next row has the text g_tip under its label
 static UiTextId g_tip;
 
-// disabled: the note of a row opt_disable_next greyed out, else NULL. g_restart: the row applies after a restart
-// whatever its key's own record says (opt_select).
+// A setting read only at start has another value than the one the running game started with. Only then is it amber that
+// it needs a restart (GitHub #152: always amber, the mark read as "still waiting" after every restart).
+static bool setting_waits(const CfgMeta *m);
+
+// disabled: the note of a row opt_disable_next greyed out, else NULL. g_restart: the row waits for a restart whatever
+// its key's own record says (opt_select).
 static void desc_set(Desc &d, UiTextId desc, const char *key, const CfgMeta *m, const char *disabled,
                      const char *def = nullptr, const char *note = nullptr) {
     snprintf(d.text, sizeof d.text, "%s", g_desc_text ? g_desc_text : menu_text(desc));
@@ -70,7 +74,7 @@ static void desc_set(Desc &d, UiTextId desc, const char *key, const CfgMeta *m, 
     char env[96];
     bool env_fixed = cfg_env_name(key, env, sizeof env);
     bool restart = (m && !m->live) || g_restart;
-    d.warning = disabled || env_fixed || restart;
+    d.kind = disabled || env_fixed || g_restart || setting_waits(m) ? Desc::WARN : restart ? Desc::LATER : Desc::NOW;
     if (disabled) snprintf(d.state, sizeof d.state, "%s", disabled);
     else if (env_fixed) snprintf(d.state, sizeof d.state, "%s %s", menu_text(UI_MENU_SET_BY_ENV), env);
     else if (m || restart)
@@ -204,9 +208,11 @@ void opt_end(void) {
             float x = state_end.x - width;
             if (!state_lines)
                 dl->AddCircleFilled(ImVec2(x - 9 * g_scale, y + fs * .5f), 3 * g_scale,
-                                    g_shown.warning ? theme::warn : theme::ok);
+                                    g_shown.kind == Desc::WARN    ? theme::warn
+                                    : g_shown.kind == Desc::LATER ? theme::text_faint
+                                                                  : theme::ok);
             dl->PushClipRect(ImVec2(state_end.x - available, y), ImVec2(state_end.x, y + fs * 1.13f), true);
-            dl->AddText(ImVec2(x, y), g_shown.warning ? theme::warn : theme::text, s, line_end);
+            dl->AddText(ImVec2(x, y), g_shown.kind == Desc::WARN ? theme::warn : theme::text, s, line_end);
             dl->PopClipRect();
             s = next;
             while (s < end && (*s == ' ' || *s == '\n')) s++;
@@ -447,8 +453,11 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
     if (badge_w && x + badge_w <= label_end) {
         ImGui::PushFont(theme::fonts().small);
         float sf = ImGui::GetFontSize();
-        dl->AddRectFilled(ImVec2(x, cy - sf * .65f), ImVec2(x + badge_w, cy + sf * .65f), theme::warn_soft, sf * .65f);
-        dl->AddText(ImVec2(x + sf * .4f, cy - sf * .5f), theme::warn, menu_text(UI_MENU_BADGE_RESTART));
+        bool waits = g_restart || setting_waits(m);
+        dl->AddRectFilled(ImVec2(x, cy - sf * .65f), ImVec2(x + badge_w, cy + sf * .65f),
+                          waits ? theme::warn_soft : theme::surface4, sf * .65f);
+        dl->AddText(ImVec2(x + sf * .4f, cy - sf * .5f), waits ? theme::warn : theme::text_faint,
+                    menu_text(UI_MENU_BADGE_RESTART));
         ImGui::PopFont();
         x += badge_w + fs * .4f;
     }
@@ -480,15 +489,26 @@ static void start_values(void) {
     }
 }
 
+static bool start_differs(int i) {
+    const CfgMeta *m = cfg_meta_at(i);
+    if (!m || !g_start_value[i]) return false;
+    char name[80];
+    snprintf(name, sizeof name, "TOTK_%s", m->key);
+    return strcmp(cfg_value(name), g_start_value[i]) != 0;
+}
+
+static bool setting_waits(const CfgMeta *m) {
+    if (!m || m->live) return false;
+    start_values();
+    for (int i = 0; i < g_start_count; i++)
+        if (cfg_meta_at(i) == m) return start_differs(i);
+    return false;
+}
+
 bool opt_restart_needed(void) {
     start_values();
-    for (int i = 0; i < g_start_count; i++) {
-        const CfgMeta *m = cfg_meta_at(i);
-        if (!m || !g_start_value[i]) continue;
-        char name[80];
-        snprintf(name, sizeof name, "TOTK_%s", m->key);
-        if (strcmp(cfg_value(name), g_start_value[i])) return true;
-    }
+    for (int i = 0; i < g_start_count; i++)
+        if (start_differs(i)) return true;
     return frame_step_restart_needed() != 0;   // a frame limit above 60 in a game started at 30 or 60
 }
 
