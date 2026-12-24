@@ -75,6 +75,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   36 a second at 60 % of the speed. The steps get longer there now, and the game keeps its normal speed down to 30 a
   second. Where it reaches 60 nothing changes. Thanks to lurmirari (#155), whose log and description from a Steam Deck
   showed it, and to 6633and6633, who had reported it before (#92).
+- 90 and 120 FPS, chosen while you play, start at once: the game no longer needs a restart for them.
 
 ### Two players
 - Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
