@@ -200,7 +200,8 @@ EASU's output (sRGB decode/encode through the blits), and RCAS (strength 0) and 
 Checked on battle-slow at 1920x1080: quality and performance run every frame, colours match the game's EASU
 path, silhouettes are clean where the game's EASU+RCAS shows stair-steps and halo noise, the HUD stays sharp.
 Known: the world UI (markers, damage numbers) is drawn into the scene picture before the upscale and gets
-only camera motion, so moving markers can smear; characters trail as in native mode; no texture LOD bias.
+only camera motion, so moving markers can smear; characters trail as in native mode; no texture LOD bias. (Since 0.4.6
+FSR 3 gets the picture from before the markers, which are put back after it, and masks of the characters.)
 
 ## Windows
 

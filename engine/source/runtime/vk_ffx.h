@@ -21,7 +21,7 @@ typedef struct {   // one image FSR reads or writes, in VK_IMAGE_LAYOUT_GENERAL,
 } VkFfxImage;
 
 typedef struct {
-    VkFfxImage color, depth, mv, reactive, out;   // reactive.image VK_NULL_HANDLE: none
+    VkFfxImage color, depth, mv, reactive, composition, out;   // reactive, composition: FSR's two masks; no image: none
     float jx, jy;               // this frame's jitter, render pixels (window x right, y down), as the scene was drawn
     float dt_ms;                // time since the previous dispatch
     float cam_near, cam_far;    // view-space distances of the depth range's ends
@@ -37,5 +37,6 @@ void *vk_ffx_create(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr, i
 int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d);
 void vk_ffx_release(void *ctx);
 const char *vk_ffx_version(void);   // the upscaler version in use, for the log ("" before vk_ffx_init)
+int vk_ffx_takes_reactive(void);    // that version is an FSR 3, whose use of the reactive mask is known (FSR 4's is not here)
 int vk_ffx_lib_present(void);       // the library's file is next to the executable
 #define VK_FFX_LINUX_LIB "amd_fidelityfx_upscaler_vk.so"

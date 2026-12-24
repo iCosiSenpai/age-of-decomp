@@ -1,0 +1,83 @@
+#version 450
+// What FSR 3 cannot know of this game (vk_temporal.c fsr3_step), Age of Decomp's own. The game has no motion vectors for
+// what moves by itself, so FSR is told the camera's motion for it, or none. How far a history colour may lie from this
+// picture's before FSR drops it goes by that motion (ffx_fsr3upscaler_accumulate.h RectifyHistory: three times as far
+// where nothing is said to move). While the camera turned fast, moving characters were whole; while it stood still, their
+// old places stayed in the picture and cut them into slices and specks.
+//
+// Characters, which the game's stencil names (hist's sign), get both of FSR's masks. Transparency and composition holds
+// their history as close to the picture as a turning camera does. The reactive mask drops it where it is wrong: step 0
+// marks each pixel whose colour is nowhere in the 3x3 pixels of FSR's last picture around the place it came from, and as
+// inside a moving body most colours are there, though not at that place, step 1 goes by the share of marks in the 9x9
+// around each pixel. Nothing else is masked: on still grass and wires the jitter makes marks too, and they would shimmer.
+//
+// Names, bars and markers are drawn into the finished picture, over the scene, without the jitter and before the game
+// scales it. FSR gets the picture without them, and step 2 puts them back: what they changed, scaled by itself.
+//
+// The numbers were chosen with AMD's library against true pictures (tests/hwaoi/test_fsr_reactive_gpu.py).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D color_tex;     // this picture as FSR gets it, linear; step 2: with names and markers
+layout(binding = 1) uniform sampler2D last_tex;      // FSR's last one, at the output's size; step 2: color_tex without them
+layout(binding = 2) uniform sampler2D mv_tex;        // the plain motion: last picture's place minus this one's, pixels
+layout(binding = 3) uniform sampler2D hist_tex;      // the depth, negative on a character (temporal_mv.comp)
+layout(binding = 4) uniform sampler2D expo_tex;      // 1x1: what the picture is multiplied by before it is shown
+layout(binding = 5) uniform sampler2D marks_tex;     // step 1: what step 0 wrote; linear filter
+layout(binding = 6, r8) uniform writeonly image2D mask_out;    // step 0: the marks; step 1: the reactive mask
+layout(binding = 7, r8) uniform writeonly image2D chars_out;   // step 1: transparency and composition
+layout(binding = 8, rgba16f) uniform image2D picture;          // step 2: FSR's picture
+layout(push_constant) uniform P {
+    vec2 size, out_size;   // of the picture and of FSR's, pixels
+    vec2 jitter;           // this picture's, pixels
+    uint step;
+    int row;               // step 2: the first row of the player's half in color_tex
+} pc;
+
+const float TOLERANCE = 0.02;              // of the display's range: noise and rounding
+const float GAIN = 30.0;                   // from there to a full mark
+const vec2 SHARE = vec2(0.1, 0.3);         // of marks: no mask up to x, all from y on
+
+vec3 shown(vec3 c, float expo) { return pow(clamp(c * expo, 0.0, 1.0), vec3(1.0 / 2.2)); }   // as an eye judges it
+
+vec3 names(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(pc.size) - 1);
+    return texelFetch(color_tex, q + ivec2(0, pc.row), 0).rgb - texelFetch(last_tex, q, 0).rgb;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    vec2 size = pc.step == 2u ? pc.out_size : pc.size;
+    if (p.x >= int(size.x) || p.y >= int(size.y)) return;
+    if (pc.step == 0u) {
+        float expo = texelFetch(expo_tex, ivec2(0), 0).r, mark = 0.0;
+        vec2 from = (vec2(p) + 0.5 - pc.jitter + texelFetch(mv_tex, p, 0).rg) * pc.out_size / pc.size;
+        if (texelFetch(hist_tex, p, 0).r < 0.0 && from.x >= 0.0 && from.y >= 0.0 && from.x < pc.out_size.x && from.y < pc.out_size.y) {
+            vec3 c = shown(texelFetch(color_tex, p, 0).rgb, expo), lo = vec3(1.0), hi = vec3(0.0);
+            for (int y = -1; y <= 1; y++)
+                for (int x = -1; x <= 1; x++) {
+                    vec3 l = shown(texelFetch(last_tex, clamp(ivec2(from) + ivec2(x, y), ivec2(0), ivec2(pc.out_size) - 1), 0).rgb, expo);
+                    lo = min(lo, l), hi = max(hi, l);
+                }
+            vec3 off = max(lo - c, c - hi);
+            mark = clamp((max(off.r, max(off.g, off.b)) - TOLERANCE) * GAIN, 0.0, 1.0);
+        }
+        imageStore(mask_out, p, vec4(mark));
+    } else if (pc.step == 1u) {
+        // the mean of 9x9 marks: two at a time through the linear filter
+        const float at[5] = float[](-3.5, -1.5, 0.0, 1.5, 3.5), weight[5] = float[](2.0, 2.0, 1.0, 2.0, 2.0);
+        float sum = 0.0, character = texelFetch(hist_tex, p, 0).r < 0.0 ? 1.0 : 0.0;
+        for (int y = 0; y < 5; y++)
+            for (int x = 0; x < 5; x++)
+                sum += weight[x] * weight[y] * textureLod(marks_tex, (vec2(p) + 0.5 + vec2(at[x], at[y])) / pc.size, 0.0).r;
+        imageStore(mask_out, p, vec4(character * clamp((sum / 81.0 - SHARE.x) / (SHARE.y - SHARE.x), 0.0, 1.0)));
+        imageStore(chars_out, p, vec4(character));
+    } else {
+        vec2 at = (vec2(p) + 0.5) * pc.size / pc.out_size - 0.5, f = fract(at);
+        ivec2 q = ivec2(floor(at));
+        // by hand: where nothing was drawn the four differences are 0 exactly, and FSR's picture is left as it is
+        vec3 add = mix(mix(names(q), names(q + ivec2(1, 0)), f.x), mix(names(q + ivec2(0, 1)), names(q + ivec2(1, 1)), f.x), f.y);
+        if (add != vec3(0.0)) {
+            vec4 c = imageLoad(picture, p);
+            imageStore(picture, p, vec4(max(c.rgb + add, 0.0), c.a));
+        }
+    }
+}

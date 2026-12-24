@@ -63,7 +63,11 @@ them the camera came), a rest and another try after a failure (`trouble`; `vk_te
 below the output size log2(scene / output) more LOD bias for the scene's 2D textures (`VK_TEMPORAL_LOD`: the bias of the draw is
 in the keys of both descriptor memos of `vk_exec_draw.c`, and a new memo needs it too; `TOTK_UPSCALE_LOD=<n>` adds n, -1 is what
 NVIDIA and AMD recommend, `none` leaves the bias out; the frame dump prints the bias in use;
-`tests/hwaoi/test_temporal_history.py`, `test_scene_lod_bias.py`); two players' battle, a whole scene for each
+`tests/hwaoi/test_temporal_history.py`, `test_scene_lod_bias.py`); FSR 3 told what moves by itself (`vk_temporal.c
+fsr3_step`, `temporal_reactive.comp`; not FSR 4, not DLSS; `TOTK_TEMPORAL_REACTIVE=0` off): it holds its history loosest where no motion
+is told, so with a still camera characters and names were cut into slices; the stencil's characters get its two masks, names and
+markers, drawn over the finished picture, go past it and are put back at the output's size (`test_fsr_reactive_gpu.py`, with AMD's
+own library where it is found); two players' battle, a whole scene for each
 in every picture, one after the other, both in the upper half of the same targets (viewport 0 0 1706 480 of 1706x960; the
 grading's scissor then says whose half of the picture a scene goes to, and one EASU scales both together): each has a run of its own,
 camera, motion, last depth, jitter, history, cuts (`vk_temporal.c Run`, `scene_place`), with a Streamline viewport or an FSR
