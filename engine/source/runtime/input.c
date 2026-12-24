@@ -65,7 +65,8 @@ typedef struct {
     int asked, ask_triggers;         // rumble for the pad thread to send: the newest value asked for,
     uint16_t ask_low, ask_high;
     uint64_t ask_until;              // and when it is over
-    uint64_t used_ns;                // when a button or a stick of it was last held (plat_now_ns), 0 never
+    uint64_t opened_ns;              // when it connected (plat_now_ns)
+    uint64_t used_ns;                // when a button or a stick of it was last held, 0 never
 } Pad;
 static Pad pads[MAX_PADS];
 static int npads;
@@ -397,12 +398,15 @@ static int shown_pad = -2;           // ... and the gamepad it chose (-1 none)
 // The gamepad each player lost and has not got back (under lock): its place waits for it.
 static struct { int waits; uint64_t at; Pad pad; } lost[INPUT_PLAYERS];
 
-// How much a says it is the gamepad b was: 3 the same serial number, 2 the same model on the same kind of connection
-// (SDL's GUID), 1 the same model, 0 another one. SDL gives a pad that comes back a new id.
-static int pad_like(const Pad *a, const Pad *b) {
-    int model = a->vendor && a->vendor == b->vendor && a->product == b->product;
-    if (model && *a->serial && !strcmp(a->serial, b->serial)) return 3;
-    return !strcmp(a->guid, b->guid) ? 2 : model;
+// How much a says it is the gamepad player p lost: 3 the same serial number, 2 the same model on the same kind of
+// connection (SDL's GUID), 1 the same model, 0 another one. SDL gives a pad that comes back a new id. Two serial
+// numbers decide alone. Without them it is one that connected after the loss: a second pad of the model, there all
+// along, is not.
+static int pad_like(const Pad *a, int p) {
+    const Pad *b = &lost[p].pad;
+    int model = a->vendor && a->vendor == b->vendor && a->product == b->product, same = !strcmp(a->guid, b->guid);
+    if (*a->serial && *b->serial) return (model || same) && !strcmp(a->serial, b->serial) ? 3 : 0;
+    return a->opened_ns < lost[p].at ? 0 : same ? 2 : model;
 }
 
 // 1 when a saved device value (pad:<GUID>:<k>) names the model of pads[i], whatever the connection: a GUID starts with
@@ -447,8 +451,7 @@ static void assign(void) {
             int back = -1, instead = -1;
             for (int i = 0; i < npads && lost[p].waits; i++) {
                 if (pads[i].place == p) instead = i;
-                else if (back < 0 && pads[i].place < 0 && pad_owner[i] < 0 && pad_like(&pads[i], &lost[p].pad) == like)
-                    back = i;
+                else if (back < 0 && pads[i].place < 0 && pad_owner[i] < 0 && pad_like(&pads[i], p) == like) back = i;
             }
             if (back < 0) continue;
             lost[p].waits = 0;
@@ -725,7 +728,8 @@ static void pad_open(SDL_JoystickID id) {
     if ((name = SDL_GetGamepadName(g)) && *name) snprintf(p.name, sizeof p.name, "%s", name);
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), p.guid, sizeof p.guid);
     const char *serial = SDL_GetGamepadSerial(g);
-    snprintf(p.serial, sizeof p.serial, "%s", serial ? serial : "");
+    if (serial && serial[strspn(serial, "0-:")])   // zeros alone: none
+        snprintf(p.serial, sizeof p.serial, "%s", serial);
     p.vendor = SDL_GetGamepadVendor(g), p.product = SDL_GetGamepadProduct(g);
     p.type = (int)SDL_GetGamepadType(g);
     // Switch 2: Joy-Con 2 right and left, Pro Controller 2, the NSO GameCube controller
@@ -741,6 +745,7 @@ static void pad_open(SDL_JoystickID id) {
     p.back_buttons = SDL_GamepadHasButton(g, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) ||
                      SDL_GamepadHasButton(g, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1);
     pad_power(g, &p.wired, &p.battery);
+    p.opened_ns = plat_now_ns();
     char is[96];
     rt_log("input: gamepad \"%s\" connected (%s; %s, %s, east button %s)", p.name, pad_is(&p, is, sizeof is),
            p.rumble ? "rumble" : "no rumble", p.motion ? "gyro and accelerometer" : "no motion sensors",
