@@ -1039,13 +1039,17 @@ static void hang(int on_their_way) {
 
 // ---- memory that waits for a submission to end: the replay of the next one, refused some, waits for it and asks again
 static void steps_large_write(void) { gpu_writes((uint64_t)(uintptr_t)shader_pool.mem, 50 * MB, 0x5a); }
+static int gone_soon(VmaAllocation a) {        // the completion thread collects a moment after a value is done
+    for (int i = 0; i < 2000 && ((Mem *)(void *)a)->live; i++) plat_sleep_ms(5);
+    return !((Mem *)(void *)a)->live;
+}
 static void retired(void) {
     start(&deck);
     fill_all();
     submit(steps_shader);
     vk_sync_finish();
     VmaAllocationCreateInfo ai = {.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT};
-    gpu_held = 1, held_until = plat_now_ns() + 30000000;
+    gpu_held = 1, held_until = UINT64_MAX;     // all of it is retired while its submission is on its way
     submit(steps_shader);
     for (int i = 0; i <= 20; i++) {            // what a texture leaves behind, the large one last
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = i < 20 ? MB : 80 * MB};
@@ -1055,6 +1059,7 @@ static void retired(void) {
         vk_defer_buffer(b, a);
     }
     whole_helps = refuse_host = 1;             // there is memory once the large one is gone
+    held_until = plat_now_ns() + 30000000;
     submit(steps_large_write);
     vk_sync_finish();
     CHECK(guest_is((uint64_t)(uintptr_t)shader_pool.mem, 50 * MB, 0x5a));
@@ -1063,16 +1068,25 @@ static void retired(void) {
     VkBuffer b;
     VmaAllocation a;
     CHECK(vmaCreateBuffer(ctx.vma, &bi, &ai, &b, &a, NULL) == VK_SUCCESS);
-    gpu_held = 1, held_until = plat_now_ns() + 20000000;
+    // The GPU ends it when the lock is taken, not after so many milliseconds: a slow PC retired the buffer after its
+    // submission had ended and been collected (CI, 2026-12-24), which is the case below.
+    gpu_held = 1, held_until = UINT64_MAX;
     submit(steps_shader);
     vk_defer_buffer(b, a);
     vk_upload_begin();
+    gpu_run();
     vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);
     plat_sleep_ms(20);
     CHECK(((Mem *)(void *)a)->live);
     vk_upload_end();
-    for (int i = 0; i < 200 && ((Mem *)(void *)a)->live; i++) plat_sleep_ms(5);
-    CHECK(!((Mem *)(void *)a)->live);
+    CHECK(gone_soon(a));
+    // What is retired when nothing is on its way any more goes with the end of the next submission.
+    CHECK(vmaCreateBuffer(ctx.vma, &bi, &ai, &b, &a, NULL) == VK_SUCCESS);
+    vk_sync_finish();
+    vk_defer_buffer(b, a);
+    submit(steps_shader);
+    vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);
+    CHECK(gone_soon(a));
 }
 
 // ---- random work against a model of what each byte must be in the GPU's order (the audit's second reviewer wrote it)
