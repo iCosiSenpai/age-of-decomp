@@ -129,9 +129,14 @@ int main(void) {
         for (uint64_t s = 2; s < 5; s++) CHECK(sampled(SCENE, FS, s == 4 ? COMPARE : T2D, s) == sampled(0, FS, s == 4 ? COMPARE : T2D, s));
     }
     int had = made;
-    scene_bias = -1;   // another size of the scene
-    memo = 0;
-    CHECK(NEAR(bias_of(sampled(SCENE, FS, T2D, 0)), -1) && made == had + 1);
+    for (memo = 0; memo <= 2; memo++) {   // a scene of another size later in the run, and the first size again
+        scene_bias = -1;
+        VkSampler small = sampled(SCENE, FS, T2D, 0);
+        CHECK(NEAR(bias_of(small), -1) && made == had + 1 && sampled(SCENE, FS, T2D, 0) == small);
+        scene_bias = -0.585f;
+        CHECK(NEAR(bias_of(sampled(SCENE, FS, T2D, 0)), -0.585f) && NEAR(bias_of(sampled(0, FS, T2D, 0)), 0));
+    }
+    scene_bias = -1;
 
     // what the frame dump prints (vk_dump.c)
     GfxShaderRes r = {.type = T2D}, cube = {.type = CUBE};
@@ -151,6 +156,10 @@ int main(void) {
         g_tjit = draws[i];
         CHECK(bind_sig(&ex, &info) == same[i]);
     }
+    g_tjit = SCENE;   // ... and when it is another one
+    CHECK(!bind_sig(&ex, &info) && bind_sig(&ex, &info));
+    scene_bias = -0.585f;
+    CHECK(!bind_sig(&ex, &info) && bind_sig(&ex, &info));
     puts("scene LOD bias check passed");
     return 0;
 }
