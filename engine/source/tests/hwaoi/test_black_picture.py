@@ -278,6 +278,8 @@ static uint32_t c0_binst;
 static int c0_dim[3], twin_dispatch, c0_lay, sent;
 static struct { int c0_valid[6]; VkBuffer c0_buf[6]; VkDeviceSize c0_off[6]; } B;
 int vk_exec_leave_out(void) { return runs_again; }
+static int left_out(VkExec *ex) { (void)ex; return runs_again; }
+static void left_out_note(const char *what) { (void)what; CHECK(0); }   // an indirect QUADS draw's, never here
 static void warn_once(int key, const char *f, ...) { (void)key, (void)f; }
 void rt_log(const char *f, ...) { (void)f; }
 void rt_fatal(const char *f, ...) { fprintf(stderr, "fatal: %s\n", f); exit(3); }
@@ -300,7 +302,7 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint b, VkPipeline p) { (vo
 static void c0_lay_set(VkExec *ex, const GfxShader *cs) { (void)ex, (void)cs; }
 static void bind_resources(VkExec *ex, const VkPipeInfo *i) { (void)ex, (void)i; }
 static void dispatch_crumb(VkExec *ex, const int32_t *g) { (void)ex, (void)g; }
-static void bind_index(VkExec *ex, const void *d, uint64_t n, VkIndexType t) { (void)ex, (void)d, (void)n, (void)t; }
+static int bind_index(VkExec *ex, const void *d, uint64_t n, VkIndexType t) { (void)ex, (void)d, (void)n, (void)t; return 1; }
 static int restart_for(const VkExec *ex, int prim, int itype) { (void)ex, (void)prim, (void)itype; return 0; }
 static uint64_t indirect_index_bytes(const p_draw_idx_ind *d, const VkMemSpan *a, const VkMemSpan *b) { (void)d, (void)a, (void)b; return 64; }
 static int gpu_quads_draw(VkExec *ex, const p_draw_ind *d) { (void)ex, (void)d; return 0; }
@@ -316,8 +318,9 @@ void rc_vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { (
 void rc_vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer a, VkBuffer b, uint32_t n, const VkBufferCopy *r) { (void)c, (void)a, (void)b, (void)n, (void)r; }
 
 // prepare_draw from where its shaders are known to where it has its pipeline
-enum { READY, WAITS, FAILS };
-static int shader_is, pipeline_is, recent = 1, budget = 0;
+enum { READY, WAITS, FAILS, NO_MEMORY };
+static int shader_is, pipeline_is, recent = 1, budget = 0, os_fresh;
+int vk_pipeline_no_memory(const VkPipeInfo *info) { (void)info; return pipeline_is == NO_MEMORY; }
 static const char *shader = "", *pipeline = "";
 #define SHADER ((const GfxShader *)(const void *)shader)
 static const VkPipeInfo pipe_info = {.pipeline = (VkPipeline)(uintptr_t)1};
@@ -398,12 +401,14 @@ int main(void) {
     CHECK(sent == 40 && is(30, 60, 90, 10, 0));
     pipeline_is = FAILS, commands(10);
     CHECK(sent == 40 && is(30, 60, 90, 50, 0));
+    pipeline_is = NO_MEMORY, commands(10);                 // made again later: no pipeline the driver refuses
+    CHECK(sent == 40 && is(30, 60, 90, 50, 40));
     pipeline_is = READY, no_buffer = 1, commands(10);
-    CHECK(sent == 40 && is(30, 60, 90, 50, 40));
+    CHECK(sent == 40 && is(30, 60, 90, 50, 80));
     runs_again = 1, commands(10);                          // the replay frees memory and runs them again: not lost
-    CHECK(sent == 40 && is(30, 60, 90, 50, 40));
+    CHECK(sent == 40 && is(30, 60, 90, 50, 80));
     runs_again = no_buffer = 0, commands(10);
-    CHECK(sent == 80 && is(60, 60, 90, 50, 40));
+    CHECK(sent == 80 && is(60, 60, 90, 50, 80));
     printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }
