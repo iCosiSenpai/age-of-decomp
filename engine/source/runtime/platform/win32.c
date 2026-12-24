@@ -1917,6 +1917,31 @@ struct PlatChild {
     HANDLE proc, in, out;                                  // in: our write end, out: our read end
 };
 
+// CreateProcessW makes a process suspended and lets it run as its last step. When its creator ends before that (the game is
+// closed, or crashes, while a translator is started), it stays suspended for good, with its file and what it inherited (the
+// game's log, a launcher's pipe) open. So it is made in a job that ends it when the job's only handle is closed, which
+// Windows does for a creator that is gone; one that runs is let go: it ends with its input, after the work it has.
+static BOOL child_create(wchar_t *cmd, STARTUPINFOW *si, PROCESS_INFORMATION *pi) {
+    const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    _Alignas(16) char list[256];
+    STARTUPINFOEXW with = {.StartupInfo = *si, .lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)list};
+    SIZE_T size = sizeof list;
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    BOOL ok = FALSE;
+    with.StartupInfo.cb = sizeof with;
+    if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
+        InitializeProcThreadAttributeList(with.lpAttributeList, 1, 0, &size)) {
+        ok = UpdateProcThreadAttribute(with.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL) &&
+             CreateProcessW(NULL, cmd, NULL, NULL, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &with.StartupInfo, pi);
+        DeleteProcThreadAttributeList(with.lpAttributeList);
+    }
+    limit.BasicLimitInformation.LimitFlags = 0;
+    if (ok && !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit)) job = NULL;   // kept: it runs
+    if (job) CloseHandle(job);
+    return ok || CreateProcessW(NULL, cmd, NULL, NULL, TRUE, flags, NULL, NULL, si, pi);   // no such job here, or the reason
+}
+
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     wchar_t we[WPATH], wa[256] = L"", cmd[WPATH + 300];
     if (err) *err = 0;
@@ -1940,7 +1965,7 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     PROCESS_INFORMATION pi;
     // Below normal: the shader translators work through a new scene's backlog on cores the game leaves idle, and
     // never take the CPU from its threads.
-    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi);
+    BOOL ok = child_create(cmd, &si, &pi);
     DWORD e = GetLastError();
     CloseHandle(in_r);
     CloseHandle(out_w);
