@@ -82,8 +82,9 @@ logs to find and fix problems: please report what you see, with the newest `game
   once as with one player. A PC that does not reach 60 there still plays at full speed. Thanks to ThePlebacus (#140).
 - A gamepad that disconnects gets its player back when it returns, and the other player keeps theirs. Thanks to
   FredericVincent0 (#153).
-- With DLSS or FSR the second player's half no longer smears when a camera turns: each half follows its own camera.
-  NVIDIA's frame generation rests while two play.
+- With DLSS or FSR each player's half of the split screen is upscaled by itself. Up to 0.4.5 the second player's half
+  followed the first player's camera, and at native quality the two halves took each other's last picture. NVIDIA's
+  frame generation rests while two play.
 - When you choose two players with only one device connected, the game says what is missing.
 
 ### Controllers and the in-game menu
