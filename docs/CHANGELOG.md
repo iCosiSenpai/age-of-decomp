@@ -50,6 +50,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   start clean after a cut in a film instead of blending in the scene before, and come back by themselves after an error.
   The menu says when they are not running.
 - FSR no longer stays off after its first download.
+- With FSR 3 characters, enemies and their names are no longer cut into stripes and specks while the camera stands
+  still. Seen here with AMD's own library on an NVIDIA card, not on a Radeon. FSR 4 is as it was.
 - When the graphics driver stops, the game says so and closes with your last save kept. A short lack of memory no longer
   ends it, and a picture that stood still for good after a driver reset comes back.
 - A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
