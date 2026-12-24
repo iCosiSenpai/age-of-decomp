@@ -106,6 +106,12 @@ static int create_instance(void) {
         g_vk.has_swapchain_colorspace = 1;
         ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
     }
+    // VK_EXT_full_screen_exclusive (create_device) needs this one. Both only when the setting asks: by default the
+    // driver sees what it always saw.
+    int no_exclusive = !strcmp(cfg_value("TOTK_EXCLUSIVE_FULLSCREEN"), "off") &&
+                       instance_ext_present(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (no_exclusive) ext[n_ext++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+    g_vk.has_full_screen_exclusive = no_exclusive;   // as far as the instance goes
     dlss_start();
     if (g_dlss) {   // every instance extension DLSS lists must be there, else it stays off
         uint32_t na = 0;
@@ -525,6 +531,9 @@ static int create_device(void) {
         g_vk.has_hdr_metadata = 1;
         ext[n_ext++] = VK_EXT_HDR_METADATA_EXTENSION_NAME;
     }
+    // its name is in vulkan_win32.h
+    if (g_vk.has_full_screen_exclusive && !has_ext(ep, ne, "VK_EXT_full_screen_exclusive")) g_vk.has_full_screen_exclusive = 0;
+    if (g_vk.has_full_screen_exclusive) ext[n_ext++] = "VK_EXT_full_screen_exclusive";
     // GPU breadcrumbs for a lost device (vk_crumbs.c): AMD's drivers and RADV report it.
     if (has_ext(ep, ne, VK_AMD_BUFFER_MARKER_EXTENSION_NAME)) { g_vk.has_buffer_marker = 1; ext[n_ext++] = VK_AMD_BUFFER_MARKER_EXTENSION_NAME; }
     // Streamline (DLSS, frame generation): the device extensions its features list, except buffer device address

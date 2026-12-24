@@ -496,6 +496,27 @@ static void swapchain_line(VkExtent2D ext, int cw, int ch, const char *why, uint
     next = now + (made < 200 ? 1000000000ull : 60000000000ull);
 }
 
+// GitHub #145 (an RX 6750 XT: long frames after alt-tab, and once a lost device): without a word from the swapchain the
+// graphics driver decides by itself whether a borderless window over the whole display gets exclusive full screen, and
+// may give and take it at every alt-tab. EXCLUSIVE_FULLSCREEN=off says no. That this is the cause is not proven, so the
+// default says nothing, as before. vulkan_win32.h's VkSurfaceFullScreenExclusiveInfoEXT, which this file, free of the
+// window system, does not include. With frame generation the real swapchain is Streamline's to make: left alone.
+typedef struct { VkStructureType sType; void *pNext; int full_screen_exclusive; } FullScreenInfo;
+static int no_exclusive(VkCtx *c, int fg) {
+    int off = !strcmp(cfg_value("TOTK_EXCLUSIVE_FULLSCREEN"), "off"), no = off && c->has_full_screen_exclusive && !fg;
+    static int told;
+#ifdef _WIN32
+    if (!told++)
+#else
+    if (off && !told++)
+#endif
+        rt_log("gfx: exclusive full screen: %s (EXCLUSIVE_FULLSCREEN=%s)",
+               no ? "the driver may not take it" : !off ? "as the driver decides"
+               : fg ? "as the driver decides: with frame generation the swapchain is not ours"
+                    : "as the driver decides: it does not have VK_EXT_full_screen_exclusive", off ? "off" : "auto");
+    return no;
+}
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
@@ -596,6 +617,8 @@ static int create_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
+    FullScreenInfo full = {VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT, NULL, 2};   // ..._DISALLOWED_EXT
+    if (no_exclusive(c, fg)) ci.pNext = &full;
     VkResult r = aod_fg_create_swapchain(c->device, &ci, &g_sc);
     if (present_fail("swapchain") && r == VK_SUCCESS) {   // TOTK_PRESENT_FAIL test: as if the driver had said no
         aod_fg_destroy_swapchain(c->device, g_sc);

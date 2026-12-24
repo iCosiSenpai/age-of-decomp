@@ -10,6 +10,7 @@
 //   TRACE=1 (each call that can fail: "CALL <fn> <n> <frame>")
 //   SURFACE_LOST=<frame> (the window's surface is lost there: every use of it, or of a swapchain made for it, answers
 //   VK_ERROR_SURFACE_LOST_KHR; one made later works), SURFACE_LOST=<frame>+ (those made later are lost too)
+//   FULL_SCREEN_EXT=1 (the driver has VK_EXT_full_screen_exclusive; each swapchain prints what it says about it)
 //   HDR_AT=<frame> (HDR is switched on in the system there: the display changed, and an HDR10 format is offered)
 // A frame takes 16 ms of the clock, an acquire that times out its timeout.
 // Then the game's presents: vk_present_image once a frame, and the window's release (gfx_window_release_vk) at the end.
@@ -123,6 +124,9 @@ int vk_init(void) {
     ctx.device = AS(VkDevice, 0x30);
     ctx.gfx_queue = AS(VkQueue, 0x40);
     ctx.vma = AS(VmaAllocator, 0x50);
+#ifdef FULL_SCREEN
+    ctx.has_full_screen_exclusive = getenv("FULL_SCREEN_EXT") != NULL;
+#endif
     return 1;
 }
 static int cb_index(VkCommandBuffer cb, const char *what) {
@@ -409,6 +413,10 @@ VkResult aod_fg_create_swapchain(VkDevice d, VkSwapchainCreateInfoKHR *ci, VkSwa
     (void)d;
     VkResult f = failing("aod_fg_create_swapchain");
     if (f) return f;
+    int says = -1;   // VkFullScreenExclusiveEXT, -1: nothing
+    for (const VkBaseInStructure *b = ci->pNext; b; b = b->pNext)
+        if (b->sType == VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT) says = *(const int *)(b + 1);
+    if (getenv("FULL_SCREEN_EXT")) printf("SWAPCHAIN full screen exclusive %d\n", says);
     if (surface_is_lost(H(ci->surface))) return VK_ERROR_SURFACE_LOST_KHR;
     for (int k = 1; k < n_obj; k++)
         if (obj[k].kind == K_SC && obj[k].alive && obj[k].surface != H(ci->surface))

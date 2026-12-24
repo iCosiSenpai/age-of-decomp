@@ -38,7 +38,8 @@ typedef struct VkCtx {
         has_demote,                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
         has_maximal_reconvergence;          // VK_KHR_shader_maximal_reconvergence, on only for CS_TEST_MODE=reconverge
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
-        has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_full_screen_exclusive;          // VK_EXT_full_screen_exclusive (TOTK_EXCLUSIVE_FULLSCREEN=off only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. TOTK_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead

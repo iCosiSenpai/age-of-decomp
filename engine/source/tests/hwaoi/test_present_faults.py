@@ -35,6 +35,7 @@ def build(folder: Path, present_source: Path, name: str) -> Path:
     flags = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-missing-field-initializers",
              "-Wno-nullability-completeness", "-Wno-unknown-warning-option", "-march=x86-64-v3",
              *(["-D_WIN32_WINNT=0x0A00"] if os.name == "nt" else []),
+             *(["-DFULL_SCREEN"] if "has_full_screen_exclusive" in (ROOT / "runtime/vk.h").read_text(encoding="utf-8") else []),
              "-I", str(ROOT / "runtime"), "-I", str(DEPS / "include"), "-I", str(DEPS / "include/vma")]
     p = subprocess.run([str(CC), *flags, str(present_source), str(ROOT / "tests/hwaoi/present_fault_fixture.c"),
                         "-o", str(exe)], capture_output=True, text=True, timeout=180)
@@ -45,7 +46,8 @@ def build(folder: Path, present_source: Path, name: str) -> Path:
 
 def run(exe: Path, frames=24, **env):
     e = {k: v for k, v in os.environ.items()
-         if k not in ("FAIL", "TRACE", "FRAMES", "IMAGES", "RESIZE", "MENU", "SURFACE_LOST", "HDR_AT")}
+         if k not in ("FAIL", "TRACE", "FRAMES", "IMAGES", "RESIZE", "MENU", "SURFACE_LOST", "HDR_AT", "FULL_SCREEN_EXT",
+                      "TOTK_EXCLUSIVE_FULLSCREEN")}
     e.update({"FRAMES": str(frames), **{k: str(v) for k, v in env.items()}})
     p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=e)
     m = SUMMARY.search(p.stdout)
@@ -148,7 +150,7 @@ class PresentFaultTests(unittest.TestCase):
     def lines(self, out, *without):
         """What the log says, without the lines every start has."""
         return [ln for ln in re.findall(r"^LOG (.*?)\r?$", out, re.M)
-                if not ln.startswith(("gfx: window ", "gfx: present mode", *without))]
+                if not ln.startswith(("gfx: window ", "gfx: present mode", "gfx: exclusive full screen", *without))]
 
     def test_a_window_that_lost_its_surface_gets_a_new_one(self):
         # Up to 0.4.5 every frame from there on was skipped, without a line: a still picture while the game goes on.
@@ -200,6 +202,21 @@ class PresentFaultTests(unittest.TestCase):
         code, out, got = run(self.exe, 200, FAIL=f"aod_dlss_present:10:{SUBOPTIMAL},aod_dlss_present:30:{SUBOPTIMAL}")
         self.assertEqual(got["swapchains"], 3, out[-2000:])
         self.assertEqual(sum("suboptimal" in ln for ln in self.lines(out)), 2, out[-2000:])
+
+    def test_the_driver_s_own_exclusive_full_screen_is_forbidden_only_when_asked(self):   # GitHub #145
+        for env, says, line in (({}, -1, "as the driver decides (EXCLUSIVE_FULLSCREEN=auto)" if os.name == "nt" else None),
+                                ({"FULL_SCREEN_EXT": 1}, -1, "as the driver decides (EXCLUSIVE_FULLSCREEN=auto)"
+                                 if os.name == "nt" else None),
+                                ({"FULL_SCREEN_EXT": 1, "TOTK_EXCLUSIVE_FULLSCREEN": "off"}, 2,
+                                 "the driver may not take it (EXCLUSIVE_FULLSCREEN=off)"),
+                                ({"TOTK_EXCLUSIVE_FULLSCREEN": "off"}, None, "as the driver decides: it does not have "
+                                 "VK_EXT_full_screen_exclusive (EXCLUSIVE_FULLSCREEN=off)")):
+            with self.subTest(env):
+                code, out, got = run(self.exe, 20, RESIZE=10, **env)
+                self.clean(code, out, got, str(env))
+                if "FULL_SCREEN_EXT" in env:
+                    self.assertEqual(re.findall(r"^SWAPCHAIN full screen exclusive (-?\d+)", out, re.M), [str(says)] * 2)
+                self.assertEqual(re.findall(r"^LOG gfx: exclusive full screen: (.*?)\r?$", out, re.M), [line] if line else [])
 
     def test_every_new_swapchain_says_why(self):
         for env, why in (({"RESIZE": 40}, "asked for"), ({"HDR_AT": 40}, "the screen's HDR was switched"),

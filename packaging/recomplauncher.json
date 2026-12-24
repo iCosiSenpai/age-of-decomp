@@ -397,6 +397,30 @@
       }
     },
     {
+      "id": "exclusive_fullscreen",
+      "label": "Exclusive full screen",
+      "help": "Windows: with Automatic the graphics driver may take the whole screen for the game in fullscreen. Off does not let it: try it if the game stutters or stops when you switch to another window with Alt+Tab. On some PCs HDR or a variable refresh rate may need it.",
+      "group": "Display",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "exclusive_fullscreen": "auto"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "exclusive_fullscreen": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "exclusive_fullscreen": "auto"
+      }
+    },
+    {
       "id": "render_scale",
       "label": "3D rendering",
       "help": "Native draws the 3D scene at the game resolution: the sharpest picture. As on the console runs the game's own path, a 1600×900 scene scaled to 1080p: softer and lighter, and the game resolution is then 1080p. Recommended: Native. For more speed, use Upscaling first.",
@@ -481,10 +505,12 @@
       ],
       "defaults": {
         "dlss_quality": "native",
-        "temporal": "off"
+        "temporal": "off",
+        "render_scale": "100"
       },
       "when": {
-        "temporal": "dlss"
+        "temporal": "dlss",
+        "render_scale": "100"
       }
     },
     {
@@ -520,10 +546,12 @@
       ],
       "defaults": {
         "fsr_quality": "native",
-        "temporal": "off"
+        "temporal": "off",
+        "render_scale": "100"
       },
       "when": {
-        "temporal": "fsr"
+        "temporal": "fsr",
+        "render_scale": "100"
       }
     },
     {
@@ -623,7 +651,7 @@
     {
       "id": "sharpness",
       "label": "Sharpness",
-      "help": "Sharpening after the picture is scaled. 0 turns it off.",
+      "help": "AMD FSR's sharpening, in Upscaling and in Fit to the window. 0 turns it off.",
       "group": "Display",
       "advanced": true,
       "slider": {
@@ -634,11 +662,7 @@
         "format": "%.0f"
       },
       "defaults": {
-        "sharpness": "80",
-        "upscaler": "fsr"
-      },
-      "when": {
-        "upscaler": "fsr"
+        "sharpness": "80"
       }
     },
     {
