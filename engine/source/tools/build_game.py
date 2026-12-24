@@ -834,7 +834,9 @@ def main():
         WINDRES = TOOLCHAIN_BIN / 'llvm-windres.exe'
     if args.toolchain and WIN or args.deps and (args.toolchain or not WIN):   # Linux: --deps only, never deps-mingw
         DEPS = (args.deps or DEFAULT_DEPS).resolve()
-        dlls = sorted((DEPS / 'bin').glob('*.dll')) if WIN else sorted((DEPS / 'lib').glob('*.so.*'))
+        # Linux: SDL, and AMD's FSR 3.1 (engine/fsr3), which the game loads when Upscaling asks for it (runtime/vk_ffx.c)
+        dlls = sorted((DEPS / 'bin').glob('*.dll')) if WIN else [*sorted((DEPS / 'lib').glob('*.so.*')),
+                                                                 *(DEPS / 'lib').glob('libaod_fsr3.so')]
     if DEPS and not WIN:
         # A release (--deps): Opus, libvpx and zstd go into the executable, so it needs no more than libc, Vulkan and
         # the libSDL3.so.0 beside it

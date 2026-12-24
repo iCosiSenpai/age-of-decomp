@@ -155,7 +155,7 @@ export const zh: Record<string, string> = {
   "Choose game file": "选择游戏文件",
   "Anonymous diagnostics": "匿名诊断",
   "Help improve Age of Decomp": "帮助改进 Age of Decomp",
-  "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. On Linux neither works yet.": "用多帧重建 3D 画面：边缘更干净，降低质量时速度更快。AMD FSR 适用于大多数显卡，首次使用时从 AMD 下载。NVIDIA DLSS 需要 RTX 显卡和 NVIDIA 自己的 DLSS 文件。在 Linux 上两者目前都还不能用。",
+  "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards; on Windows it is downloaded from AMD the first time. NVIDIA DLSS needs Windows, an RTX card and NVIDIA's own DLSS file.": "用多帧重建 3D 画面：边缘更干净，降低质量时速度更快。AMD FSR 适用于大多数显卡；在 Windows 上首次使用时从 AMD 下载。NVIDIA DLSS 需要 Windows、RTX 显卡和 NVIDIA 自己的 DLSS 文件。",
   "Right arrow": "右方向键",
   "Right back button": "右背键",
   "Right back button 2": "右背键 2",

@@ -5,8 +5,8 @@ jitter, as the game does.
 
 - The passes by themselves, with a last picture made here: FSR's masks cover the figures and nothing else, the reactive one
   only those that moved; the names come back whole and no other pixel is touched.
-- With AMD's library (amd_fidelityfx_*_vk.dll: beside the built game, in refs/FidelityFX-SDK or in HWAOI_TEST_FSR; without it this
-  part is skipped) the picture is compared with the true one. Up to 0.4.5 figures and names were cut into slices and specks:
+- With an FSR library (Windows: AMD's, amd_fidelityfx_*_vk.dll beside the built game, in refs/FidelityFX-SDK or in
+  HWAOI_TEST_FSR; Linux: ours, tools/engine.py fsr3; without one this part is skipped) the picture is compared with the true one. Up to 0.4.5 figures and names were cut into slices and specks:
   FSR keeps old colours longest where it is told that nothing moves, and the game has no motion for them. Seen on 2026-12-24
   with two players and then with one, whenever the camera stood still."""
 import hashlib
@@ -33,13 +33,9 @@ FSR = next((d for d in (Path(os.environ.get("HWAOI_TEST_FSR") or "-"), CACHE.par
 
 HEAD = r'''
 #include <stdarg.h>
-#ifdef _WIN32
-#include "vk_ffx.c"   // AMD's library is tried on Windows
-#else
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "vk_ffx.h"
+#include "vk_ffx.c"
+#ifndef _WIN32
+#include <unistd.h>
 #endif
 #include <math.h>
 #include "hwaoi_temporal_scene.h"
@@ -54,16 +50,20 @@ HEAD = r'''
 #define VK(x) do { VkResult r_ = (x); if (r_) { fprintf(stderr, "line %d: %s = %d\n", __LINE__, #x, (int)r_); exit(1); } } while (0)
 void rt_log(const char *f, ...) { va_list a; va_start(a, f); printf("LOG "); vprintf(f, a); va_end(a); printf("\n"); }
 int rt_knob(const char *n, const char *d) { return strcmp(n, "FSR_DEBUG") && strcmp(d, "0") != 0; }
-const char *cfg_get(const char *k) { (void)k; return NULL; }
+const char *cfg_get(const char *k) { return strcmp(k, "TOTK_FSR_LIB") ? NULL : getenv("HWAOI_FSR_LIB"); }
 const char *cfg_value(const char *k) { return !strcmp(k, "TOTK_TEMPORAL") ? "fsr" : ""; }
 int cfg_int(const char *k) { (void)k; return 0; }
-#ifdef _WIN32
 int vk_ffx_fetch_blocking(void) { return 1; }
+#ifdef _WIN32
 int plat_exe_path(char *o, size_t n) { return GetModuleFileNameA(0, o, (DWORD)n) > 0; }
+#else
+int plat_exe_path(char *o, size_t n) { ssize_t k = readlink("/proc/self/exe", o, n - 1); return k > 0 ? o[k] = 0, 1 : 0; }
+void *plat_lib_open(const char *p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+void *plat_lib_sym(void *l, const char *n) { return dlsym(l, n); }
+#endif
 int plat_file_exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) fclose(f); return f != NULL; }
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
-#endif
 static VkCtx ctx;
 VkCtx *vk_ctx(void) { return &ctx; }
 static PFN_vkCmdPushDescriptorSetKHR push_fn;
@@ -203,10 +203,8 @@ int main(int argc, char **argv) {   // <sway> <0: as up to 0.4.5, 1: with the ma
     VK(vkAllocateCommandBuffers(ctx.device, &ca, &cb));
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
     VK(vkCreateSampler(ctx.device, &si, 0, &T.samp));
-#ifdef _WIN32
     if (!alone) vk_ffx_init();
     if (!alone && (!vk_ffx_available() || !vk_ffx_takes_reactive())) { printf("no FSR 3 here\n"); return 77; }
-#endif
 
     static Run run = {.w = W, .h = H, .ow = OW, .oh = OH};
     static VkExec ex;
@@ -220,9 +218,7 @@ int main(int argc, char **argv) {   // <sway> <0: as up to 0.4.5, 1: with the ma
     run.mv = image(W, H, VK_FORMAT_R16G16_SFLOAT), run.hist = image(W, H, VK_FORMAT_R32_SFLOAT), run.expo = image(1, 1, VK_FORMAT_R32_SFLOAT);
     run.out = image(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT), run.marks = image(W, H, VK_FORMAT_R8_UNORM), run.react = image(W, H, VK_FORMAT_R8_UNORM), run.chars = image(W, H, VK_FORMAT_R8_UNORM);
     end();
-#ifdef _WIN32
     if (!alone && !(run.ctx = vk_ffx_create(W, H, OW, OH, 0, 1, 0))) return 1;
-#endif
     for (int t = alone ? PICTURES - 1 : 0; t < PICTURES; t++) {
         uint32_t i = (uint32_t)(t - 1) % 19 + 1;
         run.ux = t ? halton(i, 2) - 0.5f : 0, run.uy = t ? halton(i, 3) - 0.5f : 0, run.reset = t == 0;
@@ -265,9 +261,7 @@ int main(int argc, char **argv) {   // <sway> <0: as up to 0.4.5, 1: with the ma
             for (uint32_t step = 0; step < 2; step++) fsr3_step(&ex, &run, step, run.cin.view, run.out.view, W, H, 0);
             d.reactive = (VkFfxImage){run.react.img, VK_FORMAT_R8_UNORM, W, H}, d.composition = (VkFfxImage){run.chars.img, VK_FORMAT_R8_UNORM, W, H};
         }
-#ifdef _WIN32
         if (!alone && !vk_ffx_dispatch(run.ctx, cb, &d)) return 1;
-#endif
         full_barrier(cb);
         if (with && !run.reset) {   // the names back, from a picture that has them: cin takes its place
             VkBufferImageCopy b = {.bufferOffset = (VkDeviceSize)W * H * 20, .imageSubresource = {1, 0, 0, 1}, .imageExtent = {W, H, 1}};
@@ -280,6 +274,10 @@ int main(int argc, char **argv) {   // <sway> <0: as up to 0.4.5, 1: with the ma
         full_barrier(cb);
         end();
         if (t == PICTURES - 2) for (int j = 0; j < OW * OH * 3; j++) before[j] = shown(h2f(((uint16_t *)down)[j / 3 * 4 + j % 3]));
+    }
+    if (getenv("AOD_PICTURE")) {   // FSR's last picture as it is, to compare two libraries
+        FILE *f = fopen(getenv("AOD_PICTURE"), "wb");
+        if (!f || fwrite(down, 8, (size_t)OW * OH, f) != (size_t)OW * OH || fclose(f)) return 1;
     }
     double error[KINDS] = {0}, flicker[KINDS] = {0}, count[KINDS] = {0}, mask[2][KINDS] = {{0}}, pixels[KINDS] = {0};
     int touched = 0;
@@ -338,7 +336,9 @@ class FsrMovingThingsTests(unittest.TestCase):
                             "-I", str(deps / "include/vma"), "fixture.c", "-L", str(deps / "lib"), *aod_toolchain.VULKAN_LIBS,
                             "-o", "fixture" + aod_toolchain.EXE], cwd=cls.folder, capture_output=True, text=True, timeout=120)
         assert p.returncode == 0, p.stderr[:3000]
-        for name in DLLS if FSR else ():
+        if os.name != "nt" and aod_toolchain.FSR3.is_file():
+            shutil.copy(aod_toolchain.FSR3, cls.folder / "libaod_fsr3.so")   # where the game has it
+        for name in DLLS if FSR and os.name == "nt" else ():
             shutil.copy(FSR / name, cls.folder)
 
     @classmethod
@@ -372,7 +372,7 @@ class FsrMovingThingsTests(unittest.TestCase):
             self.assertIn("touched 0\n", self.out)   # but for the names FSR's picture is what it was, to the bit
             self.assertLess(got["name"]["error"], 30, got)
 
-    @unittest.skipUnless(FSR and os.name == "nt", "AMD's FSR library is not here (HWAOI_TEST_FSR)")
+    @unittest.skipUnless(FSR if os.name == "nt" else aod_toolchain.FSR3.is_file(), "no FSR library here (HWAOI_TEST_FSR; tools/engine.py fsr3)")
     def test_fsr_draws_what_moves_whole_and_what_stands_as_before(self):
         for sway in (3, 14):   # half a pixel a picture, and two
             before, now = self.pictures(sway, 0), self.pictures(sway, 1)

@@ -121,7 +121,9 @@ apps/launcher/     Tauri 2 launcher (pnpm). src/ = Svelte 5 UI (settings catalog
                    src-tauri/ = Rust backend (paths config ini settings prepare game system gamepad lib) + bin/aod-cli
 crates/aod-nup/    NUP reader crate (+ `aod-nup info|check|build-id` CLI)
 engine/            source/ (the engine: compiler/ recomp/ runtime/ tools/ tests/ docs/ config/games/ = the game profile),
-                   ORIGIN.md (where it came from, whose work, licence), tests/ (our own C tests)
+                   ORIGIN.md (where it came from, whose work, licence), tests/ (our own C tests),
+                   fsr3/ (the FSR 3.1 library for Linux: AMD's MIT sources in sdk/, our front, shader and library build;
+                   README.md says what was changed in AMD's files)
 packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` and `--play …` → aod-cli, else the launcher's
                    window with its own WebKitGTK 4.1 + GTK 3 in usr/; .desktop; build-launcher.sh: the two programs
                    on Ubuntu 22.04; bundle-window.sh: the window's libraries from there as window.tar, GitHub #51),
@@ -176,7 +178,9 @@ the build reads, taken by package from its dpkg lists (glibc 2.31; GCC 14's runt
 /usr/lib/gcc-14 to the usual places, a libgcc_s.so link script written), `deps/` (Opus 1.3.1 and libvpx 1.9.0 static and
 the Vulkan link library from the SDK, zstd 1.5.7 built static, Vulkan headers 1.4.363, VMA 3.4.0, SDL 3.4.20 built in
 the SDK's own image with docker or podman so libSDL3.so.0 needs only libc: the SDK's own SDL3 needs X11, Wayland,
-PulseAudio and libdecor to start), Ninja 1.13.2, licences, and runs a C + C++20 probe (glibc ≤ 2.31). The model is DKB
+PulseAudio and libdecor to start), Ninja 1.13.2, `libaod_fsr3.so` (engine/fsr3, its shaders made with Microsoft's
+pinned dxc, which is not shipped; the build puts it beside the game), licences, and runs a C + C++20 probe
+(glibc ≤ 2.31). The model is DKB
 Recomp's tools/make_release_linux.py. Developer tools: tar, make, readelf, docker/podman; `translator` the system's
 .NET 10 SDK and git. The game then needs libvulkan.so.1, libSDL3.so.0 beside it and glibc 2.29 (verified: a build in a
 bare `ubuntu:22.04` container). The two programs: `packaging/linux/build-launcher.sh` in `ubuntu:22.04` (glibc 2.35:
@@ -336,7 +340,8 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
   upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
   `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`) after building the shader
-  translator (`engine.py translator`; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
+  translator (`engine.py translator`; `engine.py fsr3` makes the FSR 3.1 library for its tests, `AOD_REQUIRE_FSR3=1` on
+  CI's Linux; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
   skipping without it, `aod_toolchain.XLATE`); a GPU test whose fixture cannot create a Vulkan instance there skips
   and says so (`aod_toolchain.skip_without_vulkan`). The runner also takes the files of `tests/` it names in `OUTSIDE`;
   the others there are stale or need tools (docs/AUDIT.md, tenth audit).

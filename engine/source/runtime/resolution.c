@@ -386,7 +386,7 @@ void res_init(void) {
                 if (!vk_ffx_lib_present()) {
                     scene[0] = size[0], scene[1] = size[1];
                     rt_log("resolution: FSR_QUALITY=%s needs the FSR library next to the executable "
-                           "(Linux: tools/build_fsr4_vk.sh; Windows: downloaded automatically); the scene stays at the output size", quality);
+                           "(Linux: part of the build; Windows: downloaded automatically); the scene stays at the output size", quality);
                 } else {
                     rt_log("resolution: FSR_QUALITY=%s: scene %ux%u for FSR to scale to %ux%u", quality, scene[0], scene[1],
                            size[0], size[1]);

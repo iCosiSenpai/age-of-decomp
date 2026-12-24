@@ -3,6 +3,7 @@
 
   py tools/engine.py toolchain         pinned tools and libraries  -> .cache/toolchain/<os>/
   py tools/engine.py translator        Ryujinx-based shader translator (self-contained .NET publish)
+  py tools/engine.py fsr3              the Linux FSR 3.1 library (engine/fsr3), for the tests -> .cache/fsr3/<os>/
   py tools/engine.py stage             portable engine bundle -> out/engine/<os>/ (format hwaoi-compiler-v1)
   py tools/engine.py game --nup F [--out D]   developer build of the game from a NUP with the staged bundle
   py tools/engine.py status            what is present
@@ -44,6 +45,7 @@ DL = CACHE / "downloads"
 TC = CACHE / "toolchain" / OSNAME
 UNPACK = CACHE / "unpacked"
 ENGINE = ROOT / "engine" / "source"
+FSR3 = ROOT / "engine" / "fsr3"   # AMD's FSR 3.1 for Linux: sources, shaders.py and build.py
 STAGE = ROOT / "out" / "engine" / OSNAME
 # build_xlate_hwaoi.py requires this parent (engine/source/work is ignored); one folder per OS, so a checkout shared
 # by Windows and WSL keeps both
@@ -111,6 +113,11 @@ PINS = {  # name: (url, sha256)
     "vulkan-headers-src": ("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.363.tar.gz",
                            "cbaf687d3c59b9666fe080e7f8396b6b4f4d344a768ee6b337c59852f4526b68",
                            "Vulkan-Headers-1.4.363.tar.gz"),
+    # Microsoft's DirectXShaderCompiler makes the shaders of the FSR 3.1 library (engine/fsr3); a tool, never shipped
+    "dxc-windows": ("https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip",
+                    "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1"),
+    "dxc-linux": ("https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/"
+                  "linux_dxc_2026_09_28.x86_x64.tar.gz", "96faadc7f5c282d2ffda49804beb4c3ee38127bc252b723234e3c5cdf7aa39a1"),
     "vma-header": ("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/v3.4.0/include/"
                    "vk_mem_alloc.h", "8487b7995ad3b263eb73bc5b9a77d71aa69b6bef5d58a715c02d2663afd81f1a"),
     # NVIDIA Streamline (MIT) for DLAA on Windows: only the three signed production DLLs below and license.txt are
@@ -153,7 +160,7 @@ GLIBC_LIBS = ("libc", "libm", "libmvec", "libdl", "libpthread", "librt", "libuti
 LINUX_LICENSES = ("llvm-LICENSE.txt", "glibc-copyright.txt", "linux-libc-dev-copyright.txt", "gcc-14-copyright.txt",
                   "SDL3-LICENSE.txt", "opus-copyright.txt", "libvpx-copyright.txt", "libvpx-PATENTS.txt",
                   "vulkan-loader-copyright.txt", "vulkan-headers-LICENSE.txt", "vma-LICENSE.txt", "zstd-LICENSE.txt",
-                  "ninja-LICENSE.txt", "python-LICENSE.txt")
+                  "ninja-LICENSE.txt", "python-LICENSE.txt", "fidelityfx-LICENSE.txt")
 # Developer tools the Linux steps run (the player's PC needs none of them)
 LINUX_DEV_TOOLS = {"dotnet": "translator (.NET 10 SDK)", "git": "translator"}
 
@@ -709,6 +716,41 @@ def linux_deps(dest: Path) -> None:
     os.chmod(dest / "bin" / "ninja", 0o755)
 
 
+def fsr3_library(out: Path, cxx: list, *pins: str) -> None:
+    """engine/fsr3 built with `cxx` (the C++ compiler and the target's flags) into `out`, again when a source or one of the
+    named pins changed."""
+    dxc_pin = "dxc-windows" if WIN else "dxc-linux"
+    stamp = out.with_name(out.name + ".built")
+    files = sorted(p for p in FSR3.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    key = hashlib.sha256("\n".join([" ".join(map(str, cxx)), *(PINS[p][1] for p in (dxc_pin, *pins)),
+                                    *(f"{p.relative_to(FSR3).as_posix()} {sha256(p)}" for p in files)]).encode()).hexdigest()
+    if out.is_file() and stamp.is_file() and stamp.read_text() == key:
+        return
+    dxc = unpack(dxc_pin) / ("bin/x64/dxc.exe" if WIN else "bin/dxc")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run([sys.executable, "-I", FSR3 / "build.py", "--dxc", dxc, "--out", out, "--work", out.with_name(out.stem + "-objects"), "--", *cxx])
+    stamp.write_text(key)
+
+
+def linux_fsr3(dest: Path) -> None:
+    """deps/lib/libaod_fsr3.so: AMD's FSR 3.1 upscaler for Vulkan, built from the MIT sources in engine/fsr3 with the
+    toolchain itself. AMD ships it for Windows alone. It goes beside the game as SDL does, and runs where the game does:
+    glibc 2.31, the PC's Vulkan loader and libgcc_s, which the game needs too."""
+    out = dest / "deps/lib/libaod_fsr3.so"
+    built = UNPACK / "fsr3-linux" / out.name
+    llvm = dest / "llvm"
+    fsr3_library(built, [llvm / "bin/clang", "--driver-mode=g++", "--target=x86_64-linux-gnu", f"--sysroot={llvm / 'sysroot'}",
+                         "-fuse-ld=lld", "-march=x86-64-v3", "-I", dest / "deps/include", "-L", dest / "deps/lib"],
+                 "llvm-linux", "sniper-sdk", "vulkan-headers-src")
+    needed, newest = elf_needs(built)
+    other = sorted(set(needed) - {"libvulkan.so.1", "libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2",
+                                  "ld-linux-x86-64.so.2"})
+    if other or newest > (2, 31):
+        die(f"{built.name} needs {', '.join(other) or 'only known libraries'} and glibc {'.'.join(map(str, newest))}")
+    shutil.copy2(built, out)
+    log(f"FSR 3.1: {built.stat().st_size / 2**20:.1f} MiB, needs {', '.join(needed)}")
+
+
 def linux_licenses(dest: Path) -> None:
     lic = dest / "licenses"
     shutil.rmtree(lic, ignore_errors=True)
@@ -724,6 +766,7 @@ def linux_licenses(dest: Path) -> None:
                       (UNPACK / "vulkan-headers/LICENSE.md", "vulkan-headers-LICENSE.txt"),
                       (UNPACK / "zstd/LICENSE", "zstd-LICENSE.txt"),
                       (ROOT / "packaging/licenses/libvpx-PATENTS.txt", "libvpx-PATENTS.txt"),
+                      (FSR3 / "LICENSE", "fidelityfx-LICENSE.txt"),
                       (ROOT / "packaging/licenses/ninja-LICENSE.txt", "ninja-LICENSE.txt")):
         if src.is_file():
             shutil.copy2(src, lic / name)
@@ -849,11 +892,12 @@ def toolchain_linux() -> None:
     linux_sdk(TC)
     linux_sdl(TC)
     linux_deps(TC)
+    linux_fsr3(TC)
     linux_licenses(TC)
     linux_probe(TC)
     if missing:
         log("not on PATH, needed by the developer steps only: " + ", ".join(missing))
-    log(f"toolchain ready in {TC} (LLVM {LINUX_LLVM}, sniper {SNIPER} sysroot, SDL3, Vulkan, Ninja)")
+    log(f"toolchain ready in {TC} (LLVM {LINUX_LLVM}, sniper {SNIPER} sysroot, SDL3, Vulkan, FSR 3.1, Ninja)")
 
 
 def cmd_toolchain(_args) -> None:
@@ -889,6 +933,15 @@ def cet_programs(bundle: Path) -> list[str]:
 
 
 # ── shader translator ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def cmd_fsr3(_args) -> None:
+    """The FSR 3.1 library for tests/hwaoi/test_fsr3_library.py: a DLL with the Windows toolchain, on Linux with the system's
+    clang and Vulkan headers (the bundle's own is linux_fsr3's)."""
+    out = CACHE / "fsr3" / OSNAME / ("aod_fsr3.dll" if WIN else "libaod_fsr3.so")
+    cxx = [TC / "llvm/bin/x86_64-w64-mingw32-clang++.exe", "-I", TC / "deps/include", "-L", TC / "deps/lib"] if WIN else ["clang++"]
+    fsr3_library(out, cxx)
+    log(f"{out}: {out.stat().st_size / 2**10:.0f} KiB")
+
 
 def cmd_translator(args) -> None:
     dotnet = TC / "DotNet" / "dotnet.exe" if WIN else Path(shutil.which("dotnet") or "dotnet")
@@ -1004,12 +1057,12 @@ def source_files():
 
 def engine_revision(files: dict[str, str]) -> str:
     """One id for the engine a bundle carries: the staged files of compiler/, config/, recomp/, runtime/ and tools/
-    with their hashes. Tests, notices and VERSION stay out, so a release that changes only those does not tell
+    with their hashes, and the Linux bundle's FSR library, which is ours. Tests, notices and VERSION stay out, so a release that changes only those does not tell
     players that the engine changed (the launcher offers a rebuild when this id is not the build's)."""
     h = hashlib.sha256()
     for path in sorted(files):
         parts = path.split("/")
-        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS:
+        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS or path == "deps/lib/libaod_fsr3.so":
             h.update(f"{path}\t{files[path]}\n".encode("utf-8"))
     return h.hexdigest()[:40]
 
@@ -1183,6 +1236,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("toolchain")
     sub.add_parser("translator")
+    sub.add_parser("fsr3")
     s = sub.add_parser("stage")
     s.add_argument("--allow-dirty", action="store_true")
     g = sub.add_parser("game")
@@ -1195,7 +1249,7 @@ def main() -> None:
     sub.add_parser("status")
     args = ap.parse_args()
     {"toolchain": cmd_toolchain, "translator": cmd_translator, "stage": cmd_stage, "game": cmd_game,
-     "status": cmd_status}[args.cmd](args)
+     "fsr3": cmd_fsr3, "status": cmd_status}[args.cmd](args)
 
 
 if __name__ == "__main__":

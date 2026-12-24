@@ -92,6 +92,7 @@ int vk_fg_factor(void) { int n = preview_fg(); return n > 4 ? 4 : n; }
 double vk_fg_rate(void) { return vk_fg_factor() ? vk_fg_factor() : 1.0; }
 // AMD's FSR library: present, so the row shows no download note; nothing is fetched in the preview.
 int vk_ffx_lib_present(void) { return 1; }
+int vk_ffx_lib_fsr4(void) { return 1; }
 void vk_ffx_fetch_async(void) {}
 int vk_ffx_fetch_state(void) { return 0; }
 int gfx_window_monitor_size(int *w, int *h) { *w = 2560; *h = 1440; return 1; }

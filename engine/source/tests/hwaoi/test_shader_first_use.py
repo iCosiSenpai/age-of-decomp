@@ -176,14 +176,15 @@ static void slow_disk(void) {
     gfx_shader_drop_memory();
     CHECK(gfx_shader_get(GFX_STAGE_FS, control, code, LEN, NULL, &a) && n_order == asked);
     // The process ends on a disk that is too slow: the rest is written without waiting for it.
-    disk_ms = 100;
+    // A wait takes 400 ms, a shader has eight: the one being written at the deadline must stop waiting too.
+    disk_ms = 400;
     for (int i = 0; i < 4; i++) {
         program(code, GFX_STAGE_FS, 10 + i, 3, 0);
         CHECK(gfx_shader_get(GFX_STAGE_FS, control, code, LEN, NULL, &a) != NULL);
     }
     t0 = plat_now_ms();
     gfx_shader_files_flush(1200);
-    CHECK(plat_now_ms() - t0 < 2800);                      // all of them flushed: 3.2 s
+    CHECK(plat_now_ms() - t0 < 2800);                      // all of them flushed: 12.8 s
     CHECK(count_files("", ".spv") == 5 && count_files("", ".use") == 5 && count_files("/in", ".in") == 5);
     disk_ms = 0;
     asked = n_order;

@@ -97,6 +97,13 @@ REQUIRE_XLATE = os.environ.get("AOD_REQUIRE_XLATE") == "1"
 REQUIRE_VULKAN = os.environ.get("AOD_REQUIRE_VULKAN") == "1"
 
 
+# The FSR 3.1 library of engine/fsr3 (`python tools/engine.py fsr3`; HWAOI_TEST_FSR3 names another file).
+# AOD_REQUIRE_FSR3=1 (CI's Linux job, which builds it first): a test of it fails instead of skipping without it.
+FSR3 = _first("HWAOI_TEST_FSR3", OWN.parents[1] / "fsr3" / ("windows/aod_fsr3.dll" if WINDOWS else "linux/libaod_fsr3.so"))
+if os.environ.get("AOD_REQUIRE_FSR3") == "1" and not FSR3.is_file():
+    raise RuntimeError(f"AOD_REQUIRE_FSR3=1 but {FSR3} is not there: python tools/engine.py fsr3")
+
+
 def gpu_fixtures(glsl: bool = False) -> bool:
     """Whether a GPU test's program can be built here; whether a device runs it is skip_without_vulkan's question."""
     if WINDOWS:

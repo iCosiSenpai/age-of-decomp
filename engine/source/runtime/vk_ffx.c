@@ -5,10 +5,11 @@
 // Windows: the FSR SDK 2.4 ships its Vulkan effects as signed DLLs behind a
 // loader: amd_fidelityfx_loader_vk.dll exports the five ffx-api entry points and finds the effect DLL
 // (amd_fidelityfx_upscaler_vk.dll) next to itself. Both are loaded from the executable's folder at run time; no SDK
-// code is compiled in, only the descriptor layouts of ffx_api_min.h. Linux: AMD ships no library, so
-// amd_fidelityfx_upscaler_vk.so next to the executable is the independent open-source FSR 4 build of fsr4-vk
-// (tools/build_fsr4_vk.sh makes it on the player's machine); it exports the same five entry points itself, so there
-// is no loader, and it is a separate file loaded at run time, never linked or copied (its licence is GPL-3.0).
+// code is compiled in, only the descriptor layouts of ffx_api_min.h. Linux: AMD ships no library, so the game brings
+// libaod_fsr3.so, FSR 3.1.6 built from AMD's own MIT sources (engine/fsr3, tools/engine.py toolchain). It exports the same
+// entry points itself, so there is no loader. A player who built fsr4-vk, an independent open-source FSR 4 for Vulkan
+// (tools/build_fsr4_vk.sh, amd_fidelityfx_upscaler_vk.so next to the executable), gets that instead.
+// TOTK_FSR_LIB=<path> (a test) loads that file in place of either, on Windows too: engine/fsr3 also builds there.
 //
 // The upscaler library offers several versions (FSR 4.x, FSR 3.1.x on AMD's; "4.1.1 Vulkan Auto/FP8/INT8" on fsr4-vk)
 // and decides by itself which ones a device can run: vk_ffx_init lists them and pins the newest 4.x when there is one,
@@ -42,13 +43,9 @@
 #include "ffx_api_min.h"
 
 #define FFX_MAX_VERSIONS 16
-// The state the input images are declared in. AMD's DLL takes the broader generic-read state; fsr4-vk checks for exactly
-// COMPUTE_READ (its output is UNORDERED_ACCESS on both).
-#ifdef _WIN32
-#define FFX_IN_STATE FFX_API_RESOURCE_STATE_GENERIC_READ
-#else
-#define FFX_IN_STATE FFX_API_RESOURCE_STATE_COMPUTE_READ
-#endif
+// The state the input images are declared in. AMD's code takes the broader generic-read state, which is the layout GENERAL
+// they are in; fsr4-vk checks for exactly COMPUTE_READ (its output is UNORDERED_ACCESS on both).
+#define FFX_IN_STATE (F.fsr4vk ? FFX_API_RESOURCE_STATE_COMPUTE_READ : FFX_API_RESOURCE_STATE_GENERIC_READ)
 #ifdef _WIN32
 #define FFX_LOADER L"amd_fidelityfx_loader_vk.dll"
 typedef HMODULE LibHandle;
@@ -65,6 +62,7 @@ static struct {
     PfnFfxQuery query;
     PfnFfxDispatch dispatch;
     int tried, loaded, available;
+    int fsr4vk, own;       // the library is fsr4-vk's (Linux), or the one of engine/fsr3; neither: AMD's DLL
     VkDeviceContext dev;
     uint64_t version_id;   // 0: the DLL's default
     char version[48];
@@ -77,34 +75,59 @@ int vk_ffx_wanted(void) {
     return wanted;
 }
 
+#ifndef _WIN32
+// name next to the executable, in path (its folder's length + 48 bytes): whether the file is there.
+static int beside(const char *name, char *path, size_t size) {
+    char exe[PLAT_PATH_MAX];
+    if (!plat_exe_path(exe, sizeof exe)) return 0;
+    char *last = plat_last_sep(exe);
+    if (!last) return 0;
+    snprintf(path, size, "%.*s/%s", (int)(last - exe), exe, name);
+    return plat_file_exists(path);
+}
+#endif
+
 // The library's file(s) next to the executable (checked before the device exists).
 int vk_ffx_lib_present(void) {
+#ifndef _WIN32
+    char file[PLAT_PATH_MAX + 48];
+    return beside(VK_FFX_LINUX_FSR4, file, sizeof file) || beside(VK_FFX_LINUX_LIB, file, sizeof file);
+#else
     char exe[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 48];
     if (!plat_exe_path(exe, sizeof exe)) return 0;
     char *last = plat_last_sep(exe);
     if (!last) return 0;
-#ifdef _WIN32
     snprintf(path, sizeof path, "%.*s/amd_fidelityfx_loader_vk.dll", (int)(last - exe), exe);
     if (!plat_file_exists(path)) return 0;
     snprintf(path, sizeof path, "%.*s/amd_fidelityfx_upscaler_vk.dll", (int)(last - exe), exe);
-#else
-    snprintf(path, sizeof path, "%.*s/" VK_FFX_LINUX_LIB, (int)(last - exe), exe);
-#endif
     return plat_file_exists(path);
+#endif
+}
+
+int vk_ffx_lib_fsr4(void) {
+#ifndef _WIN32
+    char file[PLAT_PATH_MAX + 48];
+    return beside(VK_FFX_LINUX_FSR4, file, sizeof file);
+#else
+    return 1;
+#endif
 }
 
 #ifdef _WIN32
 static int loader_load(void) {
     if (F.tried) return F.loaded;
     F.tried = 1;
-    if (!vk_ffx_lib_present()) vk_ffx_fetch_blocking();   // AMD's signed DLLs from the FidelityFX SDK repository
+    const char *test = cfg_get("TOTK_FSR_LIB");
+    if (test && !*test) test = NULL;
+    if (!test && !vk_ffx_lib_present()) vk_ffx_fetch_blocking();   // AMD's signed DLLs from the FidelityFX SDK repository
     wchar_t path[MAX_PATH + 64];
     DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
     while (len && path[len - 1] != L'\\') len--;
     path[len] = 0;
     wcscat(path, FFX_LOADER);
     // LOAD_WITH_ALTERED_SEARCH_PATH: the loader's own imports and the effect DLL resolve from the executable's folder
-    F.dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    F.dll = test ? LoadLibraryA(test) : LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (test) F.own = 1, rt_log("fsr: the library is %s (TOTK_FSR_LIB)", test);
     if (!F.dll) {
         rt_log("fsr: cannot load amd_fidelityfx_loader_vk.dll next to the executable (error %lu): FSR off", GetLastError());
         return 0;
@@ -120,19 +143,19 @@ static int loader_load(void) {
     return F.loaded = 1;
 }
 #else
-// fsr4-vk exports ffxCreateContext, ffxDestroyContext, ffxConfigure, ffxQuery and ffxDispatch itself: no loader.
+// Ours and fsr4-vk export ffxCreateContext, ffxDestroyContext, ffxConfigure, ffxQuery and ffxDispatch themselves.
 static int loader_load(void) {
     if (F.tried) return F.loaded;
     F.tried = 1;
-    char exe[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 48];
-    if (!plat_exe_path(exe, sizeof exe)) return 0;
-    char *last = plat_last_sep(exe);
-    if (!last) return 0;
-    snprintf(path, sizeof path, "%.*s/" VK_FFX_LINUX_LIB, (int)(last - exe), exe);
-    if (!plat_file_exists(path)) {
-        rt_log("fsr: " VK_FFX_LINUX_LIB " is not next to the executable (tools/build_fsr4_vk.sh makes it): FSR off");
+    char path[PLAT_PATH_MAX + 48];
+    const char *test = cfg_get("TOTK_FSR_LIB");
+    if (test && *test) snprintf(path, sizeof path, "%s", test);
+    else if (beside(VK_FFX_LINUX_FSR4, path, sizeof path)) F.fsr4vk = 1;
+    else if (!beside(VK_FFX_LINUX_LIB, path, sizeof path)) {
+        rt_log("fsr: " VK_FFX_LINUX_LIB " is not next to the executable: FSR off");
         return 0;
     }
+    F.own = !F.fsr4vk;
     F.dll = plat_lib_open(path);
     if (!F.dll) {
         const char *why = dlerror();
@@ -144,7 +167,7 @@ static int loader_load(void) {
     F.query = (PfnFfxQuery)plat_lib_sym(F.dll, "ffxQuery");
     F.dispatch = (PfnFfxDispatch)plat_lib_sym(F.dll, "ffxDispatch");
     if (!F.create || !F.destroy || !F.query || !F.dispatch) {
-        rt_log("fsr: " VK_FFX_LINUX_LIB " lacks the ffx-api entry points: FSR off");
+        rt_log("fsr: %s lacks the ffx-api entry points: FSR off", path);
         return 0;
     }
     return F.loaded = 1;
@@ -172,6 +195,10 @@ static void add(const VkExtensionProperties *have, uint32_t nhave, const char **
 // VK_EXT_descriptor_buffer (vk_device.c chains its feature with the extension).
 void vk_ffx_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max) {
     if (!vk_ffx_wanted()) return;
+#ifndef _WIN32
+    char fsr4[PLAT_PATH_MAX + 48];
+    if (!beside(VK_FFX_LINUX_FSR4, fsr4, sizeof fsr4)) return;   // our FSR 3.1 needs none of them
+#endif
     add(have, nhave, ext, n, max, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     add(have, nhave, ext, n, max, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
 #ifdef VK_EXT_SHADER_FLOAT8_EXTENSION_NAME
@@ -358,7 +385,9 @@ int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     u.commandList = (void *)cb;
     u.color = resource(&d->color, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
-    u.depth = resource(&d->depth, FFX_API_RESOURCE_USAGE_DEPTHTARGET, FFX_IN_STATE);
+    // The depth is a colour copy (R32_SFLOAT). Declared as a depth target, AMD's code makes a D32 view of it, which Vulkan
+    // does not allow: the drivers AMD's DLL runs on take it, and ours gets what it is.
+    u.depth = resource(&d->depth, F.own ? FFX_API_RESOURCE_USAGE_READ_ONLY : FFX_API_RESOURCE_USAGE_DEPTHTARGET, FFX_IN_STATE);
     u.motionVectors = resource(&d->mv, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.reactive = resource(&d->reactive, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.transparencyAndComposition = resource(&d->composition, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
