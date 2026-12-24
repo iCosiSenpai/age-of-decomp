@@ -1481,38 +1481,52 @@ int main(void) {
   assert(!hwaoi_display_size(bad[i],size));assert(size[0]==111&&size[1]==222);}
  unsigned output[2],scene[2];uint64_t child,parent,extra;
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
- assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&child,&parent,&extra));
  assert(child==0x1c0100000ull&&parent==0x1d8c05008ull&&extra==0x9d200000ull);
  assert(hwaoi_display_dimensions("3840x2160","1920x1080",output,scene));
- assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
- assert(child==0x122f00000ull&&parent==0x13ba05008ull&&!extra);
+ assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&child,&parent,&extra));
+ assert(child==(5283ull<<20)&&parent==(5678ull<<20)+0x5008&&extra==(628ull<<20));   // a small scene: the 4K output's part
+ {  // DLSS and FSR draw the scene smaller, and the output's targets stay as large: a quarter of what the output's pool adds
+  static const struct{const char *out,*quality;unsigned mib;} plan[]={{"3840x2160","quality",5772},{"3840x2160","balanced",5524},
+   {"3840x2160","performance",5283},{"3440x1440","quality",4984},{"3440x1440","performance",4655},{"2560x1440","quality",4655},
+   {"2560x1440","balanced",4655},{"2560x1440","performance",4655},{"1920x1080","quality",4655},{"1920x1080","performance",4655}};
+  for(unsigned i=0;i<sizeof plan/sizeof *plan;i++){
+   uint64_t whole,wide,room;
+   assert(hwaoi_display_dimensions(plan[i].out,NULL,output,scene));
+   assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&whole,&wide,&room));
+   assert(hwaoi_display_fsr_scene(output,plan[i].quality,scene));
+   assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&child,&parent,&extra));
+   assert(child==((uint64_t)plan[i].mib<<20));
+   assert(child<=whole&&extra<=room);   // res_heap_extra_bytes reserves the application memory for the whole output's
+  }
+ }
  assert(!hwaoi_display_dimensions("1920x1080","3840x2160",output,scene));
  for(unsigned i=0;i<2;i++) {
   assert(hwaoi_display_dimensions(names[i],NULL,output,scene));
-  assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));assert(!extra&&child==0x122f00000ull);
+  assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&child,&parent,&extra));assert(!extra&&child==0x122f00000ull);
  }
  assert(hwaoi_display_dimensions(names[2],NULL,output,scene));   // 1440p: 838 MiB per extra 1080p of pixels
- assert(hwaoi_display_pool_plan(scene,NULL,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(output,scene,NULL,NULL,&child,&parent,&extra));
  assert(child==0x14ba00000ull&&parent==0x164505008ull&&extra==0x28c00000ull);
- assert(hwaoi_display_pool_plan(scene,NULL,"1",&child,&parent,&extra)&&extra==0x5d200000ull);
+ assert(hwaoi_display_pool_plan(output,scene,NULL,"1",&child,&parent,&extra)&&extra==0x5d200000ull);
  scene[0]=3840;scene[1]=2160;
- assert(hwaoi_display_pool_plan(scene,NULL,"0",&child,&parent,&extra)&&!extra);
- assert(hwaoi_display_pool_plan(scene,NULL,"5120",&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(output,scene,NULL,"0",&child,&parent,&extra)&&!extra);
+ assert(hwaoi_display_pool_plan(output,scene,NULL,"5120",&child,&parent,&extra));
  assert(child==0x140000000ull&&parent==0x158b05008ull&&extra==0x1d200000ull);
  // 32:9: the scene's 2141 MiB and the 5120x2160 window's 32 MiB (three textures, 4 bytes a pixel) above the base
  assert(hwaoi_display_dimensions("5120x1440",NULL,output,scene));
  hwaoi_display_window(output,window);
- assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(output,scene,window,NULL,&child,&parent,&extra));
  assert(child==0x1aac00000ull&&parent==0x1c3705008ull&&extra==0x87e00000ull);
  // 5120x2160, the largest: 3631 MiB and the window's 32, with room left under the guest heap's 13 GiB
  assert(hwaoi_display_dimensions("5120x2160",NULL,output,scene));
  hwaoi_display_window(output,window);
  assert(window[0]==5120&&window[1]==2160);
- assert(hwaoi_display_pool_plan(scene,window,NULL,&child,&parent,&extra));
+ assert(hwaoi_display_pool_plan(output,scene,window,NULL,&child,&parent,&extra));
  assert(child==(8318ull<<20)&&extra==(3664ull<<20)&&(9ull<<30)+extra<(13ull<<30));
  unsigned game_window[2]={3840,2160};   // the game's own window adds nothing
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));
- assert(hwaoi_display_pool_plan(scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);
+ assert(hwaoi_display_pool_plan(output,scene,game_window,NULL,&child,&parent,&extra)&&child==0x1c0100000ull);
  // what the game culls with: 1 at every 16:9 size, the picture's share of the width beyond it
  for(unsigned i=0;i<3;i++){assert(hwaoi_display_dimensions(names[i],NULL,output,scene));assert(hwaoi_display_cull_scale(output)==1.0f);}
  assert(hwaoi_display_dimensions("3840x2160",NULL,output,scene));assert(hwaoi_display_cull_scale(output)==1.0f);
@@ -1522,7 +1536,7 @@ int main(void) {
  assert(hwaoi_display_cull_scale(output)>0.74418f&&hwaoi_display_cull_scale(output)<0.74419f);
  scene[0]=3840;scene[1]=2160;
  const char *invalid[]={"","2","yes","+1"};
- for(unsigned i=0;i<4;i++){child=1;parent=2;extra=3;assert(!hwaoi_display_pool_plan(scene,NULL,invalid[i],&child,&parent,&extra));
+ for(unsigned i=0;i<4;i++){child=1;parent=2;extra=3;assert(!hwaoi_display_pool_plan(output,scene,NULL,invalid[i],&child,&parent,&extra));
   assert(child==1&&parent==2&&extra==3);}
 }
 '''
@@ -1572,7 +1586,7 @@ int main(int argc,char **argv){
  resolution="3840x2160";
  resolution="auto";assert(!res_heap_extra_bytes());                /* auto: the growth of the size it picked */
  auto_pick="2560x1440";assert(res_heap_extra_bytes()==0x28c00000ull);resolution="3840x2160";
- scene_override="1920x1080";assert(!res_heap_extra_bytes());scene_override=NULL;
+ scene_override="1920x1080";assert(res_heap_extra_bytes()==(628ull<<20));scene_override=NULL;   /* the output's part */
  native="0";assert(!res_heap_extra_bytes());native=NULL;
  render_scale="game";assert(!res_heap_extra_bytes());              /* the game's own 3D resolution: no native growth */
  native="1";assert(res_heap_extra_bytes()==0x9d200000ull);native=NULL;render_scale="100";   /* forced on wins */

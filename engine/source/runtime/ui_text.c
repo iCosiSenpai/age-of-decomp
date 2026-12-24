@@ -126,6 +126,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                       "each side and scale it up: faster, a little softer.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Choose AMD FSR or NVIDIA DLSS in Upscaling first.",
+    [UI_MENU_NEEDS_NATIVE_3D] = "No effect while 3D rendering is \"As on the console\" in the launcher.",
     [UI_MENU_FRAME_GEN] = "Frame generation",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS draws extra frames between the game's own, so motion looks smoother on a fast "
                                "screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and "
@@ -443,6 +444,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SAVE_NO_START_TEXT] = "Free some space on the game's disk, then start the game again. Your save is safe.",
     [UI_MENU_RUNNING] = "The game is already running",
     [UI_MENU_RUNNING_TEXT] = "Another copy of the game is using the same saves. Close that one first, then start the game again.",
+    [UI_MENU_DRIVER_STOPPED] = "The graphics driver stopped the game",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "Your last save is kept: start the game again, and update the graphics driver if it comes back.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f ms", [UI_MENU_OV_GAME_PCT] = "game %.0f%%",
     [UI_MENU_OV_MAX_MS] = "max %.1f ms",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "CPU", [UI_MENU_OV_RAM] = "RAM", [UI_MENU_OV_VRAM] = "VRAM",
@@ -830,6 +833,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SAVE_NO_START_TEXT] = "Освободите место на диске с игрой и запустите её снова. Ваше сохранение цело.",
     [UI_MENU_RUNNING] = "Игра уже запущена",
     [UI_MENU_RUNNING_TEXT] = "Другая копия игры использует те же сохранения. Сначала закройте её, затем запустите игру снова.",
+    [UI_MENU_DRIVER_STOPPED] = "Драйвер видеокарты остановил игру",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "Ваше последнее сохранение цело: запустите игру снова, а если это повторится, обновите драйвер видеокарты.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f мс", [UI_MENU_OV_GAME_PCT] = "игра %.0f%%",
     [UI_MENU_OV_MAX_MS] = "макс. %.1f мс",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "ЦП", [UI_MENU_OV_RAM] = "ОЗУ", [UI_MENU_OV_VRAM] = "Видеопамять",
@@ -866,6 +871,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
         "рисуют 3D-сцену в 67, 59 и 50 % каждой стороны и увеличивают её: быстрее, чуть мягче.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Сначала выберите AMD FSR или NVIDIA DLSS в пункте «Апскейлинг».",
+    [UI_MENU_NEEDS_NATIVE_3D] = "Не действует, пока в лаунчере для «3D rendering» выбрано «As on the console».",
     [UI_MENU_FRAME_GEN] = "Генерация кадров",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS дорисовывает кадры между кадрами игры: 4x превращает 60 кадров в секунду в 240. "
         "Сама игра не ускоряется, управление отзывается чуть позже. Нужна GeForce RTX 40 или 50. "
@@ -1351,6 +1357,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SAVE_NO_START_TEXT] = "请在游戏所在的磁盘上腾出一些空间，然后重新启动游戏。您的存档完好无损。",
     [UI_MENU_RUNNING] = "游戏已在运行",
     [UI_MENU_RUNNING_TEXT] = "另一个游戏副本正在使用同一份存档。请先关闭它，然后重新启动游戏。",
+    [UI_MENU_DRIVER_STOPPED] = "显卡驱动使游戏停止了",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "您最后的存档仍然保留：请重新启动游戏，如果再次出现，请更新显卡驱动。",
     [UI_MENU_OV_FPS] = "%.0f FPS",
     [UI_MENU_OV_FRAME_MS] = "%.1f 毫秒",
     [UI_MENU_OV_GAME_PCT] = "游戏 %.0f%%",
@@ -1402,6 +1410,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TEMPORAL_QUALITY_DESC] = "“原生”保持完整的 3D 分辨率，只做边缘抗锯齿（使用 DLSS 时即 DLAA）。“质量”“平衡”“性能”以每边百分之 67、59、50 的大小渲染 3D 场景再放大：更快，画面略软。",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "请先在“超分辨率”中选择 AMD FSR 或 NVIDIA DLSS。",
+    [UI_MENU_NEEDS_NATIVE_3D] = "启动器中的“3D 渲染”为“与主机相同”时，此项不起作用。",
     [UI_MENU_FRAME_GEN] = "帧生成",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS 在游戏自己绘制的帧之间补上额外的帧，在高刷新率屏幕上动作更流畅：4x 能把每秒 60 帧变成 240 帧。游戏本身不会运行得更快，操作的响应会稍晚一点。需要 GeForce RTX 40 或 50 系列显卡。请选择屏幕能够显示的倍数。",
     // How to set a graphics row best, shown under it (opt_tip_next)
@@ -1831,6 +1840,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SAVE_NO_START_TEXT] = "Libera spazio sul disco del gioco, poi avvialo di nuovo. Il tuo salvataggio è al sicuro.",
     [UI_MENU_RUNNING] = "Il gioco è già in esecuzione",
     [UI_MENU_RUNNING_TEXT] = "Un'altra copia del gioco usa gli stessi salvataggi. Chiudi prima quella, poi avvia di nuovo il gioco.",
+    [UI_MENU_DRIVER_STOPPED] = "Il driver della scheda video ha fermato il gioco",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "L'ultimo salvataggio è al sicuro: riavvia il gioco, e se succede ancora aggiorna il driver della scheda video.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f ms", [UI_MENU_OV_GAME_PCT] = "gioco %.0f%%",
     [UI_MENU_OV_MAX_MS] = "max %.1f ms",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "CPU", [UI_MENU_OV_RAM] = "RAM", [UI_MENU_OV_VRAM] = "VRAM",
@@ -1884,6 +1895,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
         "ingrandiscono: più veloce, un po' più morbida.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Scegli prima AMD FSR o NVIDIA DLSS in Upscaling.",
+    [UI_MENU_NEEDS_NATIVE_3D] = "Non ha effetto finché nel launcher Resa 3D è \"Come sulla console\".",
     [UI_MENU_FRAME_GEN] = "Generazione di fotogrammi",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS aggiunge fotogrammi tra quelli del gioco: con 4x, 60 al secondo diventano 240 e il "
         "movimento è più fluido. Il gioco non va più veloce e i comandi rispondono un po' dopo. Richiede "

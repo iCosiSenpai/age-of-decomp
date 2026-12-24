@@ -14,6 +14,7 @@
 #include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "ui_text.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -60,6 +61,11 @@ void rt_fatal(const char *fmt, ...) {
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
     fs_save_finish(20000);   // the game took the save for made when it asked for it
+    if (rt_fatal_code == RT_EXIT_DEVICE_LOST && !getenv("AOD_RESTART_EXIT")) {   // no launcher waits to say it
+        static volatile int32_t told;
+        if (plat_xchg32(&told, 1)) for (;;) plat_sleep_ms(1000);   // another thread met the same loss: its box is up
+        plat_message(menu_text(UI_MENU_DRIVER_STOPPED), menu_text(UI_MENU_DRIVER_STOPPED_TEXT), 30);
+    }
     plat_exit(rt_fatal_code);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
 }
 

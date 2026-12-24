@@ -299,6 +299,7 @@ WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint
 
 static void completion_main(void *arg) {
     VkCtx *c = arg;
+    uint64_t short_ns = 0;   // when the wait or the counter's read first found no memory; 0 while they work
     plat_mutex_lock(&st_lock);
     for (;;) {
         while (!stop && done == issued && !(qn && queue[qhead].fence <= done))
@@ -311,11 +312,26 @@ static void completion_main(void *arg) {
             VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
                                       .pSemaphores = &c->timeline, .pValues = &want};
             VkResult r = vkWaitSemaphores(c->device, &wi, 100000000ull);   // 100 ms: stop is checked between waits
+            VkResult rc = r == VK_SUCCESS || r == VK_TIMEOUT ? vkGetSemaphoreCounterValue(c->device, c->timeline, &reached) : r;
+            if (rc == VK_ERROR_OUT_OF_HOST_MEMORY || rc == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                // Age of Decomp: the call found no memory for itself, the GPU's work is untouched: again, for 20 s, while
+                // whoever holds the memory gives some back. It ended the game at the first one, as a lost device.
+                uint64_t now = kern_now_ns();
+                if (!short_ns) {
+                    short_ns = now ? now : 1;
+                    rt_log("vk: no memory for the wait for the graphics card (%d): tried again", (int)rc);
+                }
+                if (now > short_ns + 20000000000ull)
+                    rt_fatal("vk: out of memory for 20 s: the wait for the graphics card failed (%d)", (int)rc);
+                plat_sleep_ms(10);
+                plat_mutex_lock(&st_lock);
+                continue;
+            }
+            if (short_ns) rt_log("vk: the graphics card can be waited for again"), short_ns = 0;
             if (r != VK_SUCCESS && r != VK_TIMEOUT) {
                 vk_device_fault_report(r);
-                rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
+                rt_fatal("vk: vkWaitSemaphores failed (%d%s)", (int)r, r == VK_ERROR_DEVICE_LOST ? "; device lost?" : "");
             }
-            VkResult rc = vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
             plat_mutex_lock(&st_lock);
             // Age of Decomp: only vk_sync_submit_record signals the timeline, with issued + 1, so a working device never
             // reads past that. After a lost device the spec lets vkWaitSemaphores return VK_SUCCESS, and in the logs of

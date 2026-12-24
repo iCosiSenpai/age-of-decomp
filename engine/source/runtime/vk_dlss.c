@@ -95,8 +95,6 @@ static int cam_from(const double m[16], Cam *c) {
 
 // ---- the setting and the files
 
-static int g_asked;   // TEMPORAL asked for DLSS when the device was made (vk_dlss_started)
-
 static const char *mode_at_start(void) {
     static char mode[16];
     if (!mode[0]) snprintf(mode, sizeof mode, "%s", cfg_value("TOTK_TEMPORAL"));
@@ -111,11 +109,7 @@ const char *vk_dlss_quality(void) {
     return q;
 }
 
-void vk_dlss_started(int asked) { g_asked = asked; }
-
 int vk_dlss_available(void) { return aod_dlss_ready(); }
-
-int vk_dlss_failed(void) { return g_asked && !aod_dlss_ready(); }
 
 int vk_dlss_dir(char *dir, size_t cap) {
     const char *d = cfg_get("TOTK_DLSS_DIR");

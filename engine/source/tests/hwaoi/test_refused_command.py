@@ -316,7 +316,7 @@ def texture_source():
 """ + between(t, "typedef struct {\n    uint64_t addr;\n    nvn_texdesc d;", "static PlatRMutex tex_lock;") + r"""
 static uint32_t submit_epoch = 1, tex_gen = 1, slots_gen = 1;
 static uint64_t n_checks, gpu_writes;
-""" + between(t, "#define AGEN_N 4096", "static volatile int32_t tex_ready;") + r"""
+#define MADE(e) """ + ("(e)->owed = 0" if "e->owed = 0" in t else "(void)0") + "\n" + between(t, "#define AGEN_N 4096", "static volatile int32_t tex_ready;") + r"""
 static Tex tex;
 static DescSlot slot = {.kind = DESC_TEXTURE};
 static DescSlot *descriptor_slot(const dpool_ref *pool, int id, uint32_t limit, int create) {(void)pool;(void)id;(void)limit;(void)create;return &slot;}
@@ -336,7 +336,7 @@ static int upload(Tex *e) {
     void *ar = NULL, *rg = NULL;uint8_t *stg = refuse ? NULL : (uint8_t *)&uploads;
     if (refuse) refuse--, vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
 """ + between(t, "    if (!stg && vk_exec_", "    if (!stg) stg = vk_staging(").replace("return;", "return 0;") + r"""
-    uploads++;e->uploaded=1;
+    uploads++;e->uploaded=1;MADE(e);
     return 1;
 }
 static void lock(void) {}
@@ -385,6 +385,14 @@ int main(void) {
     vk_texture_gpu_written(&t);CHECK(!uploads && !tex.pub.gpu_owned);
     given_back();
     vk_texture_gpu_written(&t);CHECK(uploads==1 && tex.pub.gpu_owned && tex.gpu_dirty);
+    // its storage written since it was uploaded, and that upload put off when the command looked the target up: nothing
+    // was drawn into it, and the command's second run gets the bytes
+    fresh();tex.uploaded=1;tex.wgen=page_gen-1;refuse=2;
+    vk_texture_by_id_locked(&pool,1,&v,&hv);vk_texture_gpu_written(&t);
+    CHECK(!uploads && !tex.pub.gpu_owned);
+    given_back();
+    vk_texture_by_id_locked(&pool,1,&v,&hv);vk_texture_gpu_written(&t);
+    CHECK(uploads==1 && tex.pub.gpu_owned);
     // one that was uploaded before stays a render target: the passes before this one drew into it
     fresh();tex.uploaded=1;tex.wgen=page_gen-1;refuse=1;
     vk_texture_gpu_written(&t);CHECK(tex.pub.gpu_owned);

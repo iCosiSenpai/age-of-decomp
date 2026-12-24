@@ -50,14 +50,25 @@ the output, and a menu's 3D picture is then read through its sRGB view, main+1c9
 DLAA through Streamline on the temporal path (`TEMPORAL=dlss`, `DLSS_QUALITY`; `runtime/vk_dlss.c`, `aod_dlss.cpp`, MIT
 headers in `runtime/third_party/streamline/`; the signed Streamline DLLs in `<exe>/streamline`, the player's
 `nvngx_dlss.dll` there, in `<exe>/ngx` or at `TOTK_DLSS_NGX`; never ship nvngx; on the linear picture DLSS gets the game's
-own exposure, GitHub #128: `vk_temporal.c game_exposure`, `TOTK_DLSS_EXPOSURE=auto` without); NVIDIA DLSS frame generation up to
+own exposure, GitHub #128: `vk_temporal.c game_exposure`, `TOTK_DLSS_EXPOSURE=auto` without); what DLSS and FSR share in
+`vk_temporal.c`: a new history at a cut, after a film or a loading screen (the limits, 1.5 times the fastest a battle's camera went
+in our logs, are the `HWAOI_CUT_*` of `hwaoi_temporal_scene.h`; `TOTK_TEMPORAL_LOG=1` says each and every 600 scenes how near to
+them the camera came), a rest and another try after a failure (`trouble`; `vk_temporal_upscales` is what the menu shows), and
+below the output size log2(scene / output) more LOD bias for the scene's 2D textures (`VK_TEMPORAL_LOD`: the draw's bit is in
+the keys of both descriptor memos of `vk_exec_draw.c`, and a new memo needs it too; `TOTK_UPSCALE_LOD=<n>` adds n, -1 is what
+NVIDIA and AMD recommend, `none` leaves the bias out; the frame dump prints the bias in use;
+`tests/hwaoi/test_temporal_history.py`, `test_scene_lod_bias.py`); NVIDIA DLSS frame generation up to
 6x with Reflex through the same Streamline (`FRAME_GEN=off|2..6`, with or without an upscaler; the swapchain and the
 present are Streamline's then, each game frame has a number for its token, depth and motion vectors come from the
 temporal path, the player's `nvngx_dlssg.dll` is found like the DLSS file or at `TOTK_FRAME_GEN_NGX`; frames are
 generated only while the game's window is in front, so a test brings it there; `TOTK_DLSS_LOG=verbose` logs what DLSS-G
 does every two seconds; never ship `NvLowLatencyVk.dll`, NVIDIA's SDK licence); `OUTPUT_RES=auto` (the screen's size
 when the graphics card has the memory, `runtime/resolution.c`); the swapchain made again when the window changed size
-while it was created (`gfx_present.c`); the game window's own icon; Intel's pipeline cache copied only between
+while it was created (`gfx_present.c`), each new one a line of the log with its reason, once a second at most for a driver that
+calls every present suboptimal, and with a new surface when the window lost its own (`tests/hwaoi/test_present_faults.py`);
+`EXCLUSIVE_FULLSCREEN=off`, which forbids the graphics driver its own exclusive full screen (GitHub #145, the cause not proven;
+`auto` asks for neither the extension nor the structure); a lost device ends the game with 72 whichever call meets it
+(`vk_device.c vk_device_fault_report`), with a box when no launcher waits (`dispatch.c rt_fatal`); the game window's own icon; Intel's pipeline cache copied only between
 pipeline builds; a fault outside the executable reported with module and frames (exit 71) and a report of every
 thread when frames stop, with who holds and who waits for each virtual core first (`TOTK_HANG_SECONDS`,
 `TOTK_HANG_TEST=<frame>`); no job of ours makes the game wait in play: idle recording copies are packed without a

@@ -21,6 +21,7 @@
 #include "fsr_easu_spv.h"
 #include "fsr_rcas_spv.h"
 #include "host.h"
+#include "vk_present_retry.h"
 
 #define SLOTS 8
 
@@ -98,13 +99,15 @@ static void free_images(VkCtx *c) {
     F.w = F.h = 0;
 }
 
-static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
-    if (F.img[0] && F.w == w && F.h == h) return 1;
+static int make_images(VkCtx *c, uint32_t w, uint32_t h) {
     // A swapchain size change: earlier presents may still read the old images. vkDeviceWaitIdle needs every queue
     // externally synchronized, so it holds the queue lock like a submission.
-    vk_queue_lock();
-    vk_device_idle(c->device);
-    vk_queue_unlock();
+    if (F.img[0]) {
+        vk_queue_lock();
+        VkResult idle = vk_device_idle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;
+    }
     free_images(c);
     for (int i = 0; i < 2; i++) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
@@ -130,6 +133,11 @@ static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
     F.w = w;
     F.h = h;
     return 1;
+}
+static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
+    static PresentRetry retry;
+    if (F.img[0] && F.w == w && F.h == h) return 1;
+    return !present_waits(&retry) && present_tried(&retry, "FSR 1 on the window", make_images(c, w, h));
 }
 
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,

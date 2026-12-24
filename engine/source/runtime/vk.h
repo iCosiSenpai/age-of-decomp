@@ -38,7 +38,8 @@ typedef struct VkCtx {
         has_demote,                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
         has_maximal_reconvergence;          // VK_KHR_shader_maximal_reconvergence, on only for CS_TEST_MODE=reconverge
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
-        has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_full_screen_exclusive;          // VK_EXT_full_screen_exclusive (TOTK_EXCLUSIVE_FULLSCREEN=off only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. TOTK_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -483,6 +484,10 @@ VkSampler vk_sampler_by_id_locked(const dpool_ref *pool, int id);
 // on the Switch although the game binds a linear sampler, and MacNativeGames samples it the same way. VK_NULL_HANDLE
 // for an empty slot.
 VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id);
+// The slot's sampler with bias added to the game's own LOD bias, for a scene drawn smaller than an upscaler shows it
+// (vk_temporal_lod_bias); one without mips or with a compare (vk_sampler_takes_bias) as it is.
+VkSampler vk_sampler_biased_by_id_locked(const dpool_ref *pool, int id, float bias);
+int vk_sampler_takes_bias(const samp_par *p);
 uint32_t vk_texture_slots_gen(void);
 // What vk_texture_by_id(id) returns can change only when this does: the slot is registered again, or a texture entry at
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it

@@ -10,9 +10,7 @@
 int vk_dlss_wanted(void);            // TEMPORAL = dlss or dlaa at start (the device may still lack DLSS)
 // DLSS_QUALITY for the scene size: "native" (DLAA; always with TEMPORAL=dlaa), "quality", "balanced", "performance"
 const char *vk_dlss_quality(void);
-void vk_dlss_started(int asked);     // vk_device.c: whether DLSS was asked for when the device was made
 int vk_dlss_available(void);         // Streamline runs DLSS on this device
-int vk_dlss_failed(void);            // asked for at start but not running (no RTX card, a DLL missing, Streamline failed)
 int vk_dlss_files_present(void);     // Streamline's DLLs and the player's nvngx_dlss.dll are in place
 int vk_dlss_offered(void);           // the menu offers DLSS: an NVIDIA GPU and the files in place
 // Where Streamline's DLLs are: TOTK_DLSS_DIR, else the streamline folder beside the executable. 0 when no path fits.
