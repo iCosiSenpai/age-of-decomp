@@ -73,6 +73,12 @@ class SaveModelTests(unittest.TestCase):
     def test_a_full_disk(self):
         self.scenario("full")
 
+    def test_a_refused_write_and_the_save_after_it(self):
+        self.scenario("torn", "1500")
+
+    def test_saves_that_failed_on_each_other(self):
+        self.scenario("chain")
+
     def test_a_window_closed_while_the_game_saves(self):
         self.scenario("closing", "1500")
 
@@ -224,6 +230,15 @@ class SaveDiskTests(unittest.TestCase):
         self.assertTrue(waits.is_file())
         self.assertEqual(self.found(), 1, "a file that could not be deleted took the place of the save that was put back")
 
+    @unittest.skipUnless(os.name == "nt", "only Windows lets a program have a file alone")
+    def test_a_file_a_program_has_alone_is_named_with_its_reason(self):
+        """The copies do not ask for a reason of their own: the log had an earlier failure's, or "completed successfully (0)"."""
+        self.run_game("save", 1)
+        with Held(self.profile / SAVE / "DATA.BIN", share=0):
+            out = self.run_game("look", code=70)
+        self.assertRegex(out, r"FATAL: fs: cannot make the save working copy \(opening DATA\.BIN: .+ \(32\)\)")   # in use
+        self.assertEqual(self.found(), 1)
+
     @unittest.skipUnless(os.name == "nt", "only Windows refuses to delete a file another program has open")
     def test_a_file_held_in_save_tx_does_not_end_the_start(self):
         self.run_game("save", 1)
@@ -235,6 +250,16 @@ class SaveDiskTests(unittest.TestCase):
             self.assertEqual(self.found(), 2)
         self.assertEqual(self.found(), 2)
         self.assertEqual([p.name for p in (self.profile / "save-tx").iterdir()], ["work"])
+
+    def test_every_failure_leaves_its_own_reason(self):
+        self.profile.mkdir()
+        found = dict(re.findall(r"^WHY (\w+\([^)]*\)) (\d+)$", self.run_game("why"), re.M))
+        missing, exists, not_empty = "1", "2", "3"   # platform.h PLAT_FS_*
+        self.assertEqual(found, {
+            "plat_fs_open(none, 0, NULL)": missing, "plat_fs_open(none, 1, NULL)": missing,
+            "plat_fs_create(file, NULL)": exists, "plat_fs_mkdir(folder)": exists, "plat_fs_rmdir(folder)": not_empty,
+            "plat_fs_unlink(none)": missing, "plat_fs_rename(file, folder, 0)": exists, "plat_fs_link(none, file)": missing,
+            "plat_fs_list(none, listed, NULL)": missing})
 
     def test_a_save_that_cannot_be_written_is_made_at_the_end(self):
         """Nothing new can be made in save-tx (a file stands where each staging copy would go), as on a full disk."""
@@ -321,6 +346,31 @@ echo "== with room again"
         self.assertIn("there is no room for the save's working copy", full)
         self.assertIn("ENDED 70", full)
         self.assertRegex(room, r"(?m)^FOUND 2$")
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("unshare"), "a small file system of its own needs Linux")
+    def test_a_disk_with_no_room_for_another_file(self):
+        """There is room for one more name: the folder of the commit's copy, and then not the file in it."""
+        script = """
+set -e
+mount -t tmpfs -o size=20m,nr_inodes=60 tmpfs "$1"
+"$2" save "$1/p" 1 >/dev/null
+i=0; while (: > "$1/filler$i") 2>/dev/null; do i=$((i + 1)); done
+rm "$1/filler0"
+"$2" play "$1/p" 2 <<END
+wait 3000
+close
+END
+rm "$1"/filler*
+"$2" look "$1/p"
+"""
+        self.profile.mkdir()
+        r = subprocess.run(["unshare", "-Urm", "bash", "-c", script, "bash", str(self.profile), str(self.exe)], capture_output=True,
+                           text=True, timeout=60)
+        if "Operation not permitted" in r.stderr or "unshare failed" in r.stderr:
+            self.skipTest("no user namespaces here")
+        self.assertIn("save commit FAILED (creating DATA.BIN: No space left on device (28)), try 1 ", r.stdout)
+        self.assertIn("NOTICE The game could not save: the disk is full.", r.stdout)
+        self.assertRegex(r.stdout, r"(?m)^FOUND 2$")
 
 
 if __name__ == "__main__":

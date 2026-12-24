@@ -7,6 +7,7 @@
 //   save_disk_fixture play <profile> <n>...  the same, without closing: the process ends after what a line on stdin says
 //   save_disk_fixture loop <profile> <n>     saves n, n+1, ... until it is killed; "DISK <n>": that one is on the disk
 //   save_disk_fixture fatal <profile> <n>    saves n; the game ends on an error right after its Commit
+//   save_disk_fixture why <folder>           the reason plat_fs_why gives after each call that fails, "WHY <call> <n>"
 //   save_disk_fixture claim <folder>         prints whether the folder is this process's, and waits for stdin to end
 #include <stdarg.h>
 
@@ -144,6 +145,27 @@ static void game_save(int n) {   // as main+1e5e020: nothing is done about an an
     if (!r) commit("save");
 }
 
+// Each call fails after one that failed for another reason, and nobody asks for its own: fs_host.c's copies do so.
+static int listed(const char *name, int kind, uint64_t size, void *ctx) { return (void)name, (void)kind, (void)size, (void)ctx, 1; }
+static void whys(const char *dir) {
+    char file[1100], folder[1100], none[1100], in[1110], text[600];
+    snprintf(file, sizeof file, "%s/file", dir), snprintf(folder, sizeof folder, "%s/folder", dir);
+    snprintf(none, sizeof none, "%s/none", dir), snprintf(in, sizeof in, "%s/x", folder);
+    PlatFile *f = plat_fs_create(file, NULL);
+    if (f) plat_file_close(f);
+    plat_fs_mkdir(folder), plat_fs_mkdir(in);
+#define WHY(call, before) (before, call, printf("WHY %s %d\n", #call, plat_fs_why(text, sizeof text)))
+    WHY(plat_fs_open(none, 0, NULL), plat_fs_mkdir(folder));
+    WHY(plat_fs_open(none, 1, NULL), plat_fs_mkdir(folder));
+    WHY(plat_fs_create(file, NULL), plat_fs_unlink(none));
+    WHY(plat_fs_mkdir(folder), plat_fs_unlink(none));
+    WHY(plat_fs_rmdir(folder), plat_fs_unlink(none));
+    WHY(plat_fs_unlink(none), plat_fs_mkdir(folder));
+    WHY(plat_fs_rename(file, folder, 0), plat_fs_unlink(none));
+    WHY(plat_fs_link(none, file), plat_fs_rmdir(folder));
+    WHY(plat_fs_list(none, listed, NULL), plat_fs_mkdir(folder));
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "";
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -154,6 +176,7 @@ int main(int argc, char **argv) {
         while (getchar() != EOF) printf("CLAIM %d\n", plat_folder_claim(argv[2]));
         return 0;
     }
+    if (!strcmp(mode, "why")) return whys(argv[2]), 0;
     config.profile = argv[2];
     static const uint64_t user[2] = {0x2222, 0x1111};
     if (mount_save("save", user)) return 3;

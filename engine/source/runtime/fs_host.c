@@ -182,6 +182,8 @@ static int remove_tree(const char *path) {
 static char tx_root[1100], backup_root[1100], new_root[1100], old_root[1100];
 static char ready_root[1100];   // the newest finished commit not swapped in, empty when none
 static unsigned ready_seq;      // the highest ready-<n> this run made or found
+static int work_chain;          // ready_root is a working copy whose note names another one as the save before it: that
+                                // one stays (work_recover)
 static PlatMutex tx_lock = PLAT_MUTEX_INIT;   // taken before lock, never inside it
 static int save_mounts;                  // M_SAVE mounts: the working copy exists while this is above 0
 static uint8_t copy_buf[2][COPY_CHUNK];  // tx_lock held, or the start's one thread
@@ -236,7 +238,7 @@ static int tx_place(char *root, const char *base) {
     for (int i = 1; i < 10; i++) {
         if (i == 1) snprintf(root, 1100, "%s/%s", tx_root, base);
         else snprintf(root, 1100, "%s/%s-%d", tx_root, base, i);
-        if (!strcmp(root, ready_root)) continue;   // work_recover's
+        if (!strcmp(root, ready_root) || (work_chain && !strncmp(base, "work", 4) && exists(root))) continue;
         if (!drop_dir(root, i == 1 ? DROP_TRIES : 1)) {
             fail.reason = 0;
             return 1;
@@ -533,11 +535,11 @@ static void note_drop(const char *dir) {
     if (exists(p)) plat_fs_unlink(p);
 }
 
-static void note_write(const char *dir, const char *base) {
+static int note_write(const char *dir, const char *base) {   // 1 when it is on the disk
     char p[1110], text[160];
     Note n;
     note_path(dir, p);
-    if (!tree_digest(dir, n.tree) || !tree_digest(base, n.base)) return;   // unreadable now: judged by its time later
+    if (!tree_digest(dir, n.tree) || !tree_digest(base, n.base)) return 0;   // unreadable now: judged by its time later
     int at = 0;
     const uint8_t *d[2] = {n.tree, n.base};
     for (int k = 0; k < 2; k++) {
@@ -545,7 +547,9 @@ static void note_write(const char *dir, const char *base) {
         for (int i = 0; i < 32; i++) at += snprintf(text + at, sizeof text - (size_t)at, "%02x", d[k][i]);
     }
     text[at++] = '\n';
-    if (!plat_file_write_atomic(p, text, (size_t)at)) rt_log("fs: cannot write %s", p);
+    if (plat_file_write_atomic(p, text, (size_t)at)) return 1;
+    rt_log("fs: cannot write %s", p);
+    return 0;
 }
 
 static int note_read(const char *dir, Note *n) {
@@ -648,7 +652,8 @@ static int swap_in(void) {
         note_write(ready_root, committed_save());
         return -1;
     }
-    rotate_backup();   // an old left by a failed (5): (3) needs its name
+    if (committed_save() == old_root) drop_dir(save_root, DROP_TRIES);   // a run ended right after (3): old is the save
+    else rotate_backup();   // an old left by a failed (5): (3) needs its name
     if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
         char why[512];
         plat_fs_busy_reason(save_root, why, sizeof why);
@@ -730,19 +735,38 @@ static void ready_scan(void) {
 }
 
 // A working copy with a note is the game's last Commit, when both it and the newest save still are what the note says:
-// it becomes the next ready-<n>, or is the newest save where it is while a program holds a file in it.
+// it becomes the next ready-<n>, or is the newest save where it is while a program holds a file in it. The run after
+// that one may have left another, made on this very save: so again until none fits. When both are held where they are,
+// the later one's note is written anew to name the committed save, and only then may the one between go. Two that fit
+// at once (a start that ended right there): the later one.
 static void work_recover(void) {
     Note was, is;
     Listing l;
     int taken = 0;
     list_dir(tx_root, &l);
-    for (int i = 0; i < l.n && !taken; i++) {
-        if (l.e[i].kind != PLAT_FS_DIR || strncmp(l.e[i].name, "work", 4)) continue;
-        snprintf(work_root, sizeof work_root, "%s/%s", tx_root, l.e[i].name);
-        taken = note_read(work_root, &was) && save_holds_a_file(work_root) && tree_digest(work_root, is.tree) &&
-                tree_digest(*ready_root ? ready_root : committed_save(), is.base) &&
-                !memcmp(is.tree, was.tree, 32) && !memcmp(is.base, was.base, 32);
-        if (taken && work_make_ready()) snprintf(ready_root, sizeof ready_root, "%s", work_root);
+    for (;;) {
+        int best = -1;
+        uint64_t latest = 0;
+        for (int i = 0; i < l.n; i++) {
+            if (l.e[i].kind != PLAT_FS_DIR || strncmp(l.e[i].name, "work", 4)) continue;
+            uint64_t t = 0;
+            snprintf(work_root, sizeof work_root, "%s/%s", tx_root, l.e[i].name);
+            if (!note_read(work_root, &was) || !save_holds_a_file(work_root) || !tree_digest(work_root, is.tree) ||
+                !tree_digest(*ready_root ? ready_root : committed_save(), is.base) || memcmp(is.tree, was.tree, 32) ||
+                memcmp(is.base, was.base, 32))
+                continue;
+            tree_time(work_root, &t);
+            if (best < 0 || t > latest) best = i, latest = t;
+        }
+        if (best < 0) break;
+        snprintf(work_root, sizeof work_root, "%s/%s", tx_root, l.e[best].name);
+        int on_work = *ready_root && !ready_number(strrchr(ready_root, '/') + 1);
+        if (work_make_ready()) {
+            snprintf(ready_root, sizeof ready_root, "%s", work_root);
+            work_chain = on_work && !note_write(ready_root, committed_save());
+        } else work_chain = 0;
+        l.e[best].kind = PLAT_FS_MISSING;   // each once
+        taken = 1;
     }
     listing_free(l.e, l.n);
     if (taken) rt_log("fs: the last run could not write its last Commit; its working copy is the save now");
@@ -758,7 +782,8 @@ static int tx_clean(void) {
         const char *name = l.e[i].name;
         size_t len = strlen(name);
         char *p = join(tx_root, name);
-        if (l.e[i].kind == PLAT_FS_FILE && len > 4 && !strcmp(name + len - 4, ".tmp")) plat_fs_unlink(p);
+        if (work_chain && !strncmp(name, "work", 4)) work = 1;
+        else if (l.e[i].kind == PLAT_FS_FILE && len > 4 && !strcmp(name + len - 4, ".tmp")) plat_fs_unlink(p);
         else if (l.e[i].kind == PLAT_FS_FILE && len > 4 && !strcmp(name + len - 4, ".txt")) {
             char *dir = strdup(p);
             need(dir != NULL, "path allocation");
@@ -787,7 +812,7 @@ static void save_recover(void) {
         drop_dir(save_root, DROP_TRIES);
         if (move_dir(old_root, save_root, MOVE_TRIES))
             did = "the committed save stays in save-tx/old, where a program holds a file in it; the game loads it from there";
-    } else if (exists(old_root)) {
+    } else if (exists(old_root) && committed_save() != old_root) {   // else swap_in goes on where that run ended
         did = "moved the save an interrupted commit replaced to save-backup";
         rotate_backup();
     }
@@ -882,6 +907,7 @@ static volatile int32_t commit_pending;
 static volatile int32_t commit_tid;    // the thread that runs the commit, 0 none
 static volatile int32_t commit_lost;   // the game's last Commit is not on the disk
 static volatile int32_t work_torn;     // a write into the working copy failed (write_refused): it is no save
+static volatile int32_t torn_tid;      // the thread whose write that was
 static int32_t work_gone;              // pend_lock: at the end the working copy became the save. A file the game has open
                                        // in it is one of the save's then (Linux renames it all the same)
 static int32_t commit_no, save_changes, lost_changes;   // pend_lock: the game's Commits and changes so far, and those the
@@ -1120,7 +1146,10 @@ static int component_ok(const char *c, size_t n) {
     return 1;
 }
 
-// "name:/a/b" -> host path; 0 on success; *kind = the mount's kind (M_SAVE ...) when kind is given.
+static void work_heal(void);
+
+// "name:/a/b" -> host path; 0 on success; *kind = the mount's kind (M_SAVE ...) when kind is given. Every call of the
+// game that names a file of its save comes through here, so none of them sees a working copy with a torn file in it.
 static uint32_t host_path_kind(const char *path, char *out, size_t cap, int *kind) {
     if (!path) return FS_R_INVALID_PATH;
     const char *colon = strchr(path, ':');
@@ -1136,6 +1165,7 @@ static uint32_t host_path_kind(const char *path, char *out, size_t cap, int *kin
         }
     plat_mutex_unlock_shared(&lock);
     if (k == M_FREE) return FS_R_PATH_NOT_FOUND;
+    if (k == M_SAVE) work_heal();
     if (kind) *kind = k;
     const char *rest = colon + 1;
     for (const char *q = rest + 1; *q;) {
@@ -1398,18 +1428,24 @@ static int64_t host_read_at(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
 
 // The working copy after a write that failed (write_refused), once the game has closed its files: the newest save
 // again. Better no game than one that takes half a file for its save, or finds none and begins anew over the player's.
+// One thread makes it, the others wait here until it is whole.
 static void work_heal(void) {
-    if (!plat_cas32(&work_torn, 0, 0) || plat_cas32(&save_writers, 0, 0)) return;
+    if (!plat_cas32(&work_torn, 0, 0)) return;
+    if ((uint32_t)plat_cas32(&torn_tid, 0, 0) != plat_thread_id())   // the thread that wrote closes its files next
+        for (int i = 0; i < 60 && plat_cas32(&save_writers, 0, 0) && plat_cas32(&work_torn, 0, 0); i++) plat_sleep_ms(50);
     int n = 0, linked = 0;
     uint64_t bytes = 0;
     plat_mutex_lock(&tx_lock);
+    if (!plat_cas32(&work_torn, 0, 0) || plat_cas32(&save_writers, 0, 0)) {
+        plat_mutex_unlock(&tx_lock);
+        return;
+    }
     fail.reason = 0;
     int bad = drop_dir(work_root, MOVE_TRIES) || copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes);
+    if (!bad) plat_xchg32(&save_dirty, 0), plat_xchg32(&work_torn, 0);
     plat_mutex_unlock(&tx_lock);
     if (bad) rt_fatal("fs: the save's working copy cannot be written (%s); the last save is whole on the disk", fail.text);
     rt_log("fs: the working copy is the newest save again (%d files)", n);
-    plat_xchg32(&save_dirty, 0);
-    plat_xchg32(&work_torn, 0);
 }
 
 // A file of the save that is there and cannot be opened. The game takes that for no save (main+1e5e3d4) and would begin
@@ -1437,7 +1473,6 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
     int kind = M_FREE;
     uint32_t r = host_path_kind(path, p, sizeof p, &kind);
     if (r) return r;
-    if (kind == M_SAVE) work_heal();
     if (plat_fs_kind(p) != PLAT_FS_FILE) return FS_R_PATH_NOT_FOUND;
     if (kind == M_SAVE_RO && (mode & FS_OPEN_WRITE)) return FS_R_UNSUPPORTED_OPEN;
     int save_writer = kind == M_SAVE && (mode & FS_OPEN_WRITE);
@@ -1502,6 +1537,7 @@ static int write_refused(int save) {
     int room = save && reason == PLAT_FS_FULL && make_room();
     if (!room && save) {
         rt_log("fs: writing the game's save files FAILED (%s); the save before it is whole on the disk", why);
+        plat_xchg32(&torn_tid, (int32_t)plat_thread_id());
         plat_xchg32(&work_torn, 1);
         if (!lost_tries++) lost_ns = plat_now_ns();
         save_tell(reason);
@@ -1592,14 +1628,16 @@ static uint32_t create_file(const char *path, int64_t size) {
     int err = 0;
     for (int roomed = 0;; roomed = 1) {
         PlatFile *f = plat_fs_create(p, &err);
-        if (!f) return fs_result(err);
-        err = size ? plat_file_set_size(f, (uint64_t)size) : 0;
-        plat_file_close(f);
-        if (!err) return 0;
-        plat_fs_unlink(p);   // half a file would be taken for the save at the next try
+        if (!f && (err == PLAT_FS_EXISTS || err == PLAT_FS_NOT_FOUND)) return fs_result(err);
+        if (f) {
+            err = size ? plat_file_set_size(f, (uint64_t)size) : 0;
+            plat_file_close(f);
+            if (!err) return 0;
+        }
         plat_mutex_lock(&tx_lock);
         fail.reason = 0;
-        failed("making room for", p);
+        failed(f ? "making room for" : "creating", p);
+        if (f) plat_fs_unlink(p);   // half a file would be taken for the save at the next try
         int room = !roomed && err == PLAT_FS_FULL && make_room();
         if (!room && !strncmp(p, work_root, strlen(work_root))) {
             rt_log("fs: making the game's save file FAILED (%s)", fail.text);

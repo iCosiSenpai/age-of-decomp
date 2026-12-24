@@ -1103,12 +1103,12 @@ static int after_call(uint64_t a) {
 
 // The stack is read, not unwound (that is for a thread itself to do, and not in a signal handler): every return address
 // in its first 32 KiB, so one a function has left behind may be among them.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
     DIR *dir = opendir("/proc/self/task");
     if (!dir) return 0;
     int n = 0, self = (int)syscall(SYS_gettid);
     for (struct dirent *e; (e = readdir(dir));) {
-        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
         static uint64_t stack[512];
         int tid = atoi(e->d_name);
         if (tid <= 0 || tid == self) continue;
@@ -1135,6 +1135,20 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         n++;
     }
     closedir(dir);
+    return n;
+}
+
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables. So one after the other. One that ends in a crash never gives it back: after 5 s the other goes without. The
+// crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
     return n;
 }
 
@@ -1289,7 +1303,7 @@ int plat_fs_unlink(const char *path) { return unlink(path) ? fs_err(errno) : PLA
 int plat_fs_rename(const char *from, const char *to, int durable) {
     if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) {
         if (errno != EINVAL && errno != ENOSYS) return fs_err(errno);
-        if (plat_fs_kind(to) != PLAT_FS_MISSING) return PLAT_FS_EXISTS;
+        if (plat_fs_kind(to) != PLAT_FS_MISSING) return fs_err(EEXIST);
         if (rename(from, to)) return fs_err(errno);
     }
     if (durable) {
@@ -1334,6 +1348,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
     return PLAT_FS_OK;
 }
 
+static PlatFile *fs_opened(int fd, int *err) {
+    if (fd >= 0) return (PlatFile *)(intptr_t)(fd + 1);
+    int e = fs_err(errno);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
+}
+
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
     struct stat st;
     int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
@@ -1341,14 +1362,12 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
         close(fd);
         fd = -1, errno = ENOENT;
     }
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 PlatFile *plat_fs_create(const char *path, int *err) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {

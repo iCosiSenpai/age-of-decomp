@@ -877,6 +877,7 @@ static void NTAPI on_thread(PVOID image, DWORD why, PVOID reserved) {
         c.module = module, c.rip = frames[i], c.offset = frames[i] - base;
     }
     c.stack = stack_text(frames, n);
+    c.outside = !c.module;   // Windows' own thread: Ctrl+C, Ctrl+Break, the console closed
     crash_fn(&c);
 }
 __attribute__((section(".CRT$XLE"), used)) static const PIMAGE_TLS_CALLBACK on_thread_entry = on_thread;   // the loader's
@@ -914,7 +915,7 @@ static void invalid_parameter(const wchar_t *expr, const wchar_t *func, const wc
 // While a thread is suspended nothing here may take a lock it could hold (the heap's, the C runtime's): only its
 // context is read and its stack unwound, into memory that exists already. Names and the callback come after it runs
 // again.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
@@ -925,7 +926,7 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE,
                               te.th32ThreadID);
         if (!h) continue;
-        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
         static CONTEXT ctx;
         memset(&t, 0, sizeof t);
         t.id = te.th32ThreadID;
@@ -961,6 +962,20 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         n++;
     }
     CloseHandle(snap);
+    return n;
+}
+
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables, and each could suspend the other for ever. So one after the other. One that ends in a crash never gives it
+// back: after 5 s the other goes without. The crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
     return n;
 }
 
@@ -1267,19 +1282,19 @@ int plat_fs_kind(const char *path) {
 
 int plat_fs_mkdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateDirectoryW(w, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_rmdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return RemoveDirectoryW(w) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_unlink(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
         SetFileAttributesW(w, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
@@ -1288,13 +1303,13 @@ int plat_fs_unlink(const char *path) {
 
 int plat_fs_rename(const char *from, const char *to, int durable) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return MoveFileExW(a, b, durable ? MOVEFILE_WRITE_THROUGH : 0) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_link(const char *existing, const char *path) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateHardLinkW(b, a, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
@@ -1410,7 +1425,7 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
 
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
     wchar_t wd[WPATH], pat[WPATH + 4];
-    if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(dir, wd, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     swprintf(pat, WPATH + 4, L"%ls\\*", wd);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -1430,16 +1445,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
 
 static PlatFile *fs_open(const char *path, DWORD access, DWORD share, DWORD how, int *err) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) {
-        if (err) *err = PLAT_FS_ERROR;
-        return NULL;
-    }
-    HANDLE h = CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        if (err) *err = fs_err(GetLastError());
-        return NULL;
-    }
-    return (PlatFile *)h;
+    int ok = widen(path, w, WPATH);
+    HANDLE h = ok ? CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL)
+                  : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) return (PlatFile *)h;
+    int e = fs_err(ok ? GetLastError() : ERROR_FILENAME_EXCED_RANGE);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
 }
 
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
