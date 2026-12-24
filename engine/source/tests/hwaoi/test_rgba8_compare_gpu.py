@@ -73,7 +73,7 @@ VkCommandBuffer vk_upload_begin(void){
     VK(vkBeginCommandBuffer(upload_cb,&bi));return upload_cb;
 }
 VkResult vk_mem_refused(VkResult r){return r;}
-void *vk_staging(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation){
+void *vk_staging_try(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation){
     REQUIRE(size<=4096 && !allocation);*buffer=stage_buffer;return stage_mapping;
 }
 void vk_upload_end(void){
