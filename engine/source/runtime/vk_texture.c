@@ -47,6 +47,7 @@ typedef struct Tex {
     uint32_t wgen;                // page generation of the last upload check
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
+    uint8_t owed;                 // an upload was put off (upload) and is still to be made
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
     int last_ch;                  // last vk_mem_changed result of make_fresh: 1 written, 0 clean, -1 not tracked
     struct Tex *next_at;          // other entries at the same storage address
@@ -685,6 +686,7 @@ static int upload(Tex *e) {
         free(ar);
         free(rg);
         e->wgen = 0;   // uploaded before: every page counts as written since
+        e->owed = 1;
         tex_gen_bump(e->key.addr);   // what a draw now remembers of this slot and its check holds no longer than the draw
         return 0;
     }
@@ -768,7 +770,7 @@ static int upload(Tex *e) {
         n_uploads++, perf_count(PERF_CNT_TEX_UP);
     }
     e->wt_n = 0;
-    e->uploaded = 1;
+    e->uploaded = 1, e->owed = 0;
     e->n_up++;
     perf_end(PERF_TEX, p0);
     return 1;
@@ -1011,9 +1013,11 @@ void vk_texture_gpu_written(const tex_t *t) {
     lock();
     Tex *e = entry_of(t);
     if (e) {
-        // A partial render keeps what the storage held before. Where that upload was put off the command runs again: the
-        // texture is not the GPU's yet, or its storage would never be read.
-        if (!make_fresh(e) && !e->uploaded) {
+        // A partial render keeps what the storage held before. Where that upload was put off when the command looked the
+        // target up, the command was left out and runs again: the texture is not the GPU's yet, or its storage would never
+        // be read. One that was looked up with its bytes in place has the pass's draws in it and is the GPU's.
+        int owed = e->owed;
+        if (!make_fresh(e) && (owed || !e->uploaded)) {
             unlock();
             return;
         }
