@@ -821,17 +821,29 @@ int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name,
 // Write watch: a userfaultfd in asynchronous write-protect mode (Linux 6.7) over the watched reservations. The kernel
 // clears a page's protection on the first write without a round trip to us, and PAGEMAP_SCAN lists the pages whose
 // protection was cleared and protects them again. Without it (an older kernel), plat_mem_written reports the ranges as
-// untracked and the back end uploads them in full.
+// untracked and plat_mem_watch says so: the back end imports the game's memory then, since a copy of its own could only
+// be kept up to date by copying all of it for every submission.
 
 #define PG 4096ull
 #define PS_LIMIT (1ull << 39)
 enum { PS_FREE, PS_RESERVED, PS_NONE, PS_READ, PS_RW };   // PS_NONE.. are committed: PLAT_PROT_* + PS_NONE
 static uint8_t *pstate;
 static int ww_fd = -1, pm_fd = -1;   // userfaultfd and /proc/self/pagemap; -1 when write watch is unavailable
+static int ww_state = -1;            // PLAT_WATCH_*, -1 before the first watched reservation
 static PlatMutex vm_lock = PLAT_MUTEX_INIT;
 
 static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
     if (addr < PS_LIMIT) memset(pstate + addr / PG, v, (size_t)((n + PG - 1) / PG));
+}
+
+// Written memory cannot be tracked: what the system refused, and whether a newer kernel would do it.
+static void ww_none(const char *what, int error) {
+    struct utsname u = {0};
+    int major = 0, minor = 0;
+    uname(&u);
+    sscanf(u.release, "%d.%d", &major, &minor);
+    ww_state = major < 6 || (major == 6 && minor < 7) ? PLAT_WATCH_OLD : PLAT_WATCH_REFUSED;
+    fprintf(stderr, "platform: no %s (%s; Linux %s): written memory is not tracked\n", what, strerror(error), u.release);
 }
 
 static void ww_open(void) {
@@ -839,18 +851,21 @@ static void ww_open(void) {
     struct uffdio_api api = {.api = UFFD_API,
                              .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED};
     if (fd < 0 || ioctl(fd, UFFDIO_API, &api)) {
-        fprintf(stderr, "platform: no asynchronous userfaultfd write protection (%s): written memory is not tracked\n",
-                strerror(errno));
+        ww_none("asynchronous userfaultfd write protection", errno);
         if (fd >= 0) close(fd);
         return;
     }
     pm_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     if (pm_fd < 0) {
+        ww_none("/proc/self/pagemap", errno);
         close(fd);
         return;
     }
     ww_fd = fd;
+    ww_state = PLAT_WATCH_ON;
 }
+
+int plat_mem_watch(void) { return ww_state < 0 ? PLAT_WATCH_ON : ww_state; }
 
 int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
     plat_mutex_lock(&vm_lock);
@@ -858,7 +873,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         void *p = mmap(NULL, PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         pstate = p == MAP_FAILED ? NULL : p;
     }
-    if (watch && ww_fd < 0 && pm_fd < 0) ww_open();
+    if (watch && ww_state < 0) ww_open();
     void *p = pstate && addr + n <= PS_LIMIT
                   ? mmap((void *)(uintptr_t)addr, n, PROT_NONE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
@@ -871,9 +886,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         // tracked per 4 KiB page, as on Windows.
         if (watch) madvise(p, n, MADV_NOHUGEPAGE);
         struct uffdio_register reg = {.range = {addr, n}, .mode = UFFDIO_REGISTER_MODE_WP};
-        if (watch && ww_fd >= 0 && ioctl(ww_fd, UFFDIO_REGISTER, &reg))
-            fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
-                    (unsigned long long)n, strerror(errno));
+        if (watch && ww_fd >= 0 && ioctl(ww_fd, UFFDIO_REGISTER, &reg)) ww_none("write watch over the game's memory", errno);
     }
     plat_mutex_unlock(&vm_lock);
     return ok;

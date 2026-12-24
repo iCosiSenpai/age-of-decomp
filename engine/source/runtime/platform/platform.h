@@ -198,6 +198,10 @@ uint64_t plat_mem_writable(uint64_t addr, uint64_t n);
 // The pages of a watched reservation written since the last reset, up to max page addresses into pages, in address
 // order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
+// Whether plat_mem_written can answer at all, once something is reserved with watch: PLAT_WATCH_OLD a Linux kernel before
+// 6.7 cannot, PLAT_WATCH_REFUSED a newer one does not let this process.
+enum { PLAT_WATCH_ON, PLAT_WATCH_OLD, PLAT_WATCH_REFUSED };
+int plat_mem_watch(void);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));

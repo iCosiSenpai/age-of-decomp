@@ -353,13 +353,15 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
+            // Before the collection, which takes the upload lock: a thread that holds it and was refused memory waits here
+            // for the callbacks above (vk_memory.c stage_settle), and nobody waits for what the collection frees.
+            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
+            plat_cond_broadcast(&cv_done);
             plat_mutex_unlock(&st_lock);
             uint64_t diagnostic_start = sync_diagnostics ? kern_now_ns() : 0;
             vk_mem_collect();
             if (diagnostic_start) __atomic_fetch_add(&collection_ns, kern_now_ns() - diagnostic_start, __ATOMIC_RELAXED);
             plat_mutex_lock(&st_lock);
-            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
-            plat_cond_broadcast(&cv_done);
         }
     }
     plat_mutex_unlock(&st_lock);

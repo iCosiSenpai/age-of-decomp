@@ -34,13 +34,15 @@ def source():
 #include "vk_exec.h"
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 #define LARGE (UINT64_C(16)<<20)
-enum {MS_ON=1};
+enum {MS_NONE,MS_ON};
+static uint32_t spend_part=1;
 // Private pool layout is irrelevant to this CPU fixture: only the production
 // functions' named fields are used. No real pool is cast to this test type.
 typedef struct PoolRec {
  uint64_t storage_serial,lo,size,import_lo,import_hi;
  unsigned mstate;VkBuffer mbuf,buf;unsigned char partial;
  uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
+ uint32_t imp_part;
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 static unsigned stale_calls;   // a partial mirror's write through the imported buffer (none in these cases)

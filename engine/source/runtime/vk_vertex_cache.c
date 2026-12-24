@@ -16,6 +16,8 @@ typedef struct {
     uint32_t cpu_generation;
     VkBuffer source, buffer;
     VmaAllocation allocation;
+    const void *pool;          // of the source, and where in it the source is
+    uint64_t pool_offset;
 } VertexEntry;
 static VertexEntry entries[VERTEX_ENTRIES];
 static VkDescriptorBufferInfo prepared[17];
@@ -37,10 +39,15 @@ void vk_vertex_cache_buffer_written(const VkMemSpan *span,uint64_t size) {
     // Compare resolved buffer offsets, not guest virtual addresses: aliases of
     // the same imported storage must invalidate each other too. Bind-time
     // marking precedes compute dispatch; snapshots are taken only for draws.
+    // Within one pool its own offsets: an import in overlapping parts (GitHub
+    // #94) has two buffers for the same bytes.
+    uint64_t at=span->pool ? vk_mem_pool_offset(span) : 0;
     for(unsigned i=0;i<VERTEX_ENTRIES;i++){
         VertexEntry *e=&entries[i];
-        if(e->buffer && e->source==span->buffer && e->source_offset<span->offset+size &&
+        if(!e->buffer)continue;
+        if(e->source==span->buffer && e->source_offset<span->offset+size &&
             span->offset<e->source_offset+e->size)e->gpu_epoch=0;
+        if(e->pool==span->pool && e->pool && e->pool_offset<at+size && at<e->pool_offset+e->size)e->gpu_epoch=0;
     }
 }
 uint64_t vk_vertex_cache_generation(void) { return generation; }
@@ -109,6 +116,7 @@ int vk_vertex_cache_prepare(VkExec *ex,uint32_t streams) {
             backing.mirror_state==VK_MEM_INSPECT_MIRROR_ON || !backing.storage_serial)continue;
         if(vk_texture_cpu_stale(address,n))continue; // a texture's newer image is not represented by this buffer
         VertexEntry *e=entry_for(address,n,backing.storage_serial,span.buffer,span.offset);if(!e)continue;
+        e->pool=span.pool;e->pool_offset=vk_mem_pool_offset(&span);
         uint64_t epoch=__atomic_load_n(&gpu_epoch,__ATOMIC_RELAXED);
         uint32_t now=e->cpu_generation;
         int changed=e->checked_fence!=ex->fence ? vk_mem_changed(address,n,e->cpu_generation,&now) : 0;
