@@ -448,6 +448,7 @@ typedef struct {
     uint8_t fb_usage;              // created with ATTACHMENT_FEEDBACK_LOOP usage (VK_FEEDBACK_LAYOUT, attachable images)
     uint8_t fb_learned;            // a draw sampled it while it was a written attachment of the open pass: its passes
                                    // attach it in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT (vk_exec.c vk_exec_pass_begin)
+    uint64_t drawn;                // the presented frame (gfx_counters.frames + 1) a pass first drew into it; 0: none yet
 } VkTexImage;
 // A sampled view of an image of format `from` may read it as `to`: the pairs the game was seen to ask for (HWAoI scene-23
 // pass 0475/0476 samples sRGB storage as linear; material draws ask the reverse for RGBA8, BC1 RGBA, BC3 and BC7). Each
@@ -660,6 +661,9 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // GitHub #64's test switches (vk_pipeline.c, chosen in vk_exec_draw.c compute_ready from CS_TEST / CS_TEST_MODE).
 enum { VK_CS_TEST_NOOPT = 1, VK_CS_TEST_RECONVERGE = 2, VK_CS_TEST_SKIP = 4 };
 VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info);
+// info: what a lookup returned without a pipeline. 1: the driver had no memory for it and it is made again later
+// (vk_pipeline.c pipe_built); when a whole mirror's memory is on its way, the command being replayed runs again with it.
+int vk_pipeline_no_memory(const VkPipeInfo *info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay

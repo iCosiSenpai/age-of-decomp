@@ -32,6 +32,7 @@ static VkPhysicalDeviceMemoryProperties memory;
 static VkDevice device;
 static VkBuffer destination;
 static unsigned char *destination_map;
+static int no_memory;   // vk_exec_draw.c scratch: never here
 void rt_fatal(const char *fmt,...){va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);exit(73);}
 static uint8_t *scratch(VkExec *ex,uint64_t size,VkBuffer *buffer,VkDeviceSize *offset){
  CHECK(ex && size<=65536);*buffer=destination;*offset=OFF;return destination_map+OFF;

@@ -38,6 +38,8 @@ VkCtx *vk_ctx(void){return &context;}
 void rt_fatal(const char *fmt,...){va_list a;va_start(a,fmt);vfprintf(stderr,fmt,a);va_end(a);fputc('\n',stderr);fflush(stderr);fixture_exit(73);}
 void rt_log(const char *fmt,...){va_list a;va_start(a,fmt);vprintf(fmt,a);va_end(a);putchar('\n');fflush(stdout);}
 VkResult vk_mem_refused(VkResult r){return r;}
+__attribute__((unused)) static int refuse,back_wanted;   // allocations the driver refuses from here on; a whole mirror's memory comes back
+int vk_mem_back_wanted(void){return back_wanted;}
 void plat_mutex_lock(PlatMutex *m){(void)m;}
 void plat_mutex_unlock(PlatMutex *m){(void)m;}
 typedef struct {VkDeviceMemory memory;void *map;} Allocation;
@@ -49,6 +51,7 @@ static uint32_t type_for(uint32_t bits,VkMemoryPropertyFlags flags){
 }
 VkResult vmaCreateBuffer(VmaAllocator allocator,const VkBufferCreateInfo *bi,const VmaAllocationCreateInfo *ai,
  VkBuffer *b,VmaAllocation *allocation,VmaAllocationInfo *info){
+ if(refuse){refuse--;return VK_ERROR_OUT_OF_DEVICE_MEMORY;}
  (void)allocator;VK(vkCreateBuffer(context.device,bi,NULL,b));VkMemoryRequirements r;vkGetBufferMemoryRequirements(context.device,*b,&r);
  Allocation *a=calloc(1,sizeof *a);CHECK(a);VkMemoryAllocateInfo mi={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
   .allocationSize=r.size,.memoryTypeIndex=type_for(r.memoryTypeBits,ai->requiredFlags)};
@@ -78,6 +81,8 @@ int vk_crumbs_draws(void){return 0;}   // vk_crumbs.c: draws unmarked, DRAW_CRUM
 uint32_t vk_crumbs_last_draw(void){return 0;}
 #ifndef QUAD_RECORDER_TEST
 static int warmed;   // vk_quad_warm's thread, run here where it is started
+static uint64_t fixture_now;
+uint64_t plat_now_ns(void){return fixture_now;}
 PlatThread *plat_thread_new(PlatThreadFn fn,void *arg,const char *name){(void)name;fn(arg);warmed++;return (PlatThread *)&warmed;}
 void plat_thread_join(PlatThread *t){CHECK(t==(PlatThread *)&warmed && warmed==1);warmed=0;}
 void rec_crumb(VkCommandBuffer cb,int kind,uint64_t n){(void)cb;(void)kind;(void)n;}
@@ -152,6 +157,14 @@ int main(int argc,char **argv){
   {8,0,0xffffffffu,0xffffffffu},{1048576,1,31,17},{20,2,123,41}};
  unsigned checks=0;
 #ifndef QUAD_RECORDER_TEST
+ // No memory for the indices, early and at a draw: not for the session, and not once a draw either.
+ refuse=2;CHECK(!quad_init(1) && refuse==1);
+ for(int i=0;i<100;i++)CHECK(!quad_init(0) && refuse==1);
+ fixture_now=1000000000;CHECK(!quad_init(0) && !refuse);
+ fixture_now=2000000000;CHECK(quad_init(0) && Q.indices);
+ quad_unmake(&context);refuse=1;back_wanted=1;CHECK(!quad_init(0) && !refuse);   // the draw runs again with a mirror's memory
+ back_wanted=0;CHECK(quad_init(0) && Q.indices);
+ quad_unmake(&context);
  // Started with the run's first drawing (GitHub #99): the pipeline and the indices are there before any QUADS draw, and
  // the draws make nothing more of them.
  vk_quad_warm();vk_quad_warm();CHECK(warmed==1 && Q.tried && Q.ready && Q.prepare && Q.indices);
