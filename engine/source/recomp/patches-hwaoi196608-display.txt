@@ -532,7 +532,9 @@ site aod_cheat_battery main 011c9e94 bd00fd22 1e216842 bd00fd22
 # 60 Hz ticks, 1 or 2 (cinc w14, stored through the pointer at main+284e650 into main+28966a8, which main+1af5ae0 hands to
 # every update: 60 or 30 a second), and which of the mission's two limits of enemies shown at once it reads, the
 # halfword at +0x22 or the lower one at +0x24 (csel x10), then held under the game's own maximum and 200
-# (main+29427d4). The first set keeps the interval at 1, the second reads the limit for one player.
+# (main+29427d4). The first set keeps the interval at 1, the second reads the limit for one player. With COOP_60 the
+# game also starts with the rate sets (patches.c), and with two players an update is as long as it took, 1 to 2 ticks
+# (frame_rate.c hwaoi_ticks_store): with whole ticks a battle that reaches 45 fps would run at three quarters of its speed.
 set aod_coop_60 TOTK_COOP_60 0
 site aod_coop_60 main 011b059c 1a8e95ce 5280002e
 set aod_coop_enemies TOTK_COOP_ENEMIES 0

@@ -386,7 +386,7 @@ export const zh: Record<string, string> = {
   "System": "系统",
   "Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items.": "告诉游戏你有《塞尔达无双 灾厄启示录》和《塞尔达传说 王国之泪》的存档，以获得它们的奖励道具。",
   "60 FPS with two players": "双人模式 60 FPS",
-  "The game runs at 30 FPS with two players. On, it runs at 60, if your PC is fast enough. Off is the game as it is.": "双人模式下游戏以 30 FPS 运行。开启后，如果电脑够快，会以 60 FPS 运行。关闭时游戏保持原样。",
+  "The game runs at 30 FPS with two players. On, it runs at up to 60: how many depends on your PC. Off is the game as it is.": "双人模式下游戏以 30 FPS 运行。开启后最高可达 60 FPS，具体取决于电脑性能。关闭时游戏保持原样。",
   "More enemies with two players": "双人模式显示更多敌人",
   "The game shows fewer enemies at once with two players. On, as many as with one player. Off is the game as it is.": "双人模式下游戏同时显示的敌人较少。开启后与单人模式一样多。关闭时游戏保持原样。",
   "Infinite rupees": "无限卢比",

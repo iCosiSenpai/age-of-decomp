@@ -32,6 +32,8 @@ static uint32_t player_id(int p) { return (uint32_t)p; }
 static uint32_t id_bit(uint32_t id) { return 1u << id; }
 static int input_player_connected(int p) { return p == 0 || second; }
 __attribute__((unused)) static void input_game_players(int n) { game_has = n; }
+static int step_has = -1;
+static void frame_step_players(int n) { step_has = n; }
 __attribute__((unused)) static void menu_notice(UiTextId head, UiTextId text, unsigned seconds) {
     assert(head == UI_MENU_NOTICE_PLAYER2 && text == UI_MENU_NOTICE_PLAYER2_HOW && seconds >= 8);
     notices++;
@@ -52,14 +54,14 @@ int main(void) {
     style(7);
     assert(ask(1, 1) == 1 && !notices && game_has == 1);
     style(0x1d);                                      // the game's two-player choice: styles, then the applet
-    assert(ask(2, 2) == 1 && notices == 1 && game_has == 1);
+    assert(ask(2, 2) == 1 && notices == 1 && game_has == 1 && step_has == 1);
     style(7);
     second = 1, style(0x1d);
-    assert(ask(2, 2) == 2 && notices == 1 && game_has == 2);
+    assert(ask(2, 2) == 2 && notices == 1 && game_has == 2 && step_has == 2);
     style(0x1d);
     assert(game_has == 2);
     style(7);                                         // back to one player
-    assert(game_has == 1);
+    assert(game_has == 1 && step_has == 1);
     puts("two players checks passed");
     return 0;
 }
@@ -71,7 +73,7 @@ class TwoPlayers(unittest.TestCase):
     def test_a_missing_second_device_is_said_and_the_count_reaches_the_input(self):
         source = (ROOT / "runtime/ov_input.c").read_text(encoding="utf-8")
         body = "\n".join(function(source, "static void " + name + "(")
-                         for name in ("ov_supported_styles", "ov_controller_support"))
+                         for name in ("game_has_players", "ov_supported_styles", "ov_controller_support"))
         with tempfile.TemporaryDirectory(prefix="aod-two-players-") as temp:
             code, exe = Path(temp) / "fixture.c", Path(temp) / ("fixture" + aod_toolchain.EXE)
             code.write_text(HEAD + body + MAIN, encoding="utf-8")

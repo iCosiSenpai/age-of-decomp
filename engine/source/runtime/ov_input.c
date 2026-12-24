@@ -107,13 +107,18 @@ static void ov_supported_ids(Cpu *c) {
     __atomic_store_n(&supported_ids, mask, __ATOMIC_RELAXED);
 }
 
+static void game_has_players(int players) {
+    input_game_players(players);
+    frame_step_players(players);
+}
+
 // void SetSupportedNpadStyleSet(NpadStyleSet styles)
 static void ov_supported_styles(Cpu *c) {
     // Bits: 0 full-key (Pro), 1 handheld, 2 Joy-Con pair, 3 left Joy-Con, 4 right Joy-Con (libnx HidNpadStyleTag).
     uint32_t s = (uint32_t)arg_x(c, 0);
     uint32_t was = __atomic_exchange_n(&styles, s, __ATOMIC_RELAXED);
     if (s != was) rt_log("hid: the game supports controller styles %#x", s);
-    if (s & STYLE_HANDHELD) input_game_players(1);   // its two-player mode leaves handheld out, before the applet
+    if (s & STYLE_HANDHELD) game_has_players(1);   // its two-player mode leaves handheld out, before the applet
 }
 
 // NpadStyleSet GetNpadStyleSet(const NpadIdType &id)
@@ -349,7 +354,7 @@ static void ov_controller_support(Cpu *c) {
     int players = 1;
     while (players < max && input_player_connected(players)) players++;
     for (int p = 0; p < players; p++) __atomic_fetch_and(&disconnected_ids, ~id_bit(player_id(p)), __ATOMIC_RELAXED);
-    input_game_players(players);
+    game_has_players(players);
     if (players < min) {
         rt_log("hid: the game asked for %d players but only %d have a device: assign player 2's input in the Controls "
                "menu (Esc)", min, players);

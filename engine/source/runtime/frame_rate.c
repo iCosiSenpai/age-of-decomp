@@ -77,9 +77,14 @@ static void frame_limit_live(void);
 // expressions give exactly what the game computes without the sets. At 30 every update is 2 ticks. Above 60 an update is
 // as long as it was, never shorter than the target's period and at most 2 ticks, the longest the game's own code makes
 // (the co-op step): under 30 fps the game slows down, as on the console.
+// With two players at 60 (COOP_60: the game then makes an update of 1 tick, not 2) the updates follow the clock too, 1
+// to 2 ticks long: two pictures of a battle are twice the work, and a PC that makes 45 of them a second would else play
+// at three quarters of the speed.
 #define TICKS_LONGEST 2.0f
+static volatile int32_t two_players;                  // frame_step_players
 static void hwaoi_ticks_store(int hz) {
-    float w[3] = {hz == 60 ? 0 : hz > 60 ? 60.0f / (float)hz : TICKS_LONGEST, hz == 60 ? 0 : TICKS_LONGEST, hz == 60};
+    int whole = hz == 60 && !(two_players && cfg_bool("TOTK_COOP_60"));
+    float w[3] = {whole ? 0 : hz >= 60 ? 60.0f / (float)hz : TICKS_LONGEST, whole ? 0 : TICKS_LONGEST, whole};
     for (int i = 0; i < 3; i++) {
         uint32_t u;
         memcpy(&u, &w[i], 4);
@@ -201,6 +206,12 @@ static void frame_limit_live(void) {
     else if (hz) rt_log("frame rate: limit %d fps", hz);
     else if (gfx_window_refresh_hz() > 0) rt_log("frame rate: limit at the monitor's refresh rate (%.3f Hz now)", gfx_window_refresh_hz());
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
+}
+
+// The players the game has now (ov_input.c). Any thread; the words are written again only when it changed.
+void frame_step_players(int n) {
+    if (!RT_TARGET_HWAOI || plat_xchg32(&two_players, n > 1) == (n > 1) || !hwaoi_rate_word || limit_hz < 0) return;
+    hwaoi_ticks_store(limit_hz);
 }
 
 uint64_t frame_step_cap_ns(void) {

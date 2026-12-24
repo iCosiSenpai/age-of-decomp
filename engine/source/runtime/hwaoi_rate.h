@@ -15,3 +15,7 @@ static inline int hwaoi_rate_period(const char *value, uint64_t *period) {
 }
 
 static inline int hwaoi_rate_fast(const char *value) { return value && (!strcmp(value, "90") || !strcmp(value, "120")); }
+
+// The limits and choices whose rate sets the game must start with: also COOP_60 (two players at 60, GitHub #140), whose
+// updates last as long as they took, so that a PC that does not reach 60 there plays at full speed down to 30.
+static inline int hwaoi_rate_sets_wanted(const char *limit, int coop_60) { return coop_60 || hwaoi_rate_fast(limit); }

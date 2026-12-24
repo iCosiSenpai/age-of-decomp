@@ -1169,7 +1169,7 @@
     {
       "id": "coop_60",
       "label": "60 FPS with two players",
-      "help": "The game runs at 30 FPS with two players. On, it runs at 60, if your PC is fast enough. Off is the game as it is.",
+      "help": "The game runs at 30 FPS with two players. On, it runs at up to 60: how many depends on your PC. Off is the game as it is.",
       "group": "Game",
       "choices": [
         {

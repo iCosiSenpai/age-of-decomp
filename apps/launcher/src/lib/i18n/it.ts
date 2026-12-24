@@ -385,7 +385,7 @@ export const it: Record<string, string> = {
   "System": "Sistema",
   "Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items.": "Dice al gioco che hai salvataggi di Age of Calamity e Tears of the Kingdom, per i loro oggetti bonus.",
   "60 FPS with two players": "60 FPS in due giocatori",
-  "The game runs at 30 FPS with two players. On, it runs at 60, if your PC is fast enough. Off is the game as it is.": "In due giocatori il gioco va a 30 FPS. Acceso, va a 60, se il tuo PC è abbastanza veloce. Spento, il gioco è com'è.",
+  "The game runs at 30 FPS with two players. On, it runs at up to 60: how many depends on your PC. Off is the game as it is.": "In due giocatori il gioco va a 30 FPS. Acceso, arriva fino a 60: quanti dipende dal tuo PC. Spento, il gioco è com'è.",
   "More enemies with two players": "Più nemici in due giocatori",
   "The game shows fewer enemies at once with two players. On, as many as with one player. Off is the game as it is.": "In due giocatori il gioco mostra meno nemici insieme. Acceso, quanti ne mostra a un giocatore. Spento, il gioco è com'è.",
   "Infinite rupees": "Rupie infinite",

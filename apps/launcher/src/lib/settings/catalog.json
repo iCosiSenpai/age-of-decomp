@@ -318,7 +318,7 @@
     {
       "key": "coop_60", "section": "frame rate", "group": "game", "kind": "toggle", "restart": true,
       "label": "60 FPS with two players", "default": "0",
-      "help": "The game runs at 30 FPS with two players. On, it runs at 60, if your PC is fast enough. Off is the game as it is."
+      "help": "The game runs at 30 FPS with two players. On, it runs at up to 60: how many depends on your PC. Off is the game as it is."
     },
     {
       "key": "coop_enemies", "section": "display", "group": "game", "kind": "toggle", "restart": true,

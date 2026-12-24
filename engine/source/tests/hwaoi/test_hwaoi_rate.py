@@ -26,7 +26,7 @@ class HwaoiRateTests(unittest.TestCase):
 const int rt_game_version=0;
 uint64_t rt_guest_start_ns;unsigned rt_trace;
 static uint8_t page[4096];static unsigned version=1;static const char *rate="60";
-static int has_step=1,has_ticks=1,rate_on=1,player=0,at60=0;
+static int has_step=1,has_ticks=1,rate_on=1,player=0,at60=0,coop=0;
 static void ticks(float lo,float hi,float fixed){ // the words the scheduler's step and the tick latch read
  float w[3];memcpy(w,page+0x108,sizeof w);assert(w[0]==lo&&w[1]==hi&&w[2]==fixed);
 }
@@ -36,6 +36,7 @@ const char *cfg_get(const char *key){
  return NULL;
 }
 const char *cfg_value(const char *key){const char *v=cfg_get(key);return v?v:"60";}
+int cfg_bool(const char *key){assert(!strcmp(key,"TOTK_COOP_60"));return coop;}
 unsigned cfg_version(void){return version;}
 int rt_patch_set(const char *name){
  if(player)return -1;
@@ -82,6 +83,12 @@ int main(int argc,char **argv){
  // patch words. Only the native scheduler's target word and the three tick words are host-controlled.
  now+=1000000000;frame_step_present(now,1);
  for(unsigned i=0;i<sizeof page;i++)if((i<0xb0||i>=0xb4)&&(i<0x108||i>=0x114))assert(page[i]==0xa5);
+ // COOP_60 (GitHub #140): with two players at 60 an update lasts as long as it took, 1 to 2 ticks; with one player, or
+ // without the choice, it is the game's own interval. At 30 and above 60 the players change nothing.
+ ticks(0,0,1);frame_step_players(2);ticks(0,0,1);frame_step_players(1);
+ coop=1;frame_step_players(1);ticks(0,0,1);frame_step_players(2);ticks(1,2,0);frame_step_players(2);ticks(1,2,0);
+ rate="30";version++;frame_step_cap_ns();ticks(2,2,0);rate="120";version++;frame_step_cap_ns();ticks(0.5f,2,0);
+ rate="60";version++;frame_step_cap_ns();ticks(1,2,0);frame_step_players(1);ticks(0,0,1);
  puts("native step guard and live rate word passed");return 0;
 }
 '''
@@ -152,11 +159,11 @@ int main(void){
 #include <assert.h>
 #include <stdarg.h>
 #include "patches.c"
-static const char *unlock,*limit;static int logged;
+static const char *unlock,*limit;static int logged,coop;
 const char *cfg_get(const char *key){return !strcmp(key,"TOTK_RATE_UNLOCK")?unlock:NULL;}
 const char *cfg_value(const char *key){return !strcmp(key,"TOTK_FPS_LIMIT")?limit:"100";}
 const CfgMeta *cfg_meta(const char *key){(void)key;return NULL;}
-int cfg_bool(const char *key){(void)key;assert(0);return 0;}
+int cfg_bool(const char *key){assert(!strcmp(key,"TOTK_COOP_60"));return coop;}
 int plat_mem_commit(uint64_t a,uint64_t n){(void)a;(void)n;return 1;}
 void rt_log(const char *fmt,...){(void)fmt;logged++;}
 void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}
@@ -168,7 +175,9 @@ static void check(const char *u,const char *l,int on){
 int main(void){
  check(NULL,"30",0);check(NULL,"60",0);check(NULL,"90",1);check(NULL,"120",1);check(NULL,"144",0);check(NULL,"",0);check("","120",1);
  check("1","60",1);check("1","120",1);check("0","120",0);check("0","60",0);   // a developer's choice wins
- assert(logged==11);puts("rate sets passed");return 0;
+ assert(logged==11);
+ coop=1;check(NULL,"60",1);check(NULL,"30",1);check(NULL,"120",1);check("0","60",0);   // two players at 60 need them too
+ puts("rate sets passed");return 0;
 }
 '''
         with tempfile.TemporaryDirectory(prefix="hwaoi-rate-sets-") as temp:

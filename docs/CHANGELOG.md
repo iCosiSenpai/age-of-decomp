@@ -50,8 +50,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   the middle of the row. Thanks to SCZeag (#139).
 
 ### Two players
-- Two new choices for the split screen, both off as on the console: 60 FPS instead of 30, and as many enemies at once as
-  with one player. Both need a fast PC. Thanks to ThePlebacus (#140).
+- Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
+  once as with one player. A PC that does not reach 60 there still plays at full speed. Thanks to ThePlebacus (#140).
 - A gamepad that disconnects gets its player back when it returns, and the other player keeps theirs. Thanks to
   FredericVincent0 (#153).
 - When you choose two players with only one device connected, the game says what is missing.
