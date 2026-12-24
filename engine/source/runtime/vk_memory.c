@@ -3490,7 +3490,8 @@ static void partial_refused(PoolRec *r, VkMemSpan *sp) {
 // an RX 6750 XT with 0.4.3 the driver refused every allocation in the end, a staging buffer of 43 KB included, and the
 // game stopped while the mirror kept its 5.3 GB. They go when
 // - an allocation is refused (vk_mem_refused). The replay gives them back between two commands and runs the command that
-//   got no memory once more (vk_exec.c give_back); another thread does it itself (vk_mem_make_room);
+//   got no memory once more (vk_exec.c give_back); another thread does it itself (vk_mem_make_room). A pipeline's refusal
+//   counts only when vk_mem_crowded says so too: drivers answer the same for a shader they cannot compile;
 // - the budget has had less than WHOLE_LEFT left for a second, or Windows' commit less than WHOLE_COMMIT_MB: asked at a
 //   submission's start, before anything is refused (whole_crowded).
 #define WHOLE_LEFT (256ull << 20)
@@ -3522,31 +3523,48 @@ int vk_mem_refused_yet(void) { return refused_here; }
 
 int vk_mem_back_wanted(void) { return __atomic_load_n(&back_wanted, __ATOMIC_ACQUIRE); }
 
+// Memory is nearly used up at this moment: 1 the VRAM budget, 2 the system's commit (Windows; what is in use and its limit
+// in MiB go to commit), 0 neither.
+static int crowded_now(double commit[2]) {
+    uint64_t used, budget;
+    int exact;
+    if (vk_mem_vram(&used, &budget, &exact) && exact && used + WHOLE_LEFT > budget) return 1;
+#ifdef _WIN32
+    double proc;
+    plat_commit_info(&proc, &commit[0], &commit[1]);
+    if (isfinite(commit[1]) && commit[1] > 0 && commit[1] - commit[0] < WHOLE_COMMIT_MB) return 2;
+#else
+    (void)commit;
+#endif
+    return 0;
+}
+
+int vk_mem_crowded(void) {
+    double commit[2];
+    return crowded_now(commit) != 0;
+}
+
 // Replay thread, at a submission's start: why the whole mirrors have to go, NULL while they can stay.
 static const char *whole_crowded(void) {
     static uint64_t next;
     static int tight;
     if (__atomic_load_n(&n_whole, __ATOMIC_ACQUIRE) <= 0) return tight = 0, NULL;
     if (vk_mem_back_wanted()) return "the driver refused an allocation";
-    uint64_t now = kern_now_ns(), used, budget;
+    uint64_t now = kern_now_ns();
     if (now < next) return NULL;
     next = now + WHOLE_ASK_NS;
-    int exact, vram = vk_mem_vram(&used, &budget, &exact) && exact && used + WHOLE_LEFT > budget, commit = 0;
-#ifdef _WIN32
-    double proc, commit_used, commit_limit;
-    plat_commit_info(&proc, &commit_used, &commit_limit);
-    commit = isfinite(commit_limit) && commit_limit > 0 && commit_limit - commit_used < WHOLE_COMMIT_MB;
-#endif
-    if (!vram && !commit) return tight = 0, NULL;
+    double commit[2];
+    int what = crowded_now(commit);
+    if (!what) return tight = 0, NULL;
     if (++tight < WHOLE_ASKS) return NULL;
     tight = 0;
 #ifdef _WIN32
     // mirror_commit_room counts what the page files can still grow by when it makes the mirror, this does not: a PC may
     // make one, copy 5 GB into it and give it back a second later. These numbers tell which of the two is right there.
-    if (!vram) rt_log("mem: %.0f of %.0f MiB of the system's commit are in use, and its page files can grow by %.0f MiB more",
-                      commit_used, commit_limit, plat_commit_growth_mb());
+    if (what == 2) rt_log("mem: %.0f of %.0f MiB of the system's commit are in use, and its page files can grow by %.0f MiB more",
+                          commit[0], commit[1], plat_commit_growth_mb());
 #endif
-    return vram ? "the VRAM budget is used up" : "the system's commit is nearly used up";
+    return what == 1 ? "the VRAM budget is used up" : "the system's commit is nearly used up";
 }
 
 // Every whole mirror becomes a partial one; where there can be none its pool is read from the imported buffer. Nothing
