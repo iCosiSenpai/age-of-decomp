@@ -108,6 +108,12 @@ logs to find and fix problems: please report what you see, with the newest `game
 - It uses the proxy set in Windows. Its messages are now in Italian and Chinese too.
 - RecompLauncher says which button to press when the game is not built or your `.nup` is missing.
 
+### Thank you
+This version comes from your reports, logs and videos. Thank you SCZeag, ThePlebacus, ApArtGirlBrock, 1zuishuai,
+shakecin, ivanproff, Delirium66, TristanPerrotEpita, TheBlueJay74, FredericVincent0, RArasyah, lurmirari, killbox,
+Meier420 and the players who write on RecompLauncher. And thank you ivanproff and supermahars for warning everybody
+about a command to paste that was malware.
+
 ## 0.4.5 (2026-12-14)
 
 ### Fewer and shorter stops
