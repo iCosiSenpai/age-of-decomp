@@ -25,7 +25,7 @@ SDL = next((p for p in (Path(os.environ.get("HWAOI_SDL_INCLUDE", "/nowhere")), a
             if (p / "SDL3" / "SDL.h").is_file()), None)
 VULKAN = aod_toolchain.GPU_DEPS / "include"
 CASES = ("start-init", "start-bridge", "start-list", "start-open", "hung", "hot-plug", "latency", "rumble", "motion",
-         "players", "by-hand", "family", "log", "capture", "exit-hung", "exit")
+         "players", "twins", "by-hand", "family", "log", "capture", "exit-hung", "exit")
 
 
 READY = CC.is_file() and SDL is not None and (VULKAN / "vulkan" / "vulkan.h").is_file()
@@ -68,7 +68,9 @@ class InputPads(unittest.TestCase):
                                    encoding="utf-8", errors="replace", timeout=40)
                 return r.returncode, r.stdout + r.stderr, time.monotonic() - started
             except subprocess.TimeoutExpired as e:
-                return None, (e.stdout or b"").decode("utf-8", "replace") + "\nstill running after 40 s", 40.0
+                out = e.stdout or ""
+                out = out if isinstance(out, str) else out.decode("utf-8", "replace")
+                return None, out + "\nstill running after 40 s", 40.0
 
         # Mostly waiting: side by side, but for the one that measures milliseconds.
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
@@ -113,6 +115,9 @@ class InputPads(unittest.TestCase):
 
     def test_a_dropped_gamepad_keeps_its_players_place(self):
         self.check("players")
+
+    def test_another_gamepad_of_the_model_only_stands_in(self):
+        self.check("twins")
 
     def test_gamepads_chosen_by_hand_keep_their_players(self):
         self.check("by-hand")

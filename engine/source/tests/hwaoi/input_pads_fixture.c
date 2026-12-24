@@ -576,6 +576,63 @@ static void players(void) {
     CHECK(!foreign, "%d SDL calls from another thread", foreign);
 }
 
+// Two pads of one model with player 2 on "none": the second one, there all along, only stands in for the one that
+// drops. With serial numbers, without them (Xbox pads) and with ones of zeros alone, which are none; then player 1's
+// by hand.
+static void twins(void) {
+    static const struct { const char *first, *second; int by_hand; } t[] = {
+        {"bb-01", "bb-02", 0}, {"", "", 0}, {"00-00-00", "00-00-00", 0}, {"bb-01", "bb-02", 1}, {"", "", 1}};
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        printf("serial numbers \"%s\" and \"%s\"%s\n", t[i].first, t[i].second, t[i].by_hand ? ", by hand" : "");
+        fake[PRO].serial = t[i].first, fake[PRO_B].serial = t[i].second;
+        cfg_set("TOTK_PLAYER1_DEVICE", "auto");
+        cfg_set("TOTK_PLAYER2_DEVICE", "none");
+        plug(PRO);
+        PLAYER(PRO, 0);
+        plug(PRO_B);
+        PLAYER(PRO_B, -1);
+        if (t[i].by_hand) {
+            char v[64];
+            plat_mutex_lock(&lock); pad_value(0, v, sizeof v); plat_mutex_unlock(&lock);
+            cfg_set("TOTK_PLAYER1_DEVICE", v);
+        }
+        int before = failures;
+        for (int again = 0; again < 2 && failures == before; again++) {
+            unplug(PRO, "");
+            PLAYER(PRO_B, 0);
+            plug(PRO);
+            PLAYER(PRO, 0);
+        }
+        CHECK(player_of(PRO_B) == -1 || failures > before, "both play");
+        unplug(PRO, "");   // the player goes on with the other one: it stays theirs
+        PLAYER(PRO_B, 0);
+        fake[PRO_B].button[SDL_GAMEPAD_BUTTON_EAST] = 1;
+        CHECK(UNTIL(buttons_of(0) >> B_A & 1, 500), "the pad that stood in does not play");
+        fake[PRO_B].button[SDL_GAMEPAD_BUTTON_EAST] = 0;
+        UNTIL(!buttons_of(0), 500);
+        plug(PRO);
+        PLAYER(PRO, -1);
+        PLAYER(PRO_B, 0);
+        unplug(PRO, ""), unplug(PRO_B, "");
+        CHECK(UNTIL(pads_now() == 0, 3000), "still connected");
+        cfg_set("TOTK_PLAYER2_DEVICE", "keyboard");   // a device chosen anew: the next round starts without a lost pad
+        pads_now();
+    }
+    // The second one connects only while the first is gone: its serial number says that it is not the first.
+    fake[PRO].serial = "bb-01", fake[PRO_B].serial = "bb-02";
+    cfg_set("TOTK_PLAYER1_DEVICE", "auto");
+    cfg_set("TOTK_PLAYER2_DEVICE", "none");
+    plug(PRO);
+    PLAYER(PRO, 0);
+    unplug(PRO, "");
+    PLAYER(PRO, -2);
+    plug(PRO_B);
+    PLAYER(PRO_B, 0);
+    plug(PRO);
+    PLAYER(PRO, 0);
+    PLAYER(PRO_B, -1);
+}
+
 // Two pads of one model, each player's chosen by hand (pad:<GUID>:0 and :1), and a pad chosen on its cable that comes
 // back over Bluetooth: SDL's GUID has the connection in it.
 static void by_hand(void) {
@@ -756,7 +813,8 @@ static void mirror(void) {
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } cases[] = {{"mirror", mirror},
         {"hung", hung}, {"hot-plug", hot_plug}, {"latency", latency}, {"rumble", rumble}, {"motion", motion},
-        {"players", players}, {"by-hand", by_hand}, {"family", family}, {"log", in_the_log}, {"capture", capture},
+        {"players", players}, {"twins", twins}, {"by-hand", by_hand}, {"family", family}, {"log", in_the_log},
+        {"capture", capture},
         {"exit-hung", leave_hung}, {"exit", leave_well}};
     const char *name = argc > 1 ? argv[1] : "";
     setvbuf(stdout, NULL, _IONBF, 0);
