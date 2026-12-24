@@ -609,7 +609,25 @@ VkResult VKAPI_CALL vkGetQueryPoolResults(VkDevice d, VkQueryPool p, uint32_t a,
 void VKAPI_CALL vkDestroyImage(VkDevice d, VkImage i, const VkAllocationCallbacks *a) { (void)d, (void)i, (void)a; }
 void VKAPI_CALL vkDestroyImageView(VkDevice d, VkImageView i, const VkAllocationCallbacks *a) { (void)d, (void)i, (void)a; }
 void VKAPI_CALL vkDestroyBufferView(VkDevice d, VkBufferView i, const VkAllocationCallbacks *a) { (void)d, (void)i, (void)a; }
-VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q) { (void)q; gpu_run(); return VK_SUCCESS; }
+static int step_ms;                            // the queue takes this long for a submission, and ends them one by one
+static void gpu_step(void) {
+    plat_rmutex_lock(&gpu_guard);
+    int n = 0, last = 0;
+    for (; n < nwork && !last; n++) {
+        for (int c = 0; c < work[n].n; c++)
+            for (int k = 0; k < work[n].cmd[c]->n; k++) run_op(&work[n].cmd[c]->op[k]);
+        if (work[n].fence) __atomic_store_n(work[n].fence, 1, __ATOMIC_RELEASE);
+        if ((last = work[n].signal != NULL)) __atomic_store_n(&work[n].signal->value, work[n].value, __ATOMIC_RELEASE);
+    }
+    memmove(work, work + n, sizeof *work * (size_t)(nwork - n)), nwork -= n;
+    plat_rmutex_unlock(&gpu_guard);
+}
+VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q) {
+    (void)q;
+    while (step_ms && nwork) gpu_step(), plat_sleep_ms((uint32_t)step_ms);
+    gpu_run();
+    return VK_SUCCESS;
+}
 VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
     (void)q;
     CHECK(n == 1 && s->commandBufferCount == 1);
@@ -628,7 +646,8 @@ VkResult VKAPI_CALL vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s
     return VK_SUCCESS;
 }
 static int bind_fails, bind_most = 1 << 30, bind_lost;   // refused: the next so many batches, those with more binds
-static uint64_t bind_never = UINT64_MAX;       // the page (its offset) that is never bound
+static uint64_t bind_not = UINT64_MAX;         // the page (its offset) that is not bound, however few go with it:
+static int bind_not_for = 1 << 30;             // so many times
 VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *b, VkFence f) {
     (void)q;
     CHECK(n == 1 && !f && b->signalSemaphoreCount == 1);
@@ -639,7 +658,8 @@ VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseI
         all += b->pBufferBinds[i].bindCount;
         CHECK(b->pBufferBinds[i].bindCount);
         for (uint32_t k = 0; k < b->pBufferBinds[i].bindCount; k++)
-            if (b->pBufferBinds[i].pBinds[k].memory && b->pBufferBinds[i].pBinds[k].resourceOffset == bind_never) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            if (b->pBufferBinds[i].pBinds[k].memory && b->pBufferBinds[i].pBinds[k].resourceOffset == bind_not && bind_not_for > 0)
+                return bind_not_for--, VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     if (bind_fails > 0) return bind_fails--, VK_ERROR_OUT_OF_HOST_MEMORY;
     if (all > (uint32_t)bind_most) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -897,35 +917,46 @@ static void way(int k) {
 // ---- a batch of binds the driver refuses (A-149)
 static const Card deck = {"Steam Deck", 0, {{8192 * MB, 8192 * MB, 1}, {4096 * MB, 4096 * MB, 0}}, 2, GIB4 - 4, UINT64_MAX, 1, 0, "1", "", 0, 1};
 static void steps_two(void) { gpu_reads(big + 0x10040, 40 * 65536, "forty pages"); gpu_reads(big + BIG - 70000, 70000, "the end"); }
+// A shader that may store anywhere in three pages stores 16 bytes: the write-back takes all three into guest memory.
+static uint64_t declared_at;
+static void steps_declared(void) {
+    VkMemSpan sp = span(declared_at, 3 * 65536);
+    CHECK(sp.buffer);
+    vk_mem_gpu_wrote(&sp, 3 * 65536);
+    sp.pool = NULL;                            // the range is noted, what is stored is less
+    gpu_writes_to(sp, declared_at, 16, 0x5b);
+}
 static void binds(const char *kind) {
-    start(&deck);
+    static Card c;
+    c = deck;
+    if (!strcmp(kind, "declared-import")) c.discrete = 1, c.shadow = "0", c.largest = 4094 * MB, c.heap[1].size = c.heap[1].budget = 16000 * MB;
+    start(&c);
     fill_all();
+    const PoolRec *r = record_of(&big_pool);
     if (!strcmp(kind, "once")) bind_fails = 1;
     if (!strcmp(kind, "pieces")) bind_most = 7;
     if (!strcmp(kind, "lost")) bind_lost = 1;
-    uint64_t lost_page = (big + 0x10040 - (big & ~0xfffull)) / 65536 * 65536 + 3 * 65536;   // the fourth page of the forty
-    if (!strcmp(kind, "page")) bind_never = lost_page;
-    submit(steps_two);
+    declared_at = r->import_lo + 5 * 65536;
+    int declared = !strncmp(kind, "declared", 8);
+    if (declared || !strcmp(kind, "page")) bind_not = 6 * 65536, bind_not_for = 12;   // alone too, for a moment
+    if (!strcmp(kind, "never")) bind_not = 6 * 65536;
+    static uint8_t before[3 * 65536];
+    memcpy(before, (const void *)(uintptr_t)declared_at, sizeof before);
+    submit(declared ? steps_declared : steps_two);
     vk_sync_finish();
-    if (strcmp(kind, "page")) { CHECK(!wrong && !left_out); return; }
-    CHECK(wrong == 1 && !left_out);            // that page alone: its read finds no memory, the game goes on
-    CHECK(said("lost") && pages_live == president / (int64_t)SPARSE_PAGE);
-    const PoolRec *r = record_of(&big_pool);
-    CHECK(r->staged == ST_ON && !r->pg[lost_page / SPARSE_PAGE].a && !large_host);
-    bind_never = UINT64_MAX, wrong = 0;        // memory again: the next access gets the page and its bytes
-    submit(steps_two);
-    vk_sync_finish();
-    CHECK(!wrong && !left_out && r->pg[lost_page / SPARSE_PAGE].a);
+    CHECK(!wrong && !left_out && said("they go in pieces"));
+    if (!declared) return;
+    memset(before, 0x5b, 16);
+    CHECK(r->partial && !memcmp(before, (const void *)(uintptr_t)declared_at, sizeof before));   // the CPU's bytes there stay
 }
-// A page unbound and bound again before the batch is sent, whose bind is then refused: the driver still has the old
-// memory there, so it must not be freed before an unbind has gone through.
-static void steps_none(void) {}
+// A page unbound and bound again before the batch is sent, whose bind is refused at first: the driver still has the old
+// memory there, so it must not be freed before.
 static void steps_rebind(void) {
     PoolRec *r = (PoolRec *)(uintptr_t)record_of(&big_pool);
     uint64_t p = (big + 0x10040 - r->import_lo) / 65536;
     r->pg[p].last = msub - 1, sub_fence[(msub - 1) & 255] = 0;
     page_unbind(r, p);
-    bind_never = p * 65536;
+    bind_not = p * 65536, bind_not_for = 5;
     gpu_reads(big + 0x10040, 100, "the page bound again");
 }
 static void rebind(void) {
@@ -933,12 +964,7 @@ static void rebind(void) {
     fill_all();
     submit(steps_two);
     submit(steps_rebind);
-    vk_sync_finish();
-    CHECK(!left_out);
-    for (int i = 0; i < 4; i++) submit(steps_none), submit(steps_two), vk_sync_finish();
-    bind_never = UINT64_MAX, wrong = 0;
-    submit(steps_two);
-    vk_sync_finish();
+    for (int i = 0; i < 4; i++) submit(steps_two), vk_sync_finish();
     CHECK(!wrong && !left_out);
 }
 
@@ -970,7 +996,7 @@ static void pages(const char *kind) {
     vk_sync_finish();
     CHECK(!wrong);
     if (!strcmp(kind, "none")) {               // nothing helps: shadow storage as before, and where there is none the import
-        CHECK(large_host && r->staged == ST_NONE && r->nx);
+        CHECK(large_host && r->staged == ST_NONE && r->nx && left_out == 1 && commands == before + 2);
         return;
     }
     if (large_host || r->staged != ST_ON) { fprintf(stderr, "%s\none refused page gave the pool shadow storage for good\n", all_log); exit(1); }
@@ -988,7 +1014,7 @@ static void watchdog(void *arg) {
     fflush(stderr);
     _Exit(3);
 }
-static void hang(void) {
+static void hang(int on_their_way) {
     static Card c;
     c = deck, c.discrete = 1;
     start(&c);
@@ -996,8 +1022,9 @@ static void hang(void) {
     submit(steps_shader);
     vk_sync_finish();
     CHECK(record_of(&shader_pool)->mstate == MS_ON && n_whole == 1);
-    gpu_held = 1, held_until = plat_now_ns() + 300000000;
-    submit(steps_shader);
+    // Several, which end one after the other: the thread that publishes the first must not wait for the lock.
+    gpu_held = 1, held_until = UINT64_MAX, step_ms = 30;
+    for (int i = 0; i < on_their_way; i++) submit(steps_shader);
     CHECK(plat_thread_new(watchdog, NULL, "watchdog"));
     vk_upload_begin();
     VkBuffer b;
@@ -1008,6 +1035,120 @@ static void hang(void) {
     vk_upload_end();
     helped = 1;
     CHECK(record_of(&shader_pool)->partial && !wrong);
+}
+
+// ---- memory that waits for a submission to end: the replay of the next one, refused some, waits for it and asks again
+static void steps_large_write(void) { gpu_writes((uint64_t)(uintptr_t)shader_pool.mem, 50 * MB, 0x5a); }
+static void retired(void) {
+    start(&deck);
+    fill_all();
+    submit(steps_shader);
+    vk_sync_finish();
+    VmaAllocationCreateInfo ai = {.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    gpu_held = 1, held_until = plat_now_ns() + 30000000;
+    submit(steps_shader);
+    for (int i = 0; i <= 20; i++) {            // what a texture leaves behind, the large one last
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = i < 20 ? MB : 80 * MB};
+        VkBuffer b;
+        VmaAllocation a;
+        CHECK(vmaCreateBuffer(ctx.vma, &bi, &ai, &b, &a, NULL) == VK_SUCCESS);
+        vk_defer_buffer(b, a);
+    }
+    whole_helps = refuse_host = 1;             // there is memory once the large one is gone
+    submit(steps_large_write);
+    vk_sync_finish();
+    CHECK(guest_is((uint64_t)(uintptr_t)shader_pool.mem, 50 * MB, 0x5a));
+    // Nothing stays behind for good because the upload lock was taken when its submission ended, with no work after it.
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = MB};
+    VkBuffer b;
+    VmaAllocation a;
+    CHECK(vmaCreateBuffer(ctx.vma, &bi, &ai, &b, &a, NULL) == VK_SUCCESS);
+    gpu_held = 1, held_until = plat_now_ns() + 20000000;
+    submit(steps_shader);
+    vk_defer_buffer(b, a);
+    vk_upload_begin();
+    vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);
+    plat_sleep_ms(20);
+    CHECK(((Mem *)(void *)a)->live);
+    vk_upload_end();
+    for (int i = 0; i < 200 && ((Mem *)(void *)a)->live; i++) plat_sleep_ms(5);
+    CHECK(!((Mem *)(void *)a)->live);
+}
+
+// ---- random work against a model of what each byte must be in the GPU's order (the audit's second reviewer wrote it)
+// Copies, shader writes and reads of three pools, often at the same place, splits, the CPU's writes in between; `mode`: 1 a
+// command is refused memory of its own, 2 pages are refused, 4 bind batches are, 8 the GPU lags behind.
+#define AREA (2 * MB)
+static uint32_t rnd_state;
+static uint32_t rnd(uint32_t n) { rnd_state = rnd_state * 1664525u + 1013904223u; return (uint32_t)(((uint64_t)(rnd_state >> 4) * n) >> 28); }
+static uint8_t *model[3];
+static uint64_t area[3];
+static const char *const pool_name[3] = {"the small pool", "the large pool", "the shader pool"};
+static struct { int kind, pool, refuse, done; uint64_t off, n; uint8_t v; } todo;
+static int rnd_mode, dropped;                  // commands that never found a buffer
+static void any_range(int *pool, uint64_t *off, uint64_t *n) {
+    *pool = (int)rnd(3), *n = 4 + 4 * rnd(rnd(4) ? 64 : 30000);
+    *off = 4 * rnd((uint32_t)((AREA - *n) / 4));
+    if (rnd(2)) *off %= 65536;                 // often the same place
+}
+static void todo_run(void) {
+    uint64_t a = area[todo.pool] + todo.off;
+    if (todo.refuse) todo.refuse = 0, vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    if (vk_exec_leave_out()) return;
+    VkMemSpan sp;
+    CHECK(vk_mem_resolve(a, 1, &sp));
+    if (todo.kind == 0) VK_MEM_PICK(sp, todo.n);
+    else VK_MEM_USE(sp, todo.n);
+    if (!sp.buffer || vk_exec_leave_out()) return;
+    todo.done = 1;
+    if (todo.kind == 2) {
+        Do d = {.what = DO_READ, .from = (Buf *)(void *)sp.buffer, .src = sp.offset, .n = todo.n, .want = malloc((size_t)todo.n), .name = pool_name[todo.pool]};
+        memcpy(d.want, model[todo.pool] + todo.off, (size_t)todo.n);
+        put(rec, d);
+    } else gpu_writes_to(sp, a, todo.n, todo.v), memset(model[todo.pool] + todo.off, todo.v, (size_t)todo.n);
+}
+static void steps_random(void) {
+    for (int i = 1 + (int)rnd(14); i > 0; i--) {
+        if (!rnd(7)) { split(); continue; }
+        any_range(&todo.pool, &todo.off, &todo.n);
+        todo.v = (uint8_t)(1 + rnd(250)), todo.kind = (int)rnd(4) > 1 ? 2 : (int)rnd(2);
+        todo.refuse = (rnd_mode & 1) && !rnd(12), todo.done = 0;
+        if ((rnd_mode & 2) && !rnd(10)) page_limit = rnd(2) ? UINT64_MAX : (uint64_t)pages_live + rnd(3);
+        if ((rnd_mode & 4) && !rnd(20)) bind_fails = (int)rnd(3), bind_most = rnd(2) ? 1 << 30 : 1 + (int)rnd(4);
+        command(todo_run);
+        dropped += !todo.done;
+    }
+}
+static void random_work(int k, uint32_t seed, int mode) {
+    static Card w;
+    w = ways[k];
+#ifndef _WIN32
+    if (!w.shadow && !w.old_kernel) w.shadow = "0";
+#endif
+    start(&w);
+    rnd_mode = mode, rnd_state = seed * 7919 + 13;
+    area[0] = (uint64_t)(uintptr_t)small_pool.mem, area[1] = big, area[2] = (uint64_t)(uintptr_t)shader_pool.mem;
+    for (int p = 0; p < 3; p++) CHECK((model[p] = calloc(1, AREA)));
+    for (int s = 0; s < 150 && !wrong; s++) {   // long enough for a mirror to rest and come back
+        if (!rnd(3)) {                         // the CPU writes where the GPU has nothing on its way
+            vk_sync_finish();
+            for (int i = 0; i < 4; i++) {
+                int p;
+                uint64_t off, n;
+                any_range(&p, &off, &n);
+                uint8_t v = (uint8_t)(1 + rnd(250));
+                cpu_writes(area[p] + off, n, v), memset(model[p] + off, v, (size_t)n);
+            }
+        }
+        if ((mode & 8) && !rnd(3)) gpu_held = 1, held_until = plat_now_ns() + 1000000ull * rnd(6);
+        submit(steps_random);
+        if (rnd(5) && s != 149) continue;
+        vk_sync_finish();
+        for (int p = 0; p < 3; p++)
+            if (memcmp(model[p], (const void *)(uintptr_t)area[p], AREA)) fprintf(stderr, "%s: the CPU reads other bytes after submission %d\n", pool_name[p], s), wrong++;
+    }
+    printf("commands dropped: %d\n", dropped);
+    if (wrong) { fprintf(stderr, "card %d, seed %u, mode %d\n", k, seed, mode); exit(1); }
 }
 
 // ---- shadow storage made in the middle of a submission, after a plain split (A-159 a)
@@ -1124,7 +1265,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "binds")) binds(arg);
     else if (!strcmp(what, "rebind")) rebind();
     else if (!strcmp(what, "pages")) pages(arg);
-    else if (!strcmp(what, "hang")) hang();
+    else if (!strcmp(what, "hang")) hang(atoi(arg));
+    else if (!strcmp(what, "retired")) retired();
+    else if (!strcmp(what, "random")) { CHECK(argc > 4); random_work(atoi(arg), (uint32_t)atoi(argv[3]), atoi(argv[4])); }
     else if (!strcmp(what, "settle")) settle();
     else if (!strcmp(what, "copy-first")) copy_first();
     else if (!strcmp(what, "mark")) mark();

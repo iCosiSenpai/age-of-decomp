@@ -6,9 +6,10 @@ their copies; a batch sends each page's last bind or unbind once and waits for t
 unfinished submission are never unbound, the longest unused go first; an unbound page's memory is freed only after
 its batch is done; nothing is bound when no page can be freed; copies queued for pages unbound since are dropped; the
 last page ends with the buffer, whose size is a multiple of the driver's own sparse page alone (RADV: 4 KiB). A pool
-without a copy in system memory (GitHub #99, "staged mirror") gets one when its pages cannot hold an access and no page can
-be freed for it, but not when the command runs again with the memory of a whole mirror, and reads of unknown length stay on
-its pages. What a refused bind batch does is in test_pool_memory.py.
+without a copy in system memory (GitHub #99, "staged mirror") frees pages when there is none for an access, and only then
+asks for one, between two commands; one with a buffer of its own is read there from then on while its mirror rests, but
+not when the submission has written into the mirror; reads of unknown length stay on a staged pool's pages. What a refused
+bind batch does, and random work with refused pages, is in test_pool_memory.py.
 """
 from pathlib import Path
 import subprocess
@@ -35,14 +36,17 @@ def source():
     state = between(m, "typedef struct PPage {", "static int partial_available(")
     names = ("static void grow(void **arr, int *cap, size_t elem) {", "static void range_add(", "static uint64_t partial_room(", "static void pb_put(",
              "static VkResult page_bind(", "static void page_unbind(", "static int sub_done(", "static int pcand_cmp(",
-             "static int partial_evict(", "static void partial_reclaim(", "static void partial_bound_now(", "static VkResult page_again(",
+             "static int partial_evict(", "static void partial_reclaim(", "static void partial_bound_now(", "static int mem_short(VkResult r) {", "static void finish_and_collect(", "static VkResult page_again(",
              "static int partial_fallback(", "static int partial_touch(",
-             "static void partial_filter(", "static VkResult sparse_send(", "static int sparse_pieces(", "static int sparse_again(",
+             "static void partial_filter(", "static VkResult sparse_send(", "static VkResult sparse_pieces(", "static VkResult sparse_again(",
              "uint64_t vk_mem_sparse_flush(", "static int import_span(",
              "static uint32_t import_part(", "static uint64_t import_part_end(",
-             "static void on_mirror(", "static void own_buffer(", "static void partial_refused(", "static void first_use(",
+             "static void on_mirror(", "static void own_buffer(", "static int resting(", "static void mirror_rest(PoolRec *r) {", "int vk_mem_back_wanted(",
+             "static void partial_refused(", "static void first_use(",
              "void vk_mem_use_unsized(", "void vk_mem_use(", "void vk_mem_pick(")
-    code = "\n".join(function(m, n) for n in names)
+    code = between(m, "enum { BACK_WHOLE = 1", "\n// The job of the submission")
+    code += "\n".join(line for line in m.splitlines() if line.startswith(("#define REST_SUBS", "#define BIND_TRY_NS", "static uint32_t pages_out;")))
+    code += "\n" + "\n".join(function(m, n) for n in names)
     return r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -56,7 +60,7 @@ typedef struct PoolRec {
  uint64_t lo,size,import_lo,import_hi;unsigned char partial;uint32_t pgshift,ptypes;struct PPage *pg;uint64_t npg;
  uint64_t psize;VkSparseMemoryBind *pb;int npb,cpb;VkBuffer mbuf,buf;unsigned mstate;uint32_t acc_sub;uint8_t no_shadow, staged;
  uint32_t nx;uint64_t xstride,xlen;VkBuffer *xbuf;   // nx 0: imported whole
- uint32_t imp_part;uint8_t due;
+ uint32_t imp_part,rest;uint8_t due,apart;
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 enum {MS_NONE,MS_ON};
@@ -65,10 +69,12 @@ enum {ST_NONE,ST_WAIT,ST_ON};
 static MRange *wbl;static int nwbl;   // the GPU's writes into mirrors this submission
 static void mirror_create(PoolRec *r) {(void)r;CHECK(0);}
 static uint32_t spend_part=1;static int staged_only;
-static int whole,back_wanted,marked,again;   // a whole mirror to give back; the command runs once more
-static int mem_short(VkResult r) {if(r!=VK_ERROR_OUT_OF_DEVICE_MEMORY && r!=VK_ERROR_OUT_OF_HOST_MEMORY)return 0;if(whole)back_wanted=1;return 1;}
-VkResult vk_mem_refused(VkResult r) {if(mem_short(r))marked=1;return r;}
-int vk_exec_leave_out(void) {return back_wanted && marked && again;}
+static volatile int32_t n_whole;static uint64_t mirror_gen;
+static int collected;
+void vk_mem_collect(void) {collected++;}
+int vk_mem_collect_try(void) {return 1;}
+uint64_t kern_now_ns(void) {return 0;}
+void plat_sleep_ms(uint32_t ms) {(void)ms;CHECK(0);}
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
 VkResult vkQueueWaitIdle(VkQueue q) {(void)q;CHECK(0);return VK_SUCCESS;}
@@ -224,14 +230,24 @@ int main(void) {
   partial_evict(3*PG);CHECK(resident(&q,0));   // this submission's
   sub_fence[10]=300;msub=11;timeline_done=299;partial_evict(UINT64_MAX);CHECK(resident(&q,0));   // its callbacks have not run
   timeline_done=300;partial_evict(UINT64_MAX);CHECK(!resident(&q,0) && !resident(&q,1) && !resident(&q,2));
-  // refused, and there is nothing to free: with a whole mirror to give back the command is left out and runs again
-  fail_alloc=1;issued=300;whole=again=1;VkMemSpan e={.offset=PG,.pool=&q,.want=4};vk_mem_pick(&e);
-  CHECK(!lates && !e.buffer && q.staged==ST_ON && back_wanted && marked && fence_waits==1);
-  again=0;whole=back_wanted=marked=0;
+  // refused, and there is nothing to free: no buffer for the access, and vk_mem_give_back is asked for; until it has been
+  // there nothing is tried again, and for the rest of the submission no page is freed in vain
+  fail_alloc=1;issued=300;VkMemSpan e={.offset=PG,.pool=&q,.want=4};vk_mem_pick(&e);
+  CHECK(!lates && !e.buffer && q.staged==ST_ON && q.apart && back_wanted==BACK_APART && refused_here && fence_waits==1 && collected==1);
+  VkMemSpan e2={.offset=PG,.pool=&q,.want=4};vk_mem_use(&e2);CHECK(!e2.buffer && fence_waits==1);
+  q.apart=0;VkMemSpan e3={.offset=PG,.pool=&q,.want=4};vk_mem_use(&e3);CHECK(!e3.buffer && q.apart && fence_waits==1);
+  // what it does then: the pool has a buffer of its own, the mirror rests, and comes back later
+  q.apart=0;back_wanted=refused_here=0;shadow_late(&q,"a test");mirror_rest(&q);
   VkMemSpan f={.offset=PG,.pool=&q,.want=4};vk_mem_pick(&f);
   CHECK(lates==1 && q.staged==ST_NONE && f.buffer==q.buf && f.offset==PG);
   VkMemSpan g={.buffer=q.buf,.offset=PG,.pool=&q,.want=4};vk_mem_use(&g);CHECK(lates==1 && g.buffer==q.buf);fail_alloc=0;
+  msub+=REST_SUBS;vk_mem_use(&g);CHECK(g.buffer==q.buf);msub++;
   vk_mem_use(&g);CHECK(g.buffer==q.mbuf && resident(&q,1));   // room again: the mirror
+  // a pool with a buffer of its own: read there from now on, unless this submission has written into the mirror
+  fail_alloc=1;uint64_t gen=mirror_gen;VkMemSpan h={.buffer=q.buf,.offset=2*PG,.pool=&q,.want=4};vk_mem_use(&h);
+  CHECK(h.buffer==q.buf && !q.apart && !back_wanted && !refused_here && resting(&q) && mirror_gen>gen);
+  q.rest=0;MRange own={&q,PG,4};wbl=&own;nwbl=1;vk_mem_use(&h);
+  CHECK(!h.buffer && q.apart && back_wanted==BACK_APART && refused_here && !resting(&q));nwbl=0;
  }
  CHECK(logs>0 && cpl==4);
  puts("partial mirror checks passed");return 0;

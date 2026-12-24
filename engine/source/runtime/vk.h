@@ -293,11 +293,12 @@ void vk_mem_use(VkMemSpan *sp);
 void vk_mem_pick(VkMemSpan *sp);
 // A pool without a host buffer of its own (vk_memory.c "staged mirror") has none in the span vk_mem_resolve returns:
 // VK_MEM_USE and VK_MEM_PICK put its mirror or its shadow storage there, and leave it NULL only when there was memory for
-// neither (logged): the access is then left out like one to an unbacked address. vk_mem_backed tells such a span from an
+// neither (logged), or for any pool when its command runs again once the pool has gone over to another buffer
+// (partial_refused): the access is then left out like one to an unbacked address. vk_mem_backed tells such a span from an
 // unbacked one before that.
 static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_NULL_HANDLE || sp->pool; }
 // n: the bytes from the span's offset that the binding, copy or fill covers; a partial mirror (GitHub #74) makes them
-// resident, and keeps the imported buffer for the span when it cannot.
+// resident; when it cannot, the whole pool is read from its own buffer for a while.
 #define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_use(&(sp)); } while (0)
 #define VK_MEM_PICK(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_pick(&(sp)); } while (0)
 // A read whose length only the GPU knows (an indexed indirect draw's indices); guess: the bytes it likely covers. A
@@ -425,6 +426,7 @@ void vk_astc_release(void);             // vk_device.c, before the device goes: 
 // this is a destruction frontier, not a report that the value was submitted or issued.
 void vk_mem_protect_until(uint64_t timeline_value);
 void vk_mem_collect(void);                         // frees what has completed
+int vk_mem_collect_try(void);                      // the same without waiting for the upload lock: 0 when it is taken
 typedef struct { uint64_t imported_pools, physical_pools, virtual_pools, import_failures, upload_batches; } VkMemStats;
 void vk_mem_stats(VkMemStats *s);
 void vk_mem_shutdown(void);                        // before vk_shutdown: waits idle, frees every memory and texture object

@@ -75,7 +75,8 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "static void mirror_forget(PoolRec *r);")
-    room = between(m, "#define WHOLE_LARGE ", "static void pool_way(const PoolRec *r, const char *why) {")
+    room = between(m, "enum { BACK_WHOLE = 1", "\n// The job of the submission")
+    room += between(m, "#define WHOLE_LARGE ", "static void pool_way(const PoolRec *r, const char *why) {")
     room += between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
     back = between(m, "#define WHOLE_LEFT ", "static void mirror_forget(PoolRec *r) {")
     code = "\n".join((room, back, function(m, "static void mirror_forget(PoolRec *r) {")))
@@ -122,7 +123,9 @@ static int partial_create(PoolRec *r, uint64_t n, const char *why, uint64_t leas
 static void refuse(PoolRec *r, int why, const char *what) {(void)why;CHECK(*what);r->mstate=MS_REFUSED;ev('r');}
 static void partial_forget(PoolRec *r) {CHECK(r->partial);}
 static void stage_settle(PoolRec *r) {CHECK(r->staged==ST_ON && r->mbuf && !held);ev('s');}
-static void shadow_late(PoolRec *r, const char *why) {CHECK(r->staged && *why && !r->mbuf);r->staged=ST_NONE;ev('l');}
+static void shadow_late(PoolRec *r, const char *why) {CHECK(r->staged && *why && (!r->mbuf || r->partial));r->staged=ST_NONE;ev('l');}
+static uint32_t pages_out = 9;
+static void mirror_rest(PoolRec *r) {CHECK(r->partial && !r->staged && r->held);ev('q');}
 static void pool_let_go(VkCtx *c, PoolRec *r) {(void)c;CHECK(r->orphan && !r->held);ev('g');}
 ''' + code + r'''
 // ---- the replay's loop, with commands that need memory
@@ -190,6 +193,13 @@ int main(void) {
  // finalized meanwhile: off the list, let go once
  PoolRec *b3=whole(MiB(200),MiB(4700));finalize=b3;events[0]=0;vk_mem_give_back("a test");finalize=NULL;
  CHECK(!strcmp(events,"vdpg") && nm==1 && mlist[0]==small && !b3->held);
+ // pools whose partial mirror could not hold an access: a staged one gets a buffer of its own, those that have one rest,
+ // and no whole mirror goes for it. With a whole one gone the staged one's command asks for its pages again first
+ nm=0;PoolRec *p1=whole(MiB(200),MiB(4700)),*p2=whole(MiB(6000),MiB(100)),*p3=whole(MiB(7000),MiB(100)),*p4=whole(MiB(8000),MiB(100));
+ p1->partial=p2->partial=p3->partial=1;p1->staged=p3->staged=ST_ON;p1->apart=1;back_wanted=BACK_APART;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"lqq") && !p1->apart && p1->staged==ST_NONE && p3->staged==ST_ON && !p4->partial && !back_wanted && !pages_out && !p1->held && !p2->held);
+ p1->staged=ST_ON;p1->apart=1;back_wanted=BACK_APART|BACK_WHOLE;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"vdpqq") && !p1->apart && p1->staged==ST_ON && p4->partial);nm=1;mlist[0]=small;m_live_n=1;n_whole=0;
  // another thread: not while a submission is recorded by it, not when the replay does not get there; the GPU waited for
  whole(MiB(200),MiB(4700));vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);events[0]=0;
  recording=1;CHECK(!vk_mem_make_room());recording=0;hold_ok=0;CHECK(!vk_mem_make_room() && !*events);hold_ok=1;
