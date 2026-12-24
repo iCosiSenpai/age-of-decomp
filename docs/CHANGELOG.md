@@ -55,7 +55,6 @@ logs to find and fix problems: please report what you see, with the newest `game
 - A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
   ApArtGirlBrock (#145): what stopped the driver there is not found yet.
 - Sound starts when you switch on a headset after the game.
-- At 3840x2160 with DLSS or FSR the game has more room for its textures, as it has without them.
 
 ### Graphics memory
 - Handhelds and PCs with an AMD integrated graphics card on Windows: the game no longer keeps a second copy of its 4.6 GB
