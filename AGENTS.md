@@ -294,7 +294,9 @@ is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide afte
 the folder when it opens it, and the setup moves it aside with the saves before a first build. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
 `{"graphics": "vulkan"}` since 2026-11-23, for a first test: the start program is the launcher's window, so
 RecompLauncher cannot work the API out by itself; with a look that fails here, go back to `allowed: false` + a reason. "Mods" needs a Thunderstore or GameBanana section with one of RecompLauncher's loaders (`nrm`,
-`otr`, `hmm`, `folder`), and nobody offers mods for this game there: add no such source just to get the tick.
+`otr`, `hmm`, `folder`). GameBanana has the game (id 26392), but on 2026-12-24 only a save and a ReShade add-on in it,
+nothing for the `mods` folder: look again now and then, `{"stores": {"gamebanana": 26392}, "loader": "folder"}` would do;
+add no source just to get the tick.
 
 ## Controllers
 
