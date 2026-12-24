@@ -79,6 +79,13 @@ class DeviceProfile(unittest.TestCase):
         self.check_profile(answer, rows)
         self.assertEqual(rows["FPS_LIMIT"][0], "60")
 
+    def test_a_switch_written_by_hand(self):
+        # Up to 0.4.5 everything but 0 was on, "off" too.
+        for value, on in (("0", 0), ("1", 1), ("off", 0), ("Off", 0), ("false", 0), ("no", 0), ("NO", 0), ("on", 1),
+                          ("true", 1), ("yes", 1)):
+            answer, _ = self.settings(f"[display]\nfullscreen = {value}\n")
+            self.assertEqual(answer["fullscreen"], str(on), value)
+
     def test_a_desktop_keeps_the_tables_defaults(self):
         answer, rows = self.settings("[settings]\n")
         self.assertEqual(answer["profile"], "desktop")

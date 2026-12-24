@@ -11,6 +11,7 @@
 // locks or per-thread caches. Host (HLE) functions at addresses outside the modules live in a small hash table that
 // is also fixed at init; they are looked up only after the flat table misses.
 #include "dispatch.h"
+#include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -58,6 +59,7 @@ void rt_fatal(const char *fmt, ...) {
     double proc, used, limit;
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
+    fs_save_finish(20000);   // the game took the save for made when it asked for it
     plat_exit(rt_fatal_code);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
 }
 

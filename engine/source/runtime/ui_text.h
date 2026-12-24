@@ -219,6 +219,12 @@ typedef enum {
     UI_MENU_ACTION_FAILED,    // beside a button whose action did not work (no clipboard, no folder)
     UI_MENU_RESET, UI_MENU_RESET_DESC, UI_MENU_RESET_CONFIRM, UI_MENU_RESET_YES, UI_MENU_RESET_NO,
 
+    // A save that cannot be written (fs_host.c save_tell: menu_notice, what happened and what to do), and the system's
+    // boxes of a start without room for the save (fs_host.c) and of a second start on the same saves (main.c)
+    UI_MENU_SAVE_DISK_FULL, UI_MENU_SAVE_FREE_SPACE, UI_MENU_SAVE_NOT_WRITTEN, UI_MENU_SAVE_BLOCKED,
+    UI_MENU_SAVE_DONE, UI_MENU_SAVE_DONE_TEXT, UI_MENU_SAVE_NO_START, UI_MENU_SAVE_NO_START_TEXT,
+    UI_MENU_RUNNING, UI_MENU_RUNNING_TEXT,
+
     // Performance overlay
     UI_MENU_OV_FPS, UI_MENU_OV_FRAME_MS, UI_MENU_OV_GAME_PCT, UI_MENU_OV_MAX_MS,
     UI_MENU_OV_GPU, UI_MENU_OV_CPU, UI_MENU_OV_RAM, UI_MENU_OV_VRAM, UI_MENU_OV_NONE,

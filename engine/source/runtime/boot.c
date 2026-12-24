@@ -92,6 +92,7 @@ static void cb_module_inits(Cpu *c) {
         uint64_t entries = m->init_array_size / 8, want = expected_entries(m->name);
         if (!m->init) rt_fatal("boot: %s has no DT_INIT", m->name);
         rt_log("boot: ENTER %s DT_INIT (%llu init_array entries)", m->name, (unsigned long long)entries);
+        rt_boot_step("the constructors of the game's modules");
         rt_call(c, m->init, 0);
         uint32_t state = ctor_state(m);
         rt_logf("boot: DT_INIT %s state=%u (%llu)\n", m->name, state, (unsigned long long)entries);
@@ -101,6 +102,7 @@ static void cb_module_inits(Cpu *c) {
                      (unsigned long long)want);
     }
     plat_xchg32(&inits_done, 1);
+    rt_boot_step("the game's main function, before it sets its graphics up");
 }
 
 static void cb_module_finis(Cpu *c) {
@@ -444,6 +446,7 @@ static void guest_main(Cpu *c) {
     uint64_t start = ldr_symbol(SYM_INIT_START);
     if (!start) rt_fatal("boot: %s is not exported", SYM_INIT_START);
     char d[128];
+    rt_boot_step("nn::init::Start");
     rt_log("boot: ENTER nn::init::Start at %s, main thread %#x", ldr_describe(start, d, sizeof d), handle);
     // nn::init::Start(main thread handle, arguments region, loader_ready, module_inits, module_finis)
     rt_call(c, start, 5, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1], cb_addr[2]);
@@ -466,6 +469,7 @@ void rt_boot(void) {
     if (!rt_config()->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing
     // Shaders and pipelines recorded in earlier runs are made ready while the modules load; the guest waits for them.
     PlatThread *warm = plat_thread_new(prewarm_main, NULL, "prewarm");
+    rt_boot_step("loading the game's modules");
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     frame_step_init();
@@ -475,6 +479,7 @@ void rt_boot(void) {
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
     hostfn_seal();
     uint64_t held = plat_now_ms();
+    rt_boot_step("the graphics card, and the shaders and pipelines of earlier runs (thread 'prewarm')");
     if (warm) plat_thread_join(warm);
     else vk_pipeline_prewarm();
     held = plat_now_ms() - held;

@@ -154,8 +154,10 @@ static void ov_nvn_bootstrap(Cpu *c) {
     const char *name = arg_p(c, 0);
     if (!name) name = "(null)";
     static int32_t first = 1;
-    if (rt_config()->boot && plat_xchg32(&first, 0)) rt_boot_event("nvn", c, name);   // ends --boot; returns
-                                                                                                // when --seconds goes on
+    if (plat_xchg32(&first, 0)) {
+        rt_boot_step("the game's graphics set-up and its first resources");
+        if (rt_config()->boot) rt_boot_event("nvn", c, name);   // ends --boot; returns when --seconds goes on
+    }
     ret_x(c, nvn_proc_address(name));
 }
 

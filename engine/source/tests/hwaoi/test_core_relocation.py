@@ -255,8 +255,71 @@ int main(void) {
 '''
 
 
+# A thread that ends while two wait for its core: the better one gets it, the other one still had asked for it.
+EXIT_HEAD = r'''
+typedef struct PlatFiber PlatFiber;
+#define S_OFF 9
+#define TLR_SIZE 0x200
+#define THREAD_OBJ_SIZE 0x400
+#define TLS_SIZE 0x2000
+static RtThread *g_all, *g_main, *g_render;
+static void plat_fiber_unself(void) { }
+static void plat_intr_free(void *t) { (void)t; }
+static void wake_sync_waiters(void) { }
+static void mem_kernel_free(void *p, uint64_t n) { (void)p; (void)n; }
+static void plat_aligned_free(void *p) { (void)p; }
+#define free(p) memset(p, 0xdd, sizeof(RtThread))   // what another allocation would write there
+'''
+EXIT_MAIN = r'''
+#undef free
+int main(void) {
+    static Cpu cpu;
+    RtThread *owner = calloc(1, sizeof *owner), *waiter = calloc(1, sizeof *waiter), *better = calloc(1, sizeof *better);
+    RtThread *all[] = {owner, waiter, better};
+    for (int i = 0; i < 3; i++) all[i]->all = g_all, g_all = all[i], all[i]->mask = 1, all[i]->cur_core = -1, all[i]->cseq = i;
+    owner->prio = owner->effective = 50, waiter->prio = waiter->effective = 44, better->prio = better->effective = 40;
+    owner->cur_core = 0, owner->closed = 1, owner->cpu = &cpu, owner->hthr = owner;
+    g_core_owner[0] = tcur = owner;
+    lock(); g_core_wait = waiter; core_kick();
+    CHECK(waiter->target == owner && owner->preempt);
+    better->cnext = waiter, g_core_wait = better; core_kick(); unlock();
+    CHECK(better->target == owner && waiter->target == owner);
+    thread_finish(owner);   // ended and closed: freed
+    CHECK(better->cur_core == 0 && g_core_owner[0] == better && g_core_wait == waiter);
+    CHECK(owner->prio == (int)0xdddddddd);
+    CHECK(!waiter->target);   // ap_try reads it every millisecond: which core it has, its TLR, its host thread to stop
+    lock(); CHECK(ap_try(waiter) == AP_NONE && !stop_calls); core_kick(); unlock();
+    CHECK(waiter->target == better || !waiter->target);
+    printf("core relocation: %d checks passed\n", checks);
+    return 0;
+}
+'''
+
+
 @unittest.skipUnless(CC.is_file(), "C compiler required (aod_toolchain.GPU_CC)")
 class CoreRelocationTests(unittest.TestCase):
+    def test_a_thread_that_ended_is_nobodys_target(self):
+        kernel = (ROOT / "runtime/kernel.c").read_text(encoding="utf-8")
+        head = HEAD.replace("    uint64_t ap_last, ap_rip;\n};", "    uint64_t ap_last, ap_rip;\n    struct RtThread *all;\n    int exited, "
+                            "closed;\n    void *base_fiber, *tls;\n    Cpu *cpu;\n};")
+        self.assertNotEqual(head, HEAD)
+        source = "\n".join(kernel.splitlines()[:6]) + "\n" + head + EXIT_HEAD
+        for signature in ("static int core_allowed(", "static int prio_of(", "static volatile uint16_t *ap_tlr(",
+                          "static int ap_try(", "static void core_count(", "static void core_grant(", "static void core_put(",
+                          "static int core_can_relocate(", "static void core_kick(", "static void thr_free(",
+                          "static void thread_finish("):
+            source += function(kernel, signature)
+        with tempfile.TemporaryDirectory(prefix="core-target-") as temporary:
+            path = Path(temporary) / "fixture.c"
+            path.write_text(source + EXIT_MAIN, encoding="utf-8")
+            exe = path.with_name("fixture.exe")
+            build = subprocess.run([str(CC), "-std=gnu11", "-O1", "-w", str(path), "-o", str(exe)], capture_output=True, text=True,
+                                   timeout=60)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("checks passed", run.stdout)
+
     def test_affinity_priority_stale_requests_and_safe_point_progress(self):
         kernel = (ROOT / "runtime/kernel.c").read_text(encoding="utf-8")
         # Preserve source attribution in the temporary native extraction.

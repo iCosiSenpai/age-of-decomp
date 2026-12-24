@@ -271,7 +271,9 @@ void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene
 int res_is_16x9(unsigned w, unsigned h);                   // within 1% of 16:9 (the test res_init and romfs.c share)
 int res_wants_wide_overlay(const unsigned out[2]);         // not 16:9 on a game version with the camera aspect patch
 void res_wanted(unsigned out[2]);                          // the output size TOTK_OUTPUT_RES asks for
-void rt_hang_watch_start(void);                            // main.c: reports where the threads are when frames stop
+void rt_hang_watch_start(void);                            // main.c: reports where the threads are when frames stop, or
+                                                           // when the start stands at one step
+void rt_boot_step(const char *what);                       // main.c: the step the start is at now (a constant text)
 void res_auto_size(unsigned out[2]);                       // HWAoI: what OUTPUT_RES=auto gives on this PC
 void res_frame(uint64_t present);                         // the frame number for the code patches; at every present
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change

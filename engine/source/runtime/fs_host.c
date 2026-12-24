@@ -16,8 +16,8 @@
 //
 // The save mount is journaled as on Horizon: changes go to a working copy and become the committed save atomically at
 // Commit; a crash or an Unmount before Commit leaves the previous committed save. Commit returns at once and the copy
-// runs on a background thread (section "save transactions"); fs_save_flush lets the exit paths wait for it. Paths are
-// UTF-8 (platform.h plat_fs_*).
+// runs on a background thread (sections "save transactions" and "commits"); fs_save_flush and fs_save_finish let the
+// exit paths wait for it. Paths are UTF-8 (platform.h plat_fs_*).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +27,9 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "romfs_path.h"
+#include "save_identity.h"
+#include "sha256.h"
+#include "ui_text.h"
 
 #define TOTK_APPLICATION_ID RT_APPLICATION_ID   // name kept from TotK Recomp
 #define FILE_BASE 0x200000000ull
@@ -96,12 +99,6 @@ static char *join(const char *dir, const char *name) {
 // (TotK writes a slot's files back to back and then commits; between the files nothing is open for a moment).
 static volatile int32_t save_writers, save_dirty;
 static volatile int64_t save_changed_ns;
-static void save_wait_commit(void);
-static void save_touched(void) {
-    save_wait_commit();   // every change to save data comes here first: none lands in a commit's snapshot
-    plat_xchg64(&save_changed_ns, (int64_t)plat_now_ns());
-    plat_xchg32(&save_dirty, 1);
-}
 int fs_save_busy(void) {
     if (plat_cas32(&save_writers, 0, 0) > 0) return 1;
     return plat_cas32(&save_dirty, 0, 0) &&
@@ -157,22 +154,28 @@ static int remove_tree(const char *path) {
 //   <profile>/save-tx/new/         Commit's staging copy of the working copy
 //   <profile>/save-tx/ready-<n>/   a finished commit not swapped in yet: the newest save
 //   <profile>/save-tx/old/         the committed save a Commit replaced, on its way to save-backup
+//   <profile>/save-tx/ready-<n>.txt, work.txt   what that folder and the save it is to replace were (section "notes")
 //
-// Commit: (1) copy work to new and flush every file (FlushFileBuffers) and directory, a file equal to the newest
-// save's as a hard link to it; (2) rename new to ready-<n>, the commit point, and delete the ready-<n> it supersedes;
-// (3) rename save/<uid> to old; (4) rename ready-<n> to save/<uid>; (5) move old to save-backup/<UTC time> and keep
-// the newest three. Every rename is durable (plat_fs_rename). Windows refuses (3) while any file under save/<uid> is
-// open, in this or another process (a virus scanner, Explorer's preview, a sync tool), and a folder an elevated run
-// made can refuse it too. ready-<n> then stays the newest save: later working copies are made from it, and the next
-// Commit and the next start try (3) to (5) again. The game's Commit returns 0 once the steps are queued; a thread runs
-// them (95-135 ms on the game thread before, in the 1.4.3 fight save) while every change to the working copy waits in
-// save_touched, and Unmount and the next Commit wait too. A crash in that time loses this Commit only, and a failed
-// one is logged instead of returned. The recovery rule at start (save_recover):
-//   new present          an unfinished copy: deleted (rollback). An older build renamed save/<uid> away before its
-//                        finished copy: with save/<uid> and ready-<n> absent, new is that copy and becomes save/<uid>;
-//   ready-<n> present    the highest n is the newest save and (3) to (5) run (roll forward); the others are deleted;
+// Commit: (1) copy work to new and flush every file (FlushFileBuffers) and directory, a file equal to the newest save's
+// as a hard link to it; (2) rename new to ready-<n>, the commit point, and delete the ready-<n> it supersedes; (3)
+// rename save/<uid> to old; (4) rename ready-<n> to save/<uid>; (5) move old to save-backup/<UTC time> and keep the
+// newest three. Every rename is durable (plat_fs_rename). Windows refuses (3) while any file under save/<uid> is open,
+// in this or another process (a virus scanner, Explorer's preview, a sync tool), and a folder an elevated run made can
+// refuse it too. ready-<n> then stays the newest save: later working copies are made from it, and the next Commit and
+// the next start try (3) to (5) again. They also wait while a superseded ready-<n> cannot be deleted: as long as one
+// with a file in it is there the newest save keeps the highest number, so the start never takes an older one. The
+// game's Commit returns 0 once the steps are queued; a thread runs them (95-135 ms on the game thread before, in the
+// 1.4.3 fight save) while every change to the working copy waits in save_touched, and Unmount and the next Commit wait
+// too. A crash in that time loses this Commit only. One that fails before (2) is tried again (section "commits").
+// The recovery rule at start (save_recover); a folder without a file in it is never a save, whatever its name:
+//   ready-<n> present    the highest n is the newest save and (3) to (5) run (roll forward), unless its note says that
+//                        the committed save has been changed since: a copy the player put back wins, and ready-<n>
+//                        goes to save-backup. The others are deleted;
+//   work with a note     the game's last Commit, which could not be copied: work itself becomes the next ready-<n>;
+//   new present          an unfinished copy: deleted (rollback);
 //   save/<uid> absent    with no ready-<n> either, old goes back to save/<uid>.
-// Then old, if present, goes to save-backup, and work (changes no Commit took) is deleted.
+// Then old, if present, goes to save-backup, and work (changes no Commit took) is deleted. A folder a program holds a
+// file in stays behind (new and work then get another name, new-2) and goes at a later start.
 #define SAVE_BACKUPS 3
 #define COPY_CHUNK (1u << 20)
 
@@ -181,6 +184,7 @@ static char ready_root[1100];   // the newest finished commit not swapped in, em
 static unsigned ready_seq;      // the highest ready-<n> this run made or found
 static PlatMutex tx_lock = PLAT_MUTEX_INIT;   // taken before lock, never inside it
 static int save_mounts;                  // M_SAVE mounts: the working copy exists while this is above 0
+static uint8_t copy_buf[2][COPY_CHUNK];  // tx_lock held, or the start's one thread
 
 // Probe hook: Commit stops at its tx_crash_at-th step (from 1) and leaves the disk as a process killed there would.
 static int tx_crash_at, tx_step, tx_dead;
@@ -190,6 +194,18 @@ static int crashed(void) {
 }
 
 static int exists(const char *p) { return plat_fs_kind(p) != PLAT_FS_MISSING; }
+
+// What stopped the commit (or the start) that runs now: its first failure, with the system's reason, for the log and
+// the player's notice. tx_lock held.
+static struct { int reason; char text[700]; } fail;   // reason: PLAT_FS_*, 0 none
+static void failed(const char *what, const char *path) {
+    if (fail.reason) return;
+    char why[512];
+    const char *leaf = strrchr(path, '/');
+    fail.reason = plat_fs_why(why, sizeof why);
+    if (!fail.reason) fail.reason = PLAT_FS_ERROR;
+    snprintf(fail.text, sizeof fail.text, "%s %.100s: %s", what, leaf ? leaf + 1 : path, why);
+}
 
 // Rename a directory, durably; retried every 50 ms, tries times in all, while another process (a virus scanner, the
 // indexer) holds a file in it. 0 on success.
@@ -204,29 +220,55 @@ static int move_dir(const char *from, const char *to, int tries) {
     return -1;
 }
 
+// remove_tree, retried the same way. 0 when nothing is there any more.
+#define DROP_TRIES 4   // 200 ms: for what may as well stay until the next start
+static int drop_dir(const char *path, int tries) {
+    for (int i = 0; i < tries; i++) {
+        if (i) plat_sleep_ms(50);
+        if (!remove_tree(path)) return 0;
+    }
+    return -1;
+}
+
+// An empty place in save-tx for a folder of this run: base, or base-2 to base-9 when something in the one before it
+// cannot be deleted. The path into root; 0 when all of them are taken.
+static int tx_place(char *root, const char *base) {
+    for (int i = 1; i < 10; i++) {
+        if (i == 1) snprintf(root, 1100, "%s/%s", tx_root, base);
+        else snprintf(root, 1100, "%s/%s-%d", tx_root, base, i);
+        if (!strcmp(root, ready_root)) continue;   // work_recover's
+        if (!drop_dir(root, i == 1 ? DROP_TRIES : 1)) {
+            fail.reason = 0;
+            return 1;
+        }
+        failed("deleting", root);
+    }
+    return 0;
+}
+
 // Copy one file; the source may be open for writing (a save file the game has not closed). 0 on success.
 static int copy_file(const char *src, const char *dst, int durable, uint64_t *bytes) {
     PlatFile *in = plat_fs_open(src, 0, NULL);
-    if (!in) return -1;
+    if (!in) return failed("opening", src), -1;
     PlatFile *out = plat_fs_create(dst, NULL);
     if (!out) {
+        failed("creating", dst);
         plat_file_close(in);
         return -1;
     }
-    uint8_t *buf = malloc(COPY_CHUNK);
-    need(buf != NULL, "copy buffer");
     int ok = 1;
-    for (uint64_t at = 0;;) {
-        int64_t got = plat_file_pread(in, buf, COPY_CHUNK, at);
-        if (got < 0) ok = 0;
-        if (!ok || !got) break;
-        if (plat_file_pwrite(out, buf, (uint32_t)got, at) != got) ok = 0;
-        if (!ok) break;
-        at += (uint64_t)got;
-        *bytes += (uint64_t)got;
+    for (uint64_t at = 0; ok;) {
+        int64_t got = plat_file_pread(in, copy_buf[0], COPY_CHUNK, at);
+        if (got < 0) failed("reading", src), ok = 0;
+        if (got <= 0) break;
+        for (int64_t done = 0; ok && done < got;) {   // a disk that fills up may take a part and refuse the rest
+            int64_t put = plat_file_pwrite(out, copy_buf[0] + done, (uint32_t)(got - done), at + (uint64_t)done);
+            if (put <= 0) failed("writing", dst), ok = 0;
+            else done += put;
+        }
+        if (ok) at += (uint64_t)got, *bytes += (uint64_t)got;
     }
-    if (ok && durable) ok = plat_file_fsync(out);
-    free(buf);
+    if (ok && durable && !plat_file_fsync(out)) failed("flushing", dst), ok = 0;
     plat_file_close(in);
     plat_file_close(out);
     return ok ? 0 : -1;
@@ -237,15 +279,12 @@ static int same_file(const char *a, const char *b) {
     PlatFile *h[2] = {plat_fs_open(a, 0, NULL), plat_fs_open(b, 0, NULL)};
     PlatFileId ia, ib;
     int same = h[0] && h[1] && plat_file_id(h[0], &ia) && plat_file_id(h[1], &ib) && ia.size == ib.size;
-    uint8_t *buf = same ? malloc(2 * (size_t)COPY_CHUNK) : NULL;
-    if (same) need(buf != NULL, "compare buffer");
     for (uint64_t at = 0; same;) {
-        int64_t ga = plat_file_pread(h[0], buf, COPY_CHUNK, at), gb = plat_file_pread(h[1], buf + COPY_CHUNK, COPY_CHUNK, at);
-        if (ga < 0 || ga != gb || memcmp(buf, buf + COPY_CHUNK, (size_t)ga)) same = 0;
+        int64_t ga = plat_file_pread(h[0], copy_buf[0], COPY_CHUNK, at), gb = plat_file_pread(h[1], copy_buf[1], COPY_CHUNK, at);
+        if (ga < 0 || ga != gb || memcmp(copy_buf[0], copy_buf[1], (size_t)ga)) same = 0;
         else if (!ga) break;
         at += (uint64_t)ga;
     }
-    free(buf);
     for (int i = 0; i < 2; i++)
         if (h[i]) plat_file_close(h[i]);
     return same;
@@ -258,10 +297,10 @@ static int same_file(const char *a, const char *b) {
 // of all 82 (300-380 ms of flushes on the game thread). 0 on success.
 static int copy_tree(const char *src, const char *dst, const char *base, int durable, int *nfiles, int *nlinked,
                      uint64_t *bytes) {
-    if (plat_fs_mkdir(dst)) return -1;
+    if (plat_fs_mkdir(dst)) return failed("creating", dst), -1;
     Listing l;
-    if (list_dir(src, &l)) return -1;
-    int bad = 0;
+    int bad = list_dir(src, &l);
+    if (bad) failed("reading", src);
     for (int i = 0; i < l.n && !bad; i++) {
         if (l.e[i].kind == PLAT_FS_LINK) continue;
         char *s = join(src, l.e[i].name), *d = join(dst, l.e[i].name);
@@ -280,7 +319,7 @@ static int copy_tree(const char *src, const char *dst, const char *base, int dur
     }
     listing_free(l.e, l.n);
     if (!bad && durable) plat_fs_sync_dir(dst);
-    return bad;
+    return bad ? -1 : 0;
 }
 
 static int listed_cmp(const void *a, const void *b) {
@@ -321,9 +360,31 @@ static int same_tree(const char *a, const char *b) {
     return same;
 }
 
+// Every file of a tree to the disk (the working copy's are written without). 0 on success.
+static int sync_tree(const char *dir) {
+    Listing l;
+    int bad = list_dir(dir, &l);
+    if (bad) failed("reading", dir);
+    for (int i = 0; i < l.n && !bad; i++) {
+        char *p = join(dir, l.e[i].name);
+        if (l.e[i].kind == PLAT_FS_DIR) bad = sync_tree(p);
+        else if (l.e[i].kind == PLAT_FS_FILE) {
+            PlatFile *f = plat_fs_open(p, 1, NULL);
+            bad = !f || !plat_file_fsync(f);
+            if (bad) failed("flushing", p);
+            if (f) plat_file_close(f);
+        }
+        free(p);
+    }
+    listing_free(l.e, l.n);
+    if (!bad) plat_fs_sync_dir(dir);
+    return bad ? -1 : 0;
+}
+
+// ---- backups
 static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
 
-// The backups' folder names (digits first), sorted: oldest first, as rotate_backup names them in creation order.
+// The backups' folder names (digits first), sorted: oldest first, as to_backup names them in creation order.
 static int backup_names(char (*names)[48]) {
     int n = 0;
     Listing l;
@@ -337,11 +398,24 @@ static int backup_names(char (*names)[48]) {
     return n;
 }
 
-// Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS. The name always sorts after
-// every existing one: a commit in the same millisecond as the newest backup (or after the clock went back) takes its
-// time and the next -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made.
-static void rotate_backup(void) {
-    if (!exists(old_root)) return;
+// Deletes all backups but the newest keep, and those without a file in them, which are none (older versions kept the
+// empty folder of a first start as one). How many it deleted.
+static int prune_backups(int keep) {
+    static char names[64][48];
+    int gone = 0;
+    for (int i = backup_names(names) - 1; i >= 0; i--) {
+        char *p = join(backup_root, names[i]);
+        if (keep > 0 && save_holds_a_file(p)) keep--;
+        else gone += !remove_tree(p);
+        free(p);
+    }
+    return gone;
+}
+
+// Move from to save-backup/<UTC time>, which keeps the newest SAVE_BACKUPS. The name always sorts after every existing
+// one: a commit in the same millisecond as the newest backup (or after the clock went back) takes its time and the next
+// -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made. 0 on success.
+static int to_backup(const char *from) {
     static char names[64][48];
     int n = backup_names(names);
     uint64_t ns = plat_unix_time_ns();
@@ -359,46 +433,172 @@ static void rotate_backup(void) {
         while (strcmp(name, newest) <= 0 && k < 100000);
     }
     char *dst = join(backup_root, name);
-    if (move_dir(old_root, dst, MOVE_TRIES)) {
-        rt_log("fs: cannot move the replaced save to save-backup; deleted");
-        remove_tree(old_root);
-    }
+    int bad = move_dir(from, dst, MOVE_TRIES);
     free(dst);
-    n = backup_names(names);
-    for (int i = 0; i + SAVE_BACKUPS < n; i++) {
-        char *p = join(backup_root, names[i]);
-        remove_tree(p);
+    if (!bad) prune_backups(SAVE_BACKUPS);
+    return bad;
+}
+
+// Step (5). An old without a file is the empty folder every first start makes: no save.
+static void rotate_backup(void) {
+    if (!exists(old_root)) return;
+    if (save_holds_a_file(old_root)) {
+        if (!to_backup(old_root)) return;
+        rt_log("fs: cannot move the replaced save to save-backup; deleted");
+    }
+    drop_dir(old_root, DROP_TRIES);
+}
+
+// The disk is full: the oldest of SAVE_BACKUPS backups goes before the commit instead of after it, so that saving again
+// and again needs no more room than the saves that are there take. 1 when that freed some.
+static int make_room(void) {
+    if (!prune_backups(SAVE_BACKUPS - 1)) return 0;
+    rt_log("fs: the disk is full (%s): the oldest save in save-backup was deleted to make room", fail.text);
+    return 1;
+}
+
+// ---- notes: what a waiting save was made after
+// ready-<n> is newer than the committed save only as long as nobody touches either. RecompLauncher puts an older copy of
+// the profile folder back file by file, and leaves behind what it cannot delete; players copy a save by hand. So a
+// finished commit that has to wait gets ready-<n>.txt beside it: the SHA-256 of its files and of the save it is to
+// replace. The next start takes it only when both are still so. work.txt says the same of a working copy whose Commit
+// could not be copied; without one the working copy holds changes no Commit took.
+typedef struct { uint8_t tree[32], base[32]; } Note;
+
+// The names, sizes and bytes of dir's files into s, in the order of their names. 0 when one cannot be read.
+static int digest_files(const char *dir, const char *rel, Sha256 *s, int *nfiles) {
+    Listing l;
+    int ok = !list_dir(dir, &l);
+    if (ok) qsort(l.e, (size_t)l.n, sizeof *l.e, listed_cmp);
+    for (int i = 0; ok && i < l.n; i++) {
+        if (l.e[i].kind == PLAT_FS_LINK) continue;
+        char *p = join(dir, l.e[i].name), *r = join(rel, l.e[i].name);
+        if (l.e[i].kind == PLAT_FS_DIR) ok = digest_files(p, r, s, nfiles);
+        else {
+            PlatFile *f = plat_fs_open(p, 0, NULL);
+            uint64_t at = 0;
+            int64_t got = f ? 0 : -1;
+            sha256_update(s, r, strlen(r) + 1);
+            while (f && (got = plat_file_pread(f, copy_buf[0], COPY_CHUNK, at)) > 0)
+                sha256_update(s, copy_buf[0], (size_t)got), at += (uint64_t)got;
+            sha256_update(s, &at, sizeof at);
+            if (f) plat_file_close(f);
+            ok = !got;
+            ++*nfiles;
+        }
+        free(p);
+        free(r);
+    }
+    listing_free(l.e, l.n);
+    return ok;
+}
+
+// The SHA-256 of a tree's files; all zero when it has none (folders alone do not count: a copy that was put back has
+// none) and for NULL, no save.
+static int tree_digest(const char *dir, uint8_t out[32]) {
+    Sha256 s;
+    int nfiles = 0;
+    sha256_init(&s);
+    int ok = !dir || !exists(dir) || digest_files(dir, "", &s, &nfiles);
+    sha256_final(&s, out);
+    if (!nfiles) memset(out, 0, 32);
+    return ok;
+}
+
+// The last write to any file of a tree into *t, in the system's units. 0 when one cannot be asked.
+static int tree_time(const char *dir, uint64_t *t) {
+    Listing l;
+    int ok = !list_dir(dir, &l);
+    for (int i = 0; ok && i < l.n; i++) {
+        char *p = join(dir, l.e[i].name);
+        if (l.e[i].kind == PLAT_FS_DIR) ok = tree_time(p, t);
+        else if (l.e[i].kind == PLAT_FS_FILE) {
+            PlatFileId id;
+            PlatFile *f = plat_fs_open(p, 0, NULL);
+            ok = f && plat_file_id(f, &id);
+            if (ok && id.write_time > *t) *t = id.write_time;
+            if (f) plat_file_close(f);
+        }
         free(p);
     }
+    listing_free(l.e, l.n);
+    return ok;
+}
+
+static void note_path(const char *dir, char out[1110]) { snprintf(out, 1110, "%s.txt", dir); }
+
+static void note_drop(const char *dir) {
+    char p[1110];
+    note_path(dir, p);
+    if (exists(p)) plat_fs_unlink(p);
+}
+
+static void note_write(const char *dir, const char *base) {
+    char p[1110], text[160];
+    Note n;
+    note_path(dir, p);
+    if (!tree_digest(dir, n.tree) || !tree_digest(base, n.base)) return;   // unreadable now: judged by its time later
+    int at = 0;
+    const uint8_t *d[2] = {n.tree, n.base};
+    for (int k = 0; k < 2; k++) {
+        at += snprintf(text + at, sizeof text - (size_t)at, "%s ", k ? "\nreplaces" : "save");
+        for (int i = 0; i < 32; i++) at += snprintf(text + at, sizeof text - (size_t)at, "%02x", d[k][i]);
+    }
+    text[at++] = '\n';
+    if (!plat_file_write_atomic(p, text, (size_t)at)) rt_log("fs: cannot write %s", p);
+}
+
+static int note_read(const char *dir, Note *n) {
+    char p[1110];
+    note_path(dir, p);
+    uint64_t size = 0;
+    char *text = (char *)plat_file_read(p, &size), *at = text;
+    uint8_t *d[2] = {n->tree, n->base};
+    int ok = text != NULL;
+    for (int k = 0; ok && k < 2; k++) {
+        size_t skip = strlen(k ? "\nreplaces " : "save ");
+        ok = !strncmp(at, k ? "\nreplaces " : "save ", skip);
+        at += ok ? skip : 0;
+        for (int i = 0; ok && i < 32; i++, at += 2) {
+            unsigned v;
+            ok = sscanf(at, "%2x", &v) == 1 && at[1];
+            if (ok) d[k][i] = (uint8_t)v;
+        }
+    }
+    free(text);
+    return ok;
+}
+
+// Whether the save in other was written clearly after the one in dir; 10 s, as the files of one copy are all put back
+// within seconds.
+static int outdated(const char *dir, const char *other) {
+    uint64_t t[2] = {0, 0};
+    return tree_time(dir, &t[0]) && tree_time(other, &t[1]) && t[1] > t[0] + 10 * PLAT_FILE_TIME_HZ;
+}
+
+// Whether dir, a save newer than the one in other, may still replace it. Without a note (an older version of the game,
+// one that ended before it could write it, or a copy put back over it) a clearly newer write in other says that it was
+// made or put there later.
+enum { TAKE, SAME, REFUSE };
+static int judge(const char *dir, const char *other) {
+    Note was, is;
+    if (!other) return TAKE;   // there is nothing else
+    if (!note_read(dir, &was)) return outdated(dir, other) ? REFUSE : TAKE;
+    if (!tree_digest(dir, is.tree) || !tree_digest(other, is.base)) return TAKE;   // cannot be read: as the names say
+    if (!memcmp(is.base, was.tree, 32)) return SAME;
+    return memcmp(is.tree, was.tree, 32) || memcmp(is.base, was.base, 32) ? REFUSE : TAKE;
+}
+
+// ---- finished commits
+// The committed save, or the one a Commit was replacing when it ended; NULL when neither has a file.
+static const char *committed_save(void) {
+    return save_holds_a_file(save_root) ? save_root : save_holds_a_file(old_root) ? old_root : NULL;
 }
 
 // The newest save: the finished commit waiting to be swapped in, else the committed save.
-static const char *newest_save(void) { return *ready_root ? ready_root : save_root; }
-
-// Steps (3) to (5): swap the finished commit ready_root in for the committed save. 0 on success; on failure
-// ready_root stays the newest save. (3) is tried for 200 ms only: the commit is safe in ready_root, the next Commit
-// or start tries again, and the game's next change to its save data waits for this one.
-#define SWAP_TRIES 4
-static int swap_in(void) {
-    if (!*ready_root) return 0;
-    rotate_backup();   // an old left by a failed (5): (3) needs its name
-    if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
-        char why[512];
-        plat_fs_busy_reason(save_root, why, sizeof why);
-        rt_log("fs: save commit: the committed save cannot be replaced (%s); the commit waits in %s and the next "
-               "Commit or start retries", *why ? why : "a file in it is in use", ready_root);
-        return -1;
-    }
-    if (crashed()) return -1;
-    if (move_dir(ready_root, save_root, MOVE_TRIES)) {
-        rt_log("fs: save commit: cannot move the finished commit to the committed save; it waits in %s", ready_root);
-        move_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
-        return -1;
-    }
-    *ready_root = 0;
-    if (crashed()) return -1;
-    rotate_backup();
-    return 0;
+static const char *newest_save(void) {
+    const char *committed = committed_save();
+    return *ready_root ? ready_root : committed ? committed : save_root;
 }
 
 // The number n of a "ready-<n>" name, 0 for any other name.
@@ -409,66 +609,224 @@ static unsigned ready_number(const char *name) {
     return *end || n > 0xffffffffu ? 0 : (unsigned)n;
 }
 
-// Startup: the newest finished commit into ready_root; the older ones, which it supersedes, are deleted.
-static void ready_scan(void) {
+static int ready_cmp(const void *a, const void *b) {   // the highest number first
+    unsigned x = ready_number(((const Listed *)a)->name), y = ready_number(((const Listed *)b)->name);
+    return x < y ? 1 : x > y ? -1 : listed_cmp(a, b);
+}
+
+static void ready_drop(const char *path) {
+    if (!drop_dir(path, DROP_TRIES)) note_drop(path);
+}
+
+// Whether a ready-<n> besides ready_root still has a file in it after a try to delete it.
+static int ready_others(void) {
+    int left = 0;
     Listing l;
     list_dir(tx_root, &l);
-    *ready_root = 0, ready_seq = 0;
-    for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && ready_number(l.e[i].name) > ready_seq) ready_seq = ready_number(l.e[i].name);
     for (int i = 0; i < l.n; i++) {
-        unsigned n = l.e[i].kind == PLAT_FS_DIR ? ready_number(l.e[i].name) : 0;
-        char *p = n ? join(tx_root, l.e[i].name) : NULL;
-        if (n == ready_seq && p) snprintf(ready_root, sizeof ready_root, "%s", p);
-        else if (p) remove_tree(p);
+        if (l.e[i].kind != PLAT_FS_DIR || !ready_number(l.e[i].name)) continue;
+        char *p = join(tx_root, l.e[i].name);
+        if (strcmp(p, ready_root)) {
+            ready_drop(p);
+            left |= save_holds_a_file(p);
+        }
         free(p);
     }
     listing_free(l.e, l.n);
+    return left;
+}
+
+// Steps (3) to (5): swap the finished commit ready_root in for the committed save. 0 on success; on failure
+// ready_root stays the newest save. (3) is tried for 200 ms only: the commit is safe in ready_root, the next Commit
+// or start tries again, and the game's next change to its save data waits for this one.
+#define SWAP_TRIES 4
+static int swap_in(void) {
+    if (!*ready_root) return 0;
+    if (ready_others()) {
+        rt_log("fs: save commit: an older finished commit in save-tx cannot be deleted (a file in it is in use); the "
+               "newest waits in %s and the next Commit or start retries", ready_root);
+        note_write(ready_root, committed_save());
+        return -1;
+    }
+    rotate_backup();   // an old left by a failed (5): (3) needs its name
+    if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
+        char why[512];
+        plat_fs_busy_reason(save_root, why, sizeof why);
+        rt_log("fs: save commit: the committed save cannot be replaced (%s); the commit waits in %s and the next "
+               "Commit or start retries", *why ? why : "a file in it is in use", ready_root);
+        note_write(ready_root, committed_save());
+        return -1;
+    }
+    if (crashed()) return -1;
+    if (move_dir(ready_root, save_root, MOVE_TRIES)) {
+        rt_log("fs: save commit: cannot move the finished commit to the committed save; it waits in %s", ready_root);
+        move_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
+        note_write(ready_root, committed_save());
+        return -1;
+    }
+    note_drop(ready_root);
+    *ready_root = 0;
+    if (crashed()) return -1;
+    rotate_backup();
+    return 0;
+}
+
+// The commit point: the finished copy from becomes the next ready-<n>, which supersedes the one before (the working
+// copy it was made from held all of that one). 0 on success.
+static int make_ready(const char *from) {
+    char ready[1100];
+    snprintf(ready, sizeof ready, "%s/ready-%010u", tx_root, ready_seq + 1);
+    if (move_dir(from, ready, MOVE_TRIES)) {
+        char why[256];
+        failed("renaming", from);
+        plat_fs_busy_reason(from, why, sizeof why);
+        if (*why) snprintf(fail.text + strlen(fail.text), sizeof fail.text - strlen(fail.text), ", held by %s", why);
+        return -1;
+    }
+    ready_seq++;
+    if (*ready_root) ready_drop(ready_root);
+    snprintf(ready_root, sizeof ready_root, "%s", ready);
+    return 0;
+}
+
+// The working copy itself becomes the finished commit. For a Commit that could not be copied (it needs no space), once
+// nothing writes to the working copy any more: at the end of the process and at the next start. 0 on success.
+static int work_make_ready(void) {
+    fail.reason = 0;
+    if (!save_holds_a_file(work_root) || sync_tree(work_root) || make_ready(work_root)) return -1;
+    note_drop(work_root);
+    return 0;
+}
+
+// ---- start
+// The newest finished commit into ready_root; the older ones, which it supersedes, are deleted. When the newest is not
+// taken a copy was put back, and an older one may have come with it: as late as the committed save.
+static void ready_scan(void) {
+    Listing l;
+    list_dir(tx_root, &l);
+    qsort(l.e, (size_t)l.n, sizeof *l.e, ready_cmp);
+    *ready_root = 0, ready_seq = l.n ? ready_number(l.e[0].name) : 0;
+    int found = 0, refused = 0;
+    for (int i = 0; i < l.n && ready_number(l.e[i].name); i++) {
+        if (l.e[i].kind != PLAT_FS_DIR) continue;
+        char *p = join(tx_root, l.e[i].name);
+        int verdict = SAME;
+        if (!found && save_holds_a_file(p)) {
+            verdict = judge(p, committed_save());
+            if (refused && (verdict == REFUSE || outdated(p, committed_save()))) verdict = SAME;
+            else found = verdict != REFUSE;
+        }
+        if (verdict == TAKE) snprintf(ready_root, sizeof ready_root, "%s", p);
+        else if (verdict == REFUSE) {
+            refused = 1;
+            int kept = !to_backup(p);
+            rt_log("fs: the finished commit in save-tx/%s is not taken: the committed save was changed after it; %s",
+                   l.e[i].name, kept ? "it is kept in save-backup" : "it cannot be moved to save-backup now");
+            if (kept) note_drop(p);
+        } else ready_drop(p);
+        free(p);
+    }
+    listing_free(l.e, l.n);
+}
+
+// A working copy with a note is the game's last Commit, when both it and the newest save still are what the note says:
+// it becomes the next ready-<n>, or is the newest save where it is while a program holds a file in it.
+static void work_recover(void) {
+    Note was, is;
+    Listing l;
+    int taken = 0;
+    list_dir(tx_root, &l);
+    for (int i = 0; i < l.n && !taken; i++) {
+        if (l.e[i].kind != PLAT_FS_DIR || strncmp(l.e[i].name, "work", 4)) continue;
+        snprintf(work_root, sizeof work_root, "%s/%s", tx_root, l.e[i].name);
+        taken = note_read(work_root, &was) && save_holds_a_file(work_root) && tree_digest(work_root, is.tree) &&
+                tree_digest(*ready_root ? ready_root : committed_save(), is.base) &&
+                !memcmp(is.tree, was.tree, 32) && !memcmp(is.base, was.base, 32);
+        if (taken && work_make_ready()) snprintf(ready_root, sizeof ready_root, "%s", work_root);
+    }
+    listing_free(l.e, l.n);
+    if (taken) rt_log("fs: the last run could not write its last Commit; its working copy is the save now");
+}
+
+// What no rule wants any more: working and staging copies, notes without their folder, half-written notes. 1 when there
+// was a working copy.
+static int tx_clean(void) {
+    int work = 0;
+    Listing l;
+    list_dir(tx_root, &l);
+    for (int i = 0; i < l.n; i++) {
+        const char *name = l.e[i].name;
+        size_t len = strlen(name);
+        char *p = join(tx_root, name);
+        if (l.e[i].kind == PLAT_FS_FILE && len > 4 && !strcmp(name + len - 4, ".tmp")) plat_fs_unlink(p);
+        else if (l.e[i].kind == PLAT_FS_FILE && len > 4 && !strcmp(name + len - 4, ".txt")) {
+            char *dir = strdup(p);
+            need(dir != NULL, "path allocation");
+            dir[strlen(dir) - 4] = 0;
+            if (strcmp(dir, ready_root) && (!ready_number(strrchr(dir, '/') + 1) || !exists(dir))) plat_fs_unlink(p);
+            free(dir);
+        } else if (l.e[i].kind != PLAT_FS_FILE && (!strncmp(name, "work", 4) || !strncmp(name, "new", 3)) &&
+                   strcmp(p, ready_root)) {
+            work |= !strncmp(name, "work", 4);
+            if (drop_dir(p, DROP_TRIES)) rt_log("fs: save-tx/%s stays for now: a program holds a file in it", name);
+        }
+        free(p);
+    }
+    listing_free(l.e, l.n);
+    return work;
 }
 
 // Startup: finish or roll back an interrupted Commit and drop uncommitted changes (the rule above).
 static void save_recover(void) {
     const char *did = "nothing to recover";
     ready_scan();
-    int has_save = exists(save_root);
-    if (exists(new_root) && !has_save && !*ready_root) {
-        if (move_dir(new_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot complete an interrupted save commit");
-        did = "completed an interrupted commit";
-        has_save = 1;
-    } else if (exists(new_root)) {
-        if (remove_tree(new_root)) rt_fatal("fs: cannot delete an unfinished save commit");
-        did = "rolled back an unfinished commit";
-    }
-    if (!has_save && !*ready_root && exists(old_root)) {
-        if (move_dir(old_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot roll back an interrupted save commit");
+    if (exists(new_root)) did = "rolled back an unfinished commit";
+    work_recover();
+    if (!*ready_root && committed_save() == old_root) {   // save/<uid> is missing, or the empty folder of a later start
         did = "rolled back an interrupted commit";
-    } else if (exists(old_root))
+        drop_dir(save_root, DROP_TRIES);
+        if (move_dir(old_root, save_root, MOVE_TRIES))
+            did = "the committed save stays in save-tx/old, where a program holds a file in it; the game loads it from there";
+    } else if (exists(old_root)) {
         did = "moved the save an interrupted commit replaced to save-backup";
-    rotate_backup();
+        rotate_backup();
+    }
     if (*ready_root)
         did = swap_in() ? "a finished commit still waits in save-tx; the game loads it from there"
                         : "completed a finished commit";
-    if (exists(work_root)) {
-        if (remove_tree(work_root)) rt_fatal("fs: cannot delete the old save working copy");
-        if (!strcmp(did, "nothing to recover"))
-            did = "deleted the last run's working copy (changes after its last Commit)";
-    }
+    if (tx_clean() && !strcmp(did, "nothing to recover"))
+        did = "deleted the last run's working copy (changes after its last Commit)";
     rt_log("host save recovery: %s", did);
 }
+
+static int work_kept;   // the working copy is the game's last Commit, which could not be made: neither the last Unmount
+                        // nor the next mount touches it
 
 // The first save mount: a fresh working copy of the newest save.
 static void work_create(void) {
     int n = 0, linked = 0;
     uint64_t bytes = 0;
-    if (remove_tree(work_root) || copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes))
-        rt_fatal("fs: cannot make the save working copy");
+    if (work_kept && exists(work_root)) return;
+    for (int i = 0;; i++) {   // up to 5 s for a program that holds the save, and the oldest backup for a full disk
+        n = 0, bytes = 0, fail.reason = 0;
+        if (tx_place(work_root, "work") && !copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes)) break;
+        if (fail.reason == PLAT_FS_FULL && make_room()) continue;
+        if (fail.reason == PLAT_FS_FULL) {
+            rt_log("fs: the disk is full: there is no room for the save's working copy");
+            plat_message(menu_text(UI_MENU_SAVE_NO_START), menu_text(UI_MENU_SAVE_NO_START_TEXT), 60);
+        }
+        if (i == 20 || fail.reason == PLAT_FS_FULL) rt_fatal("fs: cannot make the save working copy (%s)", fail.text);
+        plat_sleep_ms(250);
+    }
     rt_log("host save working copy: %d files, %.1f MiB", n, bytes / 1048576.0);
 }
 
-// The last save unmount: changes no Commit took are dropped.
+// The last save unmount: changes no Commit took are dropped, a Commit that could not be made is not.
 static void work_discard(void) {
+    if (work_kept) return;
     if (plat_xchg32(&save_dirty, 0)) rt_log("fs: save unmounted without Commit; changes discarded");
     if (remove_tree(work_root)) rt_log("fs: save working copy not fully deleted (a file still open?)");
+    note_drop(work_root);
 }
 
 // Commit of the save mount, tx_lock held. Steps (1) to (5) above; a failure before (2) leaves the newest save as it
@@ -478,11 +836,14 @@ static uint32_t save_commit_locked(void) {
     int nfiles = 0, linked = 0;
     tx_step = tx_dead = 0;
     const char *base = exists(newest_save()) ? newest_save() : NULL;
-    if (remove_tree(new_root) || copy_tree(work_root, new_root, base, 1, &nfiles, &linked, &bytes)) {
-        if (tx_dead) return FS_R_INVALID_ARGUMENT;
-        rt_log("fs: save commit: copying the working copy failed; the newest save is unchanged");
-        remove_tree(new_root);
-        return FS_R_INVALID_ARGUMENT;
+    for (int roomed = 0;; roomed = 1) {
+        nfiles = linked = 0, bytes = 0, fail.reason = 0;
+        if (tx_place(new_root, "new")) {
+            if (!copy_tree(work_root, new_root, base, 1, &nfiles, &linked, &bytes)) break;
+            if (tx_dead) return FS_R_INVALID_ARGUMENT;
+            remove_tree(new_root);
+        }
+        if (roomed || fail.reason != PLAT_FS_FULL || !make_room()) return FS_R_INVALID_ARGUMENT;
     }
     if (crashed()) return FS_R_INVALID_ARGUMENT;
     if (base && linked == nfiles && same_tree(new_root, base)) {   // the game rewrote equal bytes: no save, no backup
@@ -494,16 +855,10 @@ static uint32_t save_commit_locked(void) {
                waits ? "; the newest save waits in save-tx" : "");
         return 0;
     }
-    char ready[1100];
-    snprintf(ready, sizeof ready, "%s/ready-%010u", tx_root, ready_seq + 1);
-    if (move_dir(new_root, ready, MOVE_TRIES)) {
-        rt_log("fs: save commit: cannot finish the staging copy; the newest save is unchanged");
+    if (make_ready(new_root)) {
         remove_tree(new_root);
         return FS_R_INVALID_ARGUMENT;
     }
-    ready_seq++;
-    if (*ready_root) remove_tree(ready_root);   // superseded: the working copy it was made from held all of it
-    snprintf(ready_root, sizeof ready_root, "%s", ready);
     plat_xchg32(&save_dirty, 0);
     if (crashed()) return FS_R_INVALID_ARGUMENT;
     int waits = swap_in();
@@ -513,10 +868,82 @@ static uint32_t save_commit_locked(void) {
     return 0;
 }
 
-// The background commit: commit_pending from the game's Commit until the thread has run save_commit_locked.
+// ---- commits
+// The game's Commit is queued and answered at once: commit_pending from then until its thread has run
+// save_commit_locked. Nobody can be told of a Commit that fails: the game does not look at the result at all
+// (main+1e5e218). So the thread makes it again until it is on the disk, for as long as the working copy still is what
+// the game committed (its next Commit takes later changes along), and from the third try on the player reads why in the
+// picture. When the process ends before that, the working copy itself becomes the save (commit_finish, or work.txt at
+// the next start).
+#define TELL_TRIES 3
 static PlatMutex pend_lock = PLAT_MUTEX_INIT;
 static PlatCond pend_cv = PLAT_COND_INIT;
 static volatile int32_t commit_pending;
+static volatile int32_t commit_tid;    // the thread that runs the commit, 0 none
+static volatile int32_t commit_lost;   // the game's last Commit is not on the disk
+static volatile int32_t work_torn;     // a write into the working copy failed (write_refused): it is no save
+static int32_t work_gone;              // pend_lock: at the end the working copy became the save. A file the game has open
+                                       // in it is one of the save's then (Linux renames it all the same)
+static int32_t commit_no, save_changes, lost_changes;   // pend_lock: the game's Commits and changes so far, and those the
+                                                        // Commit that failed had
+static int lost_tries;                 // tx_lock: since when no Commit was made, how often, and when the player was told
+static uint64_t lost_ns, told_ns;
+static int32_t noted;                  // tx_lock: the Commit work.txt was written for
+
+void menu_notice(UiTextId head, UiTextId text, unsigned seconds);   // ui/menu.h, whose other half needs Vulkan's headers
+
+// The player hears that the game cannot save, for 20 s and once a minute until it can. tx_lock held.
+static void save_tell(int reason) {
+    uint64_t now = plat_now_ns();
+    if (told_ns && now - told_ns < 60000000000ull) return;
+    told_ns = now;
+    menu_notice(reason == PLAT_FS_FULL ? UI_MENU_SAVE_DISK_FULL : UI_MENU_SAVE_NOT_WRITTEN,
+                reason == PLAT_FS_FULL ? UI_MENU_SAVE_FREE_SPACE : UI_MENU_SAVE_BLOCKED, 20);
+}
+
+// Runs the commit commit_pending was set for. last: 1 nothing writes to the working copy afterwards, 2 the process ends
+// and what the game still has to write waits for that. 0 on success.
+static uint32_t commit_run(int last) {
+    plat_xchg32(&commit_tid, (int32_t)plat_thread_id());
+    plat_mutex_lock(&tx_lock);
+    uint32_t r = save_commit_locked();
+    int lost = r && !tx_dead;   // the probe's crash is no failure
+    if (lost) {
+        uint64_t now = plat_now_ns();
+        if (!lost_tries++) lost_ns = now;
+        if (lost_tries == 1 || lost_tries == TELL_TRIES || lost_tries % 12 == 0 || last)
+            rt_log("fs: save commit FAILED (%s), try %d in %.1f s; the save before it is whole on the disk", fail.text,
+                   lost_tries, (now - lost_ns) / 1e9);
+        if (lost_tries >= TELL_TRIES) save_tell(fail.reason);
+        if (last && !work_make_ready()) {
+            rt_log("fs: the working copy itself is the save now");
+            work_gone = last == 2;
+            swap_in();
+            plat_xchg32(&save_dirty, 0);
+            r = 0, lost = 0, lost_tries = 0;
+        } else if (noted != commit_no)
+            noted = commit_no, note_write(work_root, newest_save());
+    } else if (!r && lost_tries) {
+        rt_log("fs: the save is on the disk now, after %d failed tries in %.1f s", lost_tries, (plat_now_ns() - lost_ns) / 1e9);
+        if (told_ns) menu_notice(UI_MENU_SAVE_DONE, UI_MENU_SAVE_DONE_TEXT, 8);
+        note_drop(work_root);
+        lost_tries = 0, told_ns = 0, work_kept = 0;
+    }
+    plat_mutex_unlock(&tx_lock);
+    plat_dec32(&save_writers);
+    plat_mutex_lock(&pend_lock);
+    commit_lost = lost, lost_changes = save_changes;
+    commit_pending = 0, commit_tid = 0;
+    plat_mutex_unlock(&pend_lock);
+    plat_cond_broadcast(&pend_cv);
+    return r;
+}
+
+// Holding pend_lock: a commit begins.
+static void commit_begin(void) {
+    commit_pending = 1;
+    plat_inc32(&save_writers);   // fs_save_busy until it is done
+}
 
 static void save_wait_commit(void) {
     if (!plat_cas32(&commit_pending, 0, 0)) return;
@@ -525,40 +952,87 @@ static void save_wait_commit(void) {
     plat_mutex_unlock(&pend_lock);
 }
 
-void fs_save_flush(void) { save_wait_commit(); }
-
-static uint32_t commit_run(void) {
-    plat_mutex_lock(&tx_lock);
-    uint32_t r = save_commit_locked();
-    plat_dec32(&save_writers);
-    plat_mutex_unlock(&tx_lock);
+// Every change to save data comes here first (change 0: a file closed after its last write), so that none lands in a
+// commit's snapshot and a Commit that failed is not made again from what the game writes for the next one.
+static void save_touched(int change) {
     plat_mutex_lock(&pend_lock);
-    commit_pending = 0;
+    while (commit_pending || work_gone) plat_cond_wait(&pend_cv, &pend_lock);
+    save_changes += change;
+    plat_xchg64(&save_changed_ns, (int64_t)plat_now_ns());
+    plat_xchg32(&save_dirty, 1);
     plat_mutex_unlock(&pend_lock);
-    plat_cond_broadcast(&pend_cv);
-    return r;
 }
 
+// The thread of the game's Commit number no: until that Commit is on the disk, or the next one or the end takes over.
 static void commit_main(void *arg) {
-    (void)arg;
-    commit_run();
-    return;
+    int32_t no = (int32_t)(intptr_t)arg;
+    for (int n = 1; commit_run(0) && !tx_dead; n++) {
+        plat_sleep_ms(n == 1 ? 250 : n == 2 ? 1000 : 5000);
+        plat_mutex_lock(&pend_lock);
+        int due = commit_lost && !commit_pending && commit_no == no && save_changes == lost_changes;
+        if (due) commit_begin();
+        plat_mutex_unlock(&pend_lock);
+        if (!due) return;
+    }
 }
 
 static uint32_t save_commit(void) {
-    save_wait_commit();   // the previous Commit
+    if (plat_cas32(&work_torn, 0, 0)) return FS_R_INVALID_ARGUMENT;
+    plat_mutex_lock(&pend_lock);
+    while (commit_pending) plat_cond_wait(&pend_cv, &pend_lock);   // the previous Commit
+    int due = plat_cas32(&save_dirty, 0, 0);
+    int32_t no = commit_no += due != 0;
+    if (due) commit_begin();
+    plat_mutex_unlock(&pend_lock);
     static int quiet;
-    if (!plat_cas32(&save_dirty, 0, 0)) {
+    if (!due) {
         if (!quiet++) rt_log("fs commit save: nothing changed (logged once)");
         return 0;
     }
-    plat_inc32(&save_writers);   // fs_save_busy until the thread is done
-    plat_xchg32(&commit_pending, 1);
-    if (plat_thread_spawn(commit_main, NULL, "save commit", 0)) {
+    if (plat_thread_spawn(commit_main, (void *)(intptr_t)no, "save commit", 0)) {
         return 0;
     }
     rt_log("fs: cannot start the save commit thread; committing on the game thread");
-    return commit_run();
+    return commit_run(0);
+}
+
+// The process ends (1), or the last save mount goes (0): a Commit that runs is waited for, one that failed gets its last
+// try. At the end of the process files the game is writing right now have up to 3 s for their Commit, and there is a
+// second last try: the game may have opened its file for the next save during the first one, which Windows then refuses.
+static void commit_finish(int end) {
+    int lost, due;
+    for (int i = 0, tries = 0;; i++) {
+        plat_mutex_lock(&pend_lock);
+        while (commit_pending) plat_cond_wait(&pend_cv, &pend_lock);
+        lost = commit_lost, due = lost && save_changes == lost_changes;
+        if (due && tries <= end) {
+            tries++;
+            commit_no++;   // its thread stops
+            commit_begin();
+            plat_mutex_unlock(&pend_lock);
+            work_kept = commit_run(1 + end) != 0;
+            continue;
+        }
+        int wait = end && !due && i < 60 && fs_save_busy() && !plat_cas32(&work_torn, 0, 0);
+        plat_mutex_unlock(&pend_lock);
+        if (!wait) break;
+        plat_sleep_ms(50);
+    }
+    if (lost && !due) rt_log("fs: the last Commit that failed is lost: the game has written into the working copy since");
+    plat_mutex_lock(&tx_lock);
+    if (*ready_root) swap_in();   // what held the committed save may have let go of it
+    plat_mutex_unlock(&tx_lock);
+}
+
+void fs_save_flush(void) { commit_finish(1); }
+
+void fs_save_finish(uint32_t ms) {
+    if (!plat_cas32(&commit_pending, 0, 0) || (uint32_t)plat_cas32(&commit_tid, 0, 0) == plat_thread_id()) return;
+    uint64_t t0 = plat_now_ns(), end = t0 + ms * 1000000ull;
+    while (plat_cas32(&commit_pending, 0, 0) && plat_now_ns() < end) plat_sleep_ms(5);
+    rt_log("fs: the save that was being written is %s (waited %.0f ms)",
+           plat_cas32(&commit_pending, 0, 0) ? "NOT complete: the one before it is kept" : "complete",
+           (plat_now_ns() - t0) / 1e6);
 }
 
 // ---- storage roots
@@ -684,7 +1158,7 @@ static uint32_t save_change_path(const char *path, char *out, size_t cap) {
     int kind = M_FREE;
     uint32_t r = host_path_kind(path, out, cap, &kind);
     if (!r && kind == M_SAVE_RO) return FS_R_UNSUPPORTED_OPEN;
-    if (!r && kind == M_SAVE) save_touched();
+    if (!r && kind == M_SAVE) save_touched(1);
     return r;
 }
 
@@ -694,6 +1168,7 @@ static uint32_t fs_result(int e) {
     case PLAT_FS_NOT_FOUND: return FS_R_PATH_NOT_FOUND;
     case PLAT_FS_EXISTS: return FS_R_ALREADY_EXISTS;
     case PLAT_FS_NOT_EMPTY: return FS_R_NOT_EMPTY;
+    case PLAT_FS_FULL: return FS_R_NO_SPACE;
     default: return FS_R_INVALID_ARGUMENT;
     }
 }
@@ -857,6 +1332,12 @@ static void close_cache_list(uint64_t h) { free((void *)(uintptr_t)h); }
 
 static void unmount(const char *name) {
     save_wait_commit();   // else the working copy could go before a Commit queued just now has copied it
+    char probe[40];
+    int save_mount = 0;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < NMOUNTS; i++) save_mount |= name && mounts[i].kind == M_SAVE && !strcmp(mounts[i].name, name);
+    plat_mutex_unlock(&lock);
+    if (save_mount && save_mounts == 1) commit_finish(0);
     plat_mutex_lock(&tx_lock);
     plat_mutex_lock(&lock);
     for (int i = 0; i < NMOUNTS; i++)
@@ -873,7 +1354,6 @@ static void unmount(const char *name) {
     plat_mutex_unlock(&tx_lock);
     if (aoc_unmount(name)) return;
     size_t n = name ? strlen(name) : 0;
-    char probe[40];
     if (!n || n >= 32 || (snprintf(probe, sizeof probe, "%s:", name), !romfs_owns(probe)))
         rt_fatal("fs: unmount of unknown mount %s", name ? name : "(null)");
 }
@@ -907,11 +1387,45 @@ static File *file_of(uint64_t h, PlatFile **fh, int *mode) {
 
 // Positional reads: bytes read at off, 0 at the end, -1 on an error.
 static int64_t host_read_at(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
-    mem_thaw((uintptr_t)buf, n);   // the kernel's write would fail on a frozen page instead of faulting
-    int64_t got = plat_file_pread(f, buf, n, off);
-    if (got == -2)   // a read-only page in the buffer: a frozen region missed its thaw
-        rt_log("fs: read of %u bytes into %p refused: the buffer is not writable", n, buf);
+    int64_t got = -2;
+    for (int i = 0; got == -2 && i < 8; i++) {   // as in romfs.c read_at
+        if (i) rt_log("fs: read of %u bytes into %p refused, the buffer is not writable: once more", n, buf);
+        mem_thaw((uintptr_t)buf, n);
+        got = plat_file_pread(f, buf, n, off);
+    }
     return got < 0 ? -1 : got;
+}
+
+// The working copy after a write that failed (write_refused), once the game has closed its files: the newest save
+// again. Better no game than one that takes half a file for its save, or finds none and begins anew over the player's.
+static void work_heal(void) {
+    if (!plat_cas32(&work_torn, 0, 0) || plat_cas32(&save_writers, 0, 0)) return;
+    int n = 0, linked = 0;
+    uint64_t bytes = 0;
+    plat_mutex_lock(&tx_lock);
+    fail.reason = 0;
+    int bad = drop_dir(work_root, MOVE_TRIES) || copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes);
+    plat_mutex_unlock(&tx_lock);
+    if (bad) rt_fatal("fs: the save's working copy cannot be written (%s); the last save is whole on the disk", fail.text);
+    rt_log("fs: the working copy is the newest save again (%d files)", n);
+    plat_xchg32(&save_dirty, 0);
+    plat_xchg32(&work_torn, 0);
+}
+
+// A file of the save that is there and cannot be opened. The game takes that for no save (main+1e5e3d4) and would begin
+// anew over the player's: it ends instead. One that it was to write: as a write that fails (write_refused), but the
+// file still is whole.
+static void save_open_failed(const char *path, int write) {
+    plat_mutex_lock(&tx_lock);
+    fail.reason = 0;
+    failed("opening", path);
+    if (write) {
+        rt_log("fs: writing the game's save files FAILED (%s); the save before it is whole on the disk", fail.text);
+        if (!lost_tries++) lost_ns = plat_now_ns();
+        save_tell(fail.reason);
+    }
+    plat_mutex_unlock(&tx_lock);
+    if (!write) rt_fatal("fs: the save is there and cannot be read (%s): is another program using it?", fail.text);
 }
 
 static uint32_t open_file(uint64_t *out, const char *path, int mode) {
@@ -923,11 +1437,17 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
     int kind = M_FREE;
     uint32_t r = host_path_kind(path, p, sizeof p, &kind);
     if (r) return r;
+    if (kind == M_SAVE) work_heal();
     if (plat_fs_kind(p) != PLAT_FS_FILE) return FS_R_PATH_NOT_FOUND;
     if (kind == M_SAVE_RO && (mode & FS_OPEN_WRITE)) return FS_R_UNSUPPORTED_OPEN;
     int save_writer = kind == M_SAVE && (mode & FS_OPEN_WRITE);
     int err = 0;
     PlatFile *f = plat_fs_open(p, (mode & FS_OPEN_WRITE) != 0, &err);
+    for (int i = 0; !f && kind == M_SAVE && err == PLAT_FS_BUSY && i < 60; i++) {   // 3 s for a program that has it alone
+        plat_sleep_ms(50);
+        f = plat_fs_open(p, (mode & FS_OPEN_WRITE) != 0, &err);
+    }
+    if (!f && kind == M_SAVE) save_open_failed(p, save_writer);
     if (!f) return fs_result(err);
     plat_mutex_lock(&lock);
     for (int i = 0; i < NFILES; i++)
@@ -937,7 +1457,7 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
             plat_mutex_unlock(&lock);
             if (save_writer) {
                 plat_inc32(&save_writers);
-                save_touched();
+                save_touched(1);
             }
             return 0;
         }
@@ -970,6 +1490,26 @@ static uint32_t read_exact(uint64_t h, int64_t off, void *buf, uint64_t size) {
     return r ? r : n == size ? 0 : FS_R_INVALID_ARGUMENT;
 }
 
+// A write the disk refused. 0: try it again, as the oldest backup made room for it; else the reason. The game goes on
+// after a write that fails and says nothing (main+1e5e1f0), so the player hears of it, and the file it was writing is
+// no save any more: the working copy is made anew before the next use (work_heal).
+static int write_refused(int save) {
+    char why[512];
+    int reason = plat_fs_why(why, sizeof why);
+    plat_mutex_lock(&tx_lock);
+    fail.reason = 0;
+    failed("writing", work_root);
+    int room = save && reason == PLAT_FS_FULL && make_room();
+    if (!room && save) {
+        rt_log("fs: writing the game's save files FAILED (%s); the save before it is whole on the disk", why);
+        plat_xchg32(&work_torn, 1);
+        if (!lost_tries++) lost_ns = plat_now_ns();
+        save_tell(reason);
+    }
+    plat_mutex_unlock(&tx_lock);
+    return room ? 0 : reason ? reason : PLAT_FS_ERROR;
+}
+
 static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint64_t size, const int32_t *option) {
     PlatFile *f;
     int mode;
@@ -979,11 +1519,15 @@ static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint6
     PlatFileId id;
     if (!plat_file_id(f, &id)) rt_fatal("fs: host save size");
     if ((uint64_t)offset + size > id.size && !(mode & FS_OPEN_APPEND)) return FS_R_APPEND_REQUIRED;
-    if (file->save) save_touched();
+    if (file->save) save_touched(1);
     for (uint64_t done = 0; done < size;) {
         uint32_t chunk = size - done > 0x40000000 ? 0x40000000 : (uint32_t)(size - done);
         int64_t put = plat_file_pwrite(f, (const uint8_t *)buffer + done, chunk, (uint64_t)offset + done);
-        if (put <= 0) rt_fatal("fs: host save write failure");
+        if (put <= 0) {
+            int reason = write_refused(file->save);
+            if (!reason) continue;
+            return fs_result(reason);
+        }
         done += (uint64_t)put;
     }
     if (option && (*option & 1)) plat_file_fsync(f);   // WriteOptionFlag_Flush
@@ -1006,7 +1550,7 @@ static uint32_t set_file_size(uint64_t h, int64_t size) {
     File *file = size < 0 ? NULL : file_of(h, &f, &mode);
     if (!file) return FS_R_INVALID_ARGUMENT;
     if (!(mode & FS_OPEN_WRITE)) return FS_R_OPEN_MODE;
-    if (file->save) save_touched();
+    if (file->save) save_touched(1);
     return fs_result(plat_file_set_size(f, (uint64_t)size));
 }
 
@@ -1035,7 +1579,7 @@ static void close_file(uint64_t h) {
     plat_mutex_unlock(&lock);
     plat_file_close(f);
     if (save) {
-        save_touched();
+        save_touched(0);
         plat_dec32(&save_writers);
     }
 }
@@ -1046,11 +1590,25 @@ static uint32_t create_file(const char *path, int64_t size) {
     if (r) return r;
     if (size < 0) return FS_R_INVALID_ARGUMENT;
     int err = 0;
-    PlatFile *f = plat_fs_create(p, &err);
-    if (!f) return fs_result(err);
-    err = size ? plat_file_set_size(f, (uint64_t)size) : 0;
-    plat_file_close(f);
-    return fs_result(err);
+    for (int roomed = 0;; roomed = 1) {
+        PlatFile *f = plat_fs_create(p, &err);
+        if (!f) return fs_result(err);
+        err = size ? plat_file_set_size(f, (uint64_t)size) : 0;
+        plat_file_close(f);
+        if (!err) return 0;
+        plat_fs_unlink(p);   // half a file would be taken for the save at the next try
+        plat_mutex_lock(&tx_lock);
+        fail.reason = 0;
+        failed("making room for", p);
+        int room = !roomed && err == PLAT_FS_FULL && make_room();
+        if (!room && !strncmp(p, work_root, strlen(work_root))) {
+            rt_log("fs: making the game's save file FAILED (%s)", fail.text);
+            if (!lost_tries++) lost_ns = plat_now_ns();
+            save_tell(err);
+        }
+        plat_mutex_unlock(&tx_lock);
+        if (!room) return fs_result(err);   // the game knows a full disk here, and only here (main+1e5e0bc)
+    }
 }
 
 static uint32_t delete_file(const char *path) {
@@ -1505,7 +2063,7 @@ static void probe_restart(const uint64_t *uid) {
 // Commit through the override, then wait for its background thread, as the checks read the disk next.
 static uint32_t tx_commit(void) {
     uint32_t r = RES(S_COMMIT, U("save"));
-    fs_save_flush();
+    save_wait_commit();
     return r;
 }
 

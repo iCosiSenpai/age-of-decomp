@@ -2,7 +2,8 @@
 // row of the settings table for tests/hwaoi/test_device_profile.py, which writes the settings file next to <exe>.
 //   device_profile_fixture <path of a hwaoi.exe that need not exist>
 // Prints "profile <deck|desktop>", then "row <KEY> <value in effect> <1 when the row accepts it, else 0>" for every row
-// with a value, then "preset <1 when the game resolution in effect is auto or one of the game's presets>".
+// with a value, then "preset <1 when the game resolution in effect is auto or one of the game's presets>" and
+// "fullscreen <cfg_bool of that row>".
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,5 +73,6 @@ int main(int argc, char **argv) {
     unsigned size[2];
     const char *out = cfg_value("TOTK_OUTPUT_RES");
     printf("preset %d\n", !RT_TARGET_HWAOI || !strcmp(out, "auto") || hwaoi_display_size(out, size));
+    printf("fullscreen %d\n", cfg_bool("TOTK_FULLSCREEN"));
     return 0;
 }

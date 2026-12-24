@@ -96,10 +96,12 @@ static int64_t read_at(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         n = amount;
     }
 #endif
-    mem_thaw((uintptr_t)buf, n);   // the kernel's write would fail on a frozen page instead of faulting
-    int64_t got = plat_file_pread(f, buf, n, off);
-    if (got == -2)   // a read-only page in the buffer: a frozen region missed its thaw
-        rt_log("RomFS: read of %u bytes into %p refused: the buffer is not writable", n, buf);
+    int64_t got = -2;
+    for (int i = 0; got == -2 && i < 8; i++) {
+        if (i) rt_log("RomFS: read of %u bytes into %p refused, the buffer is not writable: once more", n, buf);
+        mem_thaw((uintptr_t)buf, n);   // the kernel's write would fail on a frozen page instead of faulting. A read that
+        got = plat_file_pread(f, buf, n, off);   // takes longer than that holds (5 s) can meet one all the same: -2
+    }
     return got < 0 ? -1 : got;
 }
 
@@ -228,19 +230,33 @@ static void verified_load(void) {
     free(data);
 }
 
-static void verified_save(void) {   // under no stripe lock; writes are whole-file and atomic
-    static PlatMutex save_lock = PLAT_MUTEX_INIT;
-    plat_mutex_lock(&save_lock);
+static void verified_write(void) {   // whole-file and atomic
     size_t n = sizeof(VerifiedHeader) + (size_t)file_count;
     uint8_t *data = malloc(n);
-    if (data) {
-        verified_header((VerifiedHeader *)data);
-        for (uint64_t i = 0; i < file_count; i++)   // 2, waiting for the verifier thread, is saved as not verified
-            data[sizeof(VerifiedHeader) + i] = __atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE) == 1;
-        if (!plat_file_write_atomic(verified_file, data, n)) rt_log("RomFS: cannot write %s", verified_file);
-        free(data);
+    if (!data) return;
+    verified_header((VerifiedHeader *)data);
+    for (uint64_t i = 0; i < file_count; i++)   // 2, waiting for the verifier thread, is saved as not verified
+        data[sizeof(VerifiedHeader) + i] = __atomic_load_n(&entry_verified[i], __ATOMIC_ACQUIRE) == 1;
+    if (!plat_file_write_atomic(verified_file, data, n)) rt_log("RomFS: cannot write %s", verified_file);
+    free(data);
+}
+
+// An entry was verified. A thread of its own writes that down, once a second at most: a first session opens about 600
+// entries, and the game's loading waited for a flush after each (2 ms on an SSD; a hard disk takes many times that). What
+// the last second before the end found is verified again next time.
+static volatile int32_t verified_new;
+static void verified_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        plat_sleep_ms(1000);
+        if (plat_xchg32(&verified_new, 0)) verified_write();
     }
-    plat_mutex_unlock(&save_lock);
+}
+static void verified_save(void) {
+    static volatile int32_t started;
+    plat_xchg32(&verified_new, 1);
+    if (!plat_xchg32(&started, 1) && !plat_thread_spawn(verified_main, NULL, "romfs verified", 0))
+        rt_log("RomFS: no thread to write %s; entries are verified again at the next start", verified_file);
 }
 
 // The SHA-256 of [offset, offset + size) of the file at path read past the OS's file cache (sector-aligned reads into an
