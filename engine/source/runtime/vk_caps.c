@@ -124,6 +124,21 @@ void vk_caps_init(VkCtx *c) {
     gfx_shader_set_demote_host(c->has_demote);
     if (gather) rt_log("vk caps: gather coordinates biased for %u sub-texel bits (TOTK_GATHER_BIAS)", gather);
 
+    // FP32 denormals flushed to zero, as the game's NVIDIA instructions do (.FTZ; spirv_denorm.h): Intel's Windows driver
+    // keeps them unless told, and the sky's scattering then turned every lit surface blue (an Arrow Lake iGPU, driver
+    // 101.9261). auto = on Intel's own driver; 1 on any driver that can declare it; 0 off. NVIDIA cannot declare a mode,
+    // and AMD's drivers are left as they are, which players' logs show drawing right (AGENTS.md rule 11).
+    VkPhysicalDeviceFloatControlsProperties fc = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+    VkPhysicalDeviceProperties2 fp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &fc};
+    vkGetPhysicalDeviceProperties2(c->phys, &fp2);
+    int ftz_ok = fc.shaderDenormFlushToZeroFloat32 && fc.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    const char *fz = cfg_get("TOTK_FTZ");
+    int ftz_want = fz && *fz && strcmp(fz, "auto") ? strcmp(fz, "0") != 0 : drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    vk_caps.ftz32 = ftz_want && ftz_ok;
+    if (vk_caps.ftz32) rt_log("vk caps: the game's shaders flush fp32 denormals to zero, as the console's GPU does (TOTK_FTZ)");
+    else if (ftz_want) rt_log("vk caps: fp32 denormals cannot be declared flushed on this driver (flush %u, independence %d)",
+                              (unsigned)fc.shaderDenormFlushToZeroFloat32, (int)fc.denormBehaviorIndependence);
+
     // LLPC loses conditions that rest on a word of shared memory (spirv_shared_uniform.h, GitHub #81).
     vk_caps.shared_uniform = env_u32("TOTK_VK_SHARED_UNIFORM", vk_caps.llpc) && (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
                              (sg.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);

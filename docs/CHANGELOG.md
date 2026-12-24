@@ -57,6 +57,11 @@ logs to find and fix problems: please report what you see, with the newest `game
 - A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
   ApArtGirlBrock (#145): what stopped the driver there is not found yet.
 - Sound starts when you switch on a headset after the game.
+- On Intel graphics on Windows (Intel Arc cards and the Arc and Intel Graphics built into Core Ultra processors) the
+  world is no longer tinted blue in battles and on the map: the sky drawn into the light the game takes from its
+  surroundings came out with far too much blue, and every lit surface took it. The game's shaders now treat the
+  smallest numbers as the console's graphics chip does. Found and checked on the Intel graphics of a Core Ultra 7 265K;
+  NVIDIA cards draw as before, and AMD cards are left as they are.
 
 ### Graphics memory
 - Handhelds and PCs with an AMD integrated graphics card on Windows: the game no longer keeps a second copy of its 4.6 GB

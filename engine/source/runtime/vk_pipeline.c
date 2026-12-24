@@ -55,6 +55,7 @@
 #include "spirv_cold.h"
 #include "spirv_reconverge.h"
 #include "spirv_shared_uniform.h"
+#include "spirv_denorm.h"
 #include "tex.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
@@ -1028,6 +1029,9 @@ static VkShaderModule make_module_linked(const uint32_t *w, uint64_t words, int 
     uint64_t fixed_n = 0;
     uint32_t *fixed = geometry_chain ? spirv_fixup_linked(w, words, &fixed_n, 1) : spirv_fixup(w, words, &fixed_n);
     if (fixed) w = fixed, words = fixed_n;
+    uint64_t ftz_n = 0;
+    uint32_t *ftz = vk_caps.ftz32 ? spirv_ftz32(w, words, &ftz_n) : NULL;   // fp32 denormals flushed (spirv_denorm.h)
+    if (ftz) free(fixed), fixed = ftz, w = ftz, words = ftz_n;
     uint64_t cold_n = 0;
     uint32_t *cold = P.cold ? spirv_cold(w, words, P.cold, &cold_n) : NULL;
     if (cold) free(fixed), fixed = cold, w = cold, words = cold_n;

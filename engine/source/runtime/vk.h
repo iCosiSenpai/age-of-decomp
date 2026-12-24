@@ -64,6 +64,7 @@ typedef struct {
     int llpc;                          // AMD's driver with LLPC as its compiler: RDNA 3 and 4 on Windows, AMDVLK
     int shared_uniform;                // compute modules go through spirv_shared_uniform.h (llpc; TOTK_VK_SHARED_UNIFORM)
     int intel_win;                     // Intel's Windows driver (igvk64): the pipeline cache copy waits for builds
+    int ftz32;                         // the game's modules declare fp32 denormals flushed (spirv_denorm.h; TOTK_FTZ)
 } VkCaps;
 extern VkCaps vk_caps;
 void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, amd_own, llpc

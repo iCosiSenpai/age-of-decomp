@@ -158,7 +158,12 @@ breadcrumb per draw and per compute dispatch for the report of a lost device (`D
 crumb goes before its command, so one that names N for both codes puts the hang in N or right after it;
 `TOTK_DRAW_CRUMBS_TEST=<frame>` writes that list once, with the count of marked dispatches and the last one's line
 (`DRAW_CRUMBS_TEST=<frame>` to `smoke_game.py`, which adds `HWAOI_`); VK_AMD_buffer_marker is there on NVIDIA's driver too, so it
-runs on this PC); compute modules for AMD's LLPC compiler (RDNA 3 and 4 on Windows, AMDVLK) with each load of a fixed word
+runs on this PC); every game module declaring fp32 denormals flushed to zero, as the console's NVIDIA instructions do (.FTZ), on Intel's
+Windows driver (`runtime/spirv_denorm.h`, `vk_caps.c ftz32`, `TOTK_FTZ=auto|0|1`: auto = Intel's own driver, 1 = any driver
+that can declare it; NVIDIA has no such control and AMD is left alone, rule 11): without it Intel keeps denormals, and the
+sky's scattering shader (fs NVN 2 62cf5300038c4195), drawn into the environment cube at a map's load, gave a blue of
+39,936 where NVIDIA gives 80, which every lit surface then took (Arrow Lake iGPU, driver 101.9261, 2026-12-24;
+`tests/hwaoi/test_spirv_denorm.py`); compute modules for AMD's LLPC compiler (RDNA 3 and 4 on Windows, AMDVLK) with each load of a fixed word
 of shared memory behind OpGroupNonUniformBroadcastFirst (`runtime/spirv_shared_uniform.h`, GitHub #81: its LLVM loses a
 condition that rests on one, llvm/llvm-project#215745; `VK_SHARED_UNIFORM=0` off, and never on for an NVIDIA card: one
 program loses the device there); GitHub #64's test switches `CS_TEST=<NVN 2 names as the crumbs print them>` with
