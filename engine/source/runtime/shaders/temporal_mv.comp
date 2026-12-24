@@ -26,11 +26,6 @@
 // The exposure (Age of Decomp's own, 2026-12-13, GitHub #128): what the game multiplies its linear picture by before it
 // shows it, the first texel of the 4x1 texture its bloom reads, goes to a 1x1 image for DLSS. A value no exposure can
 // have (nothing measured yet: 0, or not a number) becomes 1.
-//
-// Two players (Age of Decomp's own, 2026-12-24): each half of the picture has a camera of its own and is a dispatch of
-// its own. Positions, jitter and motion are then those of the part (its corner is pc.x, pc.y, its size pc.size): only
-// what is read and written lies in the whole picture. What came over the border was the other player's: with bit 1 of
-// pc.drop it is dropped, for an upscaler that keeps one history for both halves.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D depth_tex;
 layout(binding = 1, rg16f) uniform writeonly image2D mv_out;
@@ -44,17 +39,14 @@ layout(binding = 8) uniform sampler2D expo_tex;      // the game's exposure, in 
 layout(binding = 9, r32f) uniform writeonly image2D expo_out;    // 1x1
 layout(push_constant) uniform P {
     vec4 r[4];          // the reprojection's rows
-    vec2 size;          // render size in pixels, of the part
+    vec2 size;          // render size in pixels
     vec2 jitter;        // this frame's jitter, pixels, as the scene was drawn (window x right, y down)
     vec2 prev_jitter;   // last frame's
-    float history;      // 1: prev_hist holds last frame's at this size; 0: no history (mask 0); 2: mask 1 (a part that
-                        // starts a new history alone; a test)
+    float history;      // 1: prev_hist holds last frame's at this size; 0: no history (mask 0); 2: mask 1 (a test)
     float tolerance;    // the relative difference of distance from which a surface counts as another one
     uint chars;         // the stencil bits that mark a character (0: characters get the camera's motion, as before)
-    uint drop;          // bit 0: a pixel whose history is another surface's gets a motion out of the picture; bit 1: what
-                        // comes from outside the part counts as another surface's
+    uint drop;          // 1: a pixel whose history is another surface's gets a motion out of the picture
     uint expo;          // 1: expo_tex holds the game's exposure; 2: it is 1; 0: expo_out is left as it is
-    uint x, y;          // the part's corner in the picture; 0, 0 with one player
 } pc;
 
 const float NONE = 1e9;
@@ -66,23 +58,23 @@ float char_err(vec2 w, float z) {
     float best = NONE;
     for (int dy = -1; dy <= 1; dy++)
         for (int dx = -1; dx <= 1; dx++) {
-            float v = texelFetch(prev_hist, clamp(c + ivec2(dx, dy), ivec2(0), top) + ivec2(pc.x, pc.y), 0).r;
+            float v = texelFetch(prev_hist, clamp(c + ivec2(dx, dy), ivec2(0), top), 0).r;
             if (v < 0.0) best = min(best, abs(-v - z) / max(z, 1e-7));
         }
     return best;
 }
 
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy), at = p + ivec2(pc.x, pc.y);   // in the part, in the picture
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p == ivec2(0) && pc.expo != 0u) {
         float e = pc.expo == 1u ? texelFetch(expo_tex, ivec2(0), 0).r : 1.0;
         imageStore(expo_out, ivec2(0), vec4(e > 1e-8 && e < 1e8 ? e : 1.0));
     }
     if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) return;
-    float d = texelFetch(depth_tex, at, 0).r;
-    bool ch = pc.chars != 0u && (texelFetch(stencil_tex, at, 0).r & pc.chars) != 0u;
-    imageStore(depth_out, at, vec4(d));
-    imageStore(hist_out, at, vec4(ch ? -max(d, 1e-9) : d));
+    float d = texelFetch(depth_tex, p, 0).r;
+    bool ch = pc.chars != 0u && (texelFetch(stencil_tex, p, 0).r & pc.chars) != 0u;
+    imageStore(depth_out, p, vec4(d));
+    imageStore(hist_out, p, vec4(ch ? -max(d, 1e-9) : d));
     vec2 win = vec2(p) + 0.5 - pc.jitter;   // where this pixel's surface sits without the jitter
     vec4 ndc = vec4(win.x / pc.size.x * 2.0 - 1.0, 1.0 - win.y / pc.size.y * 2.0, d, 1.0);
     vec4 clip = ndc.x * pc.r[0] + ndc.y * pc.r[1] + ndc.z * pc.r[2] + ndc.w * pc.r[3];
@@ -108,16 +100,14 @@ void main() {
                 if (in_world > pc.tolerance && on_screen < in_world) mv = vec2(0.0);
                 if (min(on_screen, in_world) > 2.0 * pc.tolerance) bias = 1.0;
             } else if (q.x >= 0.0 && q.y >= 0.0 && q.x < pc.size.x && q.y < pc.size.y) {
-                float v = texelFetch(prev_hist, ivec2(q) + ivec2(pc.x, pc.y), 0).r;
+                float v = texelFetch(prev_hist, ivec2(q), 0).r;
                 if (v < 0.0 && abs(-v - zexp) > pc.tolerance * max(zexp, 1e-7)) bias = 1.0;   // a character, elsewhere
             }
         }
-        vec2 was = vec2(p) + 0.5 + mv;   // in the upscaler's history, which has no jitter
-        if ((pc.drop & 2u) != 0u && (was.x < 0.0 || was.y < 0.0 || was.x >= pc.size.x || was.y >= pc.size.y)) bias = 1.0;
     }
     // mv_out keeps the plain motion (frame generation: far motions made DLSS-G stall ~70 ms every few seconds);
     // mvsr_out, for the upscaler, sends a dropped pixel's last-frame place far outside the picture
-    imageStore(mv_out, at, vec4(mv, 0.0, 0.0));
-    imageStore(mvsr_out, at, vec4(bias > 0.5 && (pc.drop & 1u) != 0u ? -4.0 * pc.size : mv, 0.0, 0.0));
-    imageStore(bias_out, at, vec4(bias));
+    imageStore(mv_out, p, vec4(mv, 0.0, 0.0));
+    imageStore(mvsr_out, p, vec4(bias > 0.5 && pc.drop != 0u ? -4.0 * pc.size : mv, 0.0, 0.0));
+    imageStore(bias_out, p, vec4(bias));
 }

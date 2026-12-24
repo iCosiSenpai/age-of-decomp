@@ -48,15 +48,14 @@ typedef struct {
     int reset;                           // a new history
     int hdr;                             // color is linear (colorBuffersHDR), else encoded for a display
     int moving;                          // mv holds the camera's motion (else zeros)
-    // Two players: which of the picture's halves this is, 1 or 2, each with a history of its own, and where it lies in
-    // color, depth, mv and bias; out holds that half alone. 0: all of the picture (x, y, w, h are not read).
-    int half;
-    uint32_t x, y, w, h;
+    int player;                          // whose history: 0 the only player's or the first's, 1 the second's
 } VkDlssDispatch;
 
 // Records DLSS into cb, outside any render pass. 0 on failure (logged). Streamline binds pipelines and descriptors of
 // its own.
 int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d);
+// Lets go of what DLSS keeps for a player. The GPU is done with it; the thread that calls vk_dlss_dispatch.
+void vk_dlss_release(int player);
 // The scene of the game's current frame for frame generation: the cameras, the jitter and reset of d, and d->depth
 // and d->mv, which Streamline copies inside cb (outside any render pass); d->color and d->out are not read. Before
 // vk_dlss_dispatch of the same frame, which then shares the camera and the two images. 1 = taken.

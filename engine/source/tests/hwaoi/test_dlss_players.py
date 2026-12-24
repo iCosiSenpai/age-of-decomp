@@ -1,7 +1,7 @@
-"""What Streamline is told for DLSS (runtime/vk_dlss.c and aod_dlss.cpp, whole, against a fake Streamline): one picture
-goes to one viewport, all of it; two players' halves go to a viewport each, which is what keeps DLSS a history for each
-(NVIDIA's DLSS Programming Guide, section 3.17), with the half's place in the images they share, its own camera, reset and
-size, and one frame token for both. No GPU, no DLSS: how the halves look is seen in the game."""
+"""What Streamline is told for DLSS (runtime/vk_dlss.c and aod_dlss.cpp, whole, against a fake Streamline): one player's
+picture goes to one viewport, and so do the first of two players' scenes; the second's go to another, which is what keeps
+DLSS a history for each (NVIDIA's DLSS Programming Guide, section 3.17), and is let go when asked. No GPU, no DLSS: how it
+looks is seen in the game."""
 from pathlib import Path
 import re
 import subprocess
@@ -28,17 +28,20 @@ static void camera(double vp[16], double x, double fov, double aspect) {   // it
     const double m[16] = {xs, 0, 0, 0, 0, ys, 0, 0, 0, 0, a, 1, -x * xs, 0, 64, 0};
     memcpy(vp, m, sizeof m);
 }
-void picture(int half, int reset, double fov) {
-    double now[16], last[16];
-    camera(now, 1000 + 100 * half, fov, half ? 32 / 9.0 : 16 / 9.0), camera(last, 1000 + 90 * half, fov, half ? 32 / 9.0 : 16 / 9.0);
+void picture(int two, int player, int reset, double fov) {   // two: a player's half, 1706x480 to 2560x720
+    double now[16], last[16], aspect = two ? 32 / 9.0 : 16 / 9.0;
+    uint32_t h = two ? 480 : 960, oh = two ? 720 : 1440;
+    uintptr_t own = player ? 10 : 0;   // each player's scene has images of its own
+    camera(now, 1000 + 100 * player, fov, aspect), camera(last, 1000 + 90 * player, fov, aspect);
     VkDlssDispatch d = {0};
-    d.color = image(1, VK_FORMAT_R16G16B16A16_SFLOAT, 1706, 960), d.depth = image(2, VK_FORMAT_R32_SFLOAT, 1706, 960);
-    d.mv = image(3, VK_FORMAT_R16G16_SFLOAT, 1706, 960), d.expo = image(4, VK_FORMAT_R32_SFLOAT, 1, 1);
-    d.out = half ? image(5 + half, VK_FORMAT_R16G16B16A16_SFLOAT, 2560, 720) : image(5, VK_FORMAT_R16G16B16A16_SFLOAT, 2560, 1440);
+    d.color = image(own + 1, VK_FORMAT_R16G16B16A16_SFLOAT, 1706, h), d.depth = image(own + 2, VK_FORMAT_R32_SFLOAT, 1706, h);
+    d.mv = image(own + 3, VK_FORMAT_R16G16_SFLOAT, 1706, h), d.expo = image(own + 4, VK_FORMAT_R32_SFLOAT, 1, 1);
+    d.out = image(own + 5, VK_FORMAT_R16G16B16A16_SFLOAT, 2560, oh);
     d.jx = 0.25f, d.jy = -0.375f, d.vp = now, d.prev_vp = reset ? NULL : last, d.reset = reset, d.hdr = 1, d.moving = !reset;
-    if (half) d.half = half, d.y = half == 2 ? 480 : 0, d.w = 1706, d.h = 480;
+    d.player = player;
     if (!vk_dlss_dispatch(VK_NULL_HANDLE, &d)) exit(1);
 }
+void release(int player) { vk_dlss_release(player); }
 '''
 FIXTURE = r'''
 #include <stdarg.h>
@@ -47,7 +50,8 @@ FIXTURE = r'''
 extern "C" {
 void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt); printf("LOG "); vprintf(fmt, a); va_end(a); printf("\n"); }
 const char *cfg_get(const char *) { return NULL; }
-void picture(int half, int reset, double fov);
+void picture(int two, int player, int reset, double fov);
+void release(int player);
 }
 struct Token : sl::FrameToken { uint32_t n = 0; operator uint32_t() const override { return n; } } token;
 static sl::Result fake_token(sl::FrameToken *&t, const uint32_t *index) { token.n = *index, t = &token; return sl::Result::eOk; }
@@ -76,9 +80,10 @@ static sl::Result fake_free(sl::Feature, const sl::ViewportHandle &v) { printf("
 int main() {
     sl_frame_token = fake_token, sl_constants = fake_constants, sl_tag = fake_tag, dlss_options = fake_options;
     sl_evaluate = fake_evaluate, sl_free = fake_free, sl_shutdown = [] { return sl::Result::eOk; }, g_ready = 1;
-    puts("ONE"), picture(0, 1, 41), picture(0, 0, 41);
-    puts("TWO"), picture(1, 1, 41), picture(2, 1, 41), picture(1, 0, 41), picture(2, 1, 30);
-    puts("AGAIN"), picture(0, 1, 41);
+    puts("ONE"), picture(0, 0, 1, 41), picture(0, 0, 0, 41), release(1);
+    puts("TWO"), picture(1, 0, 1, 41), picture(1, 1, 1, 41), picture(1, 0, 0, 41), picture(1, 1, 0, 30);
+    puts("AGAIN"), picture(0, 0, 1, 41), release(1), release(1);
+    puts("LATER"), picture(1, 0, 1, 41), picture(1, 1, 1, 41);
     puts("END"), g_mod = LoadLibraryW(L"kernel32.dll"), aod_dlss_shutdown();
     return 0;
 }
@@ -86,7 +91,7 @@ int main() {
 
 
 @unittest.skipUnless(aod_toolchain.WINDOWS and aod_toolchain.gpu_fixtures(), "Streamline is Windows only")
-class DlssHalvesTests(unittest.TestCase):
+class DlssPlayersTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         deps = aod_toolchain.GPU_DEPS
@@ -105,37 +110,41 @@ class DlssHalvesTests(unittest.TestCase):
             assert c.returncode == 0, c.stderr[:3000]
             p = subprocess.run([str(folder / "dlss.exe")], capture_output=True, text=True, timeout=30)
             assert p.returncode == 0, p.stdout + p.stderr
-        cls.out = dict(zip(("one", "two", "again", "end"), re.split(r"^(?:ONE|TWO|AGAIN|END)\n", p.stdout, flags=re.M)[1:]))
+        names = "ONE", "TWO", "AGAIN", "LATER", "END"
+        cls.out = dict(zip(map(str.lower, names), re.split(rf"^(?:{'|'.join(names)})\n", p.stdout, flags=re.M)[1:]))
 
     def tags(self, part, view):
         """[(what, image, left, top, width, height)] of a viewport's tags."""
         return re.findall(rf"TAG frame \d+ view {view} type (\d+) image (\d+) of \S+ at (\d+),(\d+) (\d+)x(\d+)", self.out[part])
 
-    def test_one_picture_is_one_viewport_and_all_of_it(self):
-        self.assertEqual(set(re.findall(r"view (\d)", self.out["one"])), {"1"})
-        self.assertEqual({t[1:] for t in self.tags("one", 1)}, {("1", "0", "0", "1706", "960"), ("2", "0", "0", "1706", "960"),
-                                                               ("3", "0", "0", "1706", "960"), ("4", "0", "0", "1", "1"),
-                                                               ("5", "0", "0", "2560", "1440")})
-        self.assertEqual(re.findall(r"EVALUATE frame (\d+)", self.out["one"]), ["1", "2"])
-        self.assertEqual(self.out["one"].count("OPTIONS"), 1)
+    def whole(self, first, h, oh):
+        """The tags of a player's scene: its own images, from first on, all of each."""
+        return {(str(first + n), "0", "0", *size) for n, size in enumerate((("1706", h), ("1706", h), ("1706", h), ("1", "1"), ("2560", oh)))}
 
-    def test_each_half_has_a_viewport_its_place_and_its_camera(self):
+    def test_one_player_is_one_viewport(self):
+        one = self.out["one"]
+        self.assertEqual(set(re.findall(r"view (\d)", one)), {"1"})
+        self.assertEqual({t[1:] for t in self.tags("one", 1)}, self.whole(1, "960", "1440"))
+        self.assertEqual(re.findall(r"EVALUATE frame (\d+)", one), ["1", "2"])
+        self.assertEqual((one.count("OPTIONS"), one.count("FREE")), (1, 0))   # nothing to let go of
+
+    def test_each_player_has_a_viewport_and_a_camera(self):
         two = self.out["two"]
-        for view, top, out in ((2, "0", "6"), (3, "480", "7")):
-            self.assertEqual({t[1:] for t in self.tags("two", view)}, {("1", "0", top, "1706", "480"), ("2", "0", top, "1706", "480"),
-                                                                       ("3", "0", top, "1706", "480"), ("4", "0", "0", "1", "1"),
-                                                                       (out, "0", "0", "2560", "720")})
-        self.assertEqual(re.findall(r"EVALUATE frame (\d+) view (\d)", two), [("3", "2"), ("3", "3"), ("4", "2"), ("4", "3")])
+        for view, first in ((1, 1), (2, 11)):
+            self.assertEqual({t[1:] for t in self.tags("two", view)}, self.whole(first, "480", "720"))
+        self.assertEqual(re.findall(r"EVALUATE frame (\d+) view (\d)", two), [("3", "1"), ("4", "2"), ("5", "1"), ("6", "2")])
         got = re.findall(r"CONSTANTS frame (\d+) view (\d) reset (\d) fov (\S+) aspect (\S+) jitter (\S+) scale (\S+) moves (\S+)", two)
-        self.assertEqual([c[1:4] for c in got], [("2", "1", "41.00"), ("3", "1", "41.00"), ("2", "0", "41.00"), ("3", "1", "30.00")])
+        self.assertEqual([c[1:4] for c in got], [("1", "1", "41.00"), ("2", "1", "41.00"), ("1", "0", "41.00"), ("2", "0", "30.00")])
         self.assertEqual({c[4:7] for c in got}, {("3.556", "0.250,-0.375", "1/1706,1/480")})
-        self.assertEqual([float(c[7]) != 0 for c in got], [False, False, True, False])   # the first half's own movement
-        self.assertEqual(re.findall(r"OPTIONS view (\d) mode \d out (\S+)", two), [("2", "2560x720"), ("3", "2560x720")])
+        self.assertEqual([float(c[7]) != 0 for c in got], [False, False, False, True])   # the second one's camera moved alone
+        self.assertEqual(re.findall(r"OPTIONS view (\d) mode \d out (\S+)", two), [("1", "2560x720"), ("2", "2560x720")])
 
-    def test_the_whole_picture_comes_back_to_its_own_and_all_are_let_go(self):
-        self.assertEqual(set(re.findall(r"view (\d)", self.out["again"])), {"1"})
-        self.assertNotIn("OPTIONS", self.out["again"])
-        self.assertEqual(re.findall(r"FREE view (\d)", self.out["end"]), ["1", "2", "3"])
+    def test_the_second_one_s_history_goes_with_one_player_and_comes_back(self):
+        again = self.out["again"]
+        self.assertEqual(re.findall(r"OPTIONS view (\d) mode \d out (\S+)", again), [("1", "2560x1440")])
+        self.assertEqual(re.findall(r"FREE view (\d)", again), ["2"])   # once
+        self.assertEqual(re.findall(r"OPTIONS view (\d) mode \d out (\S+)", self.out["later"]), [("1", "2560x720"), ("2", "2560x720")])
+        self.assertEqual(re.findall(r"FREE view (\d)", self.out["end"]), ["1", "2"])
 
 
 if __name__ == "__main__":
