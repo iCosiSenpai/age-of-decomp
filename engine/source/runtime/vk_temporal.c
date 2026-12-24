@@ -82,6 +82,7 @@ static struct {
     int dlss_cam_ok, dlss_prev_ok, dlss_moving;
     VkImage last_color;
     uint32_t sw, sh;                  // the scene size FSR last ran at: draws with a D32S8 depth of that size jitter
+    float lod;                        // and add this to their textures' LOD bias; 0: the scene is as large as the output
     float jx, jy;                     // the offset this frame's scene draws take
     float ux, uy;                     // the offset this frame's scene was drawn with (FSR and the motion vectors)
     uint32_t jframe;
@@ -184,7 +185,7 @@ static void free_work_at(uint64_t fence);
 
 static void fail(const char *what, uint64_t fence) {
     free_work_at(fence);
-    T.jit_ok = 0, T.done = 1;
+    T.jit_ok = 0, T.done = 1, T.lod = 0;
     if (backend() != BACKEND_FG && vk_fg_available()) {   // frame generation needs the scene, not its upscaler
         rt_log("temporal: %s failed: %s off for this run, the scene goes to frame generation alone", what, backend_name());
         T.backend = BACKEND_FG, T.troubles = 0, T.retry_at = 0;
@@ -335,6 +336,21 @@ static void free_img(Img *im) {
     memset(im, 0, sizeof *im);
 }
 
+// What the scene's textures add to their LOD bias when w of the output's ow pixels a row are drawn: with
+// log2(w / ow) the card picks the level it would pick at the output's size. NVIDIA (DLSS Programming Guide 310.6.0,
+// section 3.5) and AMD (FSR 2's README) recommend one level more, "NativeBias + log2(Render XResolution / Display
+// XResolution) - 1.0", and NVIDIA names log2 alone as the least, for content that flickers. The game's hair and foliage
+// were not judged by eye with the full one yet: TOTK_UPSCALE_LOD=<n> (a test) adds n to log2, none leaves the bias out.
+static float lod_for(uint32_t w, uint32_t ow) {
+    const char *e = cfg_get("TOTK_UPSCALE_LOD");
+    if (w >= ow || (e && !strcmp(e, "none"))) return 0;
+    float bias = log2f((float)w / (float)ow) + (e ? strtof(e, NULL) : 0);
+    rt_log("temporal: the scene's textures take a LOD bias of %.2f more (%u of %u pixels a row%s%s)", (double)bias, w, ow,
+           e && *e ? ", UPSCALE_LOD=" : "", e ? e : "");
+    return bias;
+}
+float vk_temporal_lod_bias(void) { return T.lod; }
+
 static void full_barrier(VkCommandBuffer cb) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -402,6 +418,7 @@ static int size_for(VkExec *ex, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh
     T.ctx = backend() != BACKEND_FSR ? (void *)&T : vk_ffx_create(w, h, ow, oh, hdr, 1, 0);
     if (!T.ctx) return 0;
     T.w = w, T.h = h, T.ow = ow, T.oh = oh, T.reset = 1;
+    T.lod = upscaler ? lod_for(w, ow) : 0;
     return 1;
 }
 
@@ -924,10 +941,11 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         if (open) vk_exec_pass_begin(ex);
         return 0;
     }
-    int jit = T.jit_ok && !T.ended && count > 6 && ex->depth.image && ex->depth.format == FMT_DEPTH &&
-              ex->depth.width == T.sw && ex->depth.height == T.sh;
+    int scene = !T.ended && ex->depth.image && ex->depth.format == FMT_DEPTH && ex->depth.width == T.sw &&
+                ex->depth.height == T.sh;
+    int jit = scene && T.jit_ok && count > 6;
     if (jit) T.jit_used = 1;
-    return jit;
+    return (jit ? VK_TEMPORAL_JITTER : 0) | (scene && T.lod < 0 && !resting() ? VK_TEMPORAL_LOD : 0);
 }
 
 void vk_temporal_viewport(float *x, float *y) { *x += T.jx, *y += T.jy; }

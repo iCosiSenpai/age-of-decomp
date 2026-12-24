@@ -2173,10 +2173,27 @@ static struct {
     uint64_t context, h, tok;
     uint32_t gen, epoch, sgen;
     uint16_t type;
-    uint8_t separate, valid;
+    uint8_t separate, valid, lod;   // lod: with the upscaled scene's bias (samples_with_bias)
     VkImage image;
     VkDescriptorImageInfo out;
 } TD[TD_N];
+
+// Age of Decomp: with DLSS or FSR below the output size the graphics card picks each texture's level for the small
+// picture, and the upscaler never got the detail the output could show. The scene's draws add vk_temporal_lod_bias to
+// the game's own LOD bias then, in their fragment stage and for 2D textures: a cube is the surroundings' light, whose
+// level the game's shader picks by the surface's roughness.
+static int g_tjit;                       // (below) VK_TEMPORAL_LOD: the draw being recorded is one of those
+static int lod_stage;                    // bind_resources: the binding is of the fragment stage
+static int samples_with_bias(const GfxShaderRes *r) {
+    if (__builtin_expect(!(g_tjit & VK_TEMPORAL_LOD), 1) || !lod_stage) return 0;
+    VkImageViewType vt = res_view_type(r->type);
+    return vt == VK_IMAGE_VIEW_TYPE_2D || vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+}
+
+float vk_exec_lod_bias(const GfxShaderRes *r, int stage, const samp_par *s) {
+    lod_stage = stage == NVN_STAGE_FS;
+    return samples_with_bias(r) && vk_sampler_takes_bias(s) ? vk_temporal_lod_bias() : 0;
+}
 
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
                             VkDescriptorImageInfo *out) {
@@ -2185,8 +2202,10 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     VkImage image;
     if (!h || storage || !td_on) return tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
-    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
-    if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
+    int lod = samples_with_bias(r);   // a slot of its own, so that shadows and scene do not take turns in one
+    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51 ^ (lod ? TD_N / 2 : 0)];
+    if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->lod == lod &&
+        m->sgen == sg &&
         slot_still(ex, &m->gen, m->tok, h, gen)) {
         if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
             vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), NULL, NULL);
@@ -2207,7 +2226,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     uint64_t tok = token_of(ex, h);   // before the lookup
     tex_info_full(ex, r, h, storage, separate, out, &image);
     *m = (typeof(*m)){.context = descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .image = image, .out = *out};
+                      .separate = (uint8_t)separate, .valid = 1, .lod = (uint8_t)lod, .image = image, .out = *out};
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
@@ -2231,7 +2250,9 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
             int sid = (int)(h >> 20 & 0xfff);
             int point = img && (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && !(r->type & 0x400) &&
                         vk_exec_view_aspect(img, &v, hv) != VK_IMAGE_ASPECT_STENCIL_BIT;
-            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid) : vk_sampler_by_id_locked(&ex->samp_pool, sid);
+            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid)
+                   : samples_with_bias(r) ? vk_sampler_biased_by_id_locked(&ex->samp_pool, sid, vk_temporal_lod_bias())
+                                          : vk_sampler_by_id_locked(&ex->samp_pool, sid);
         }
     }
     VkImageView raw = view;
@@ -2547,7 +2568,7 @@ static int push_skip_on(void) {   // TOTK_PUSH_SKIP=0: every graphics draw pushe
 // - the info (bindings, layouts), the program and its serial (the compiler-constant range of UBO slot 1);
 // - vk_texture_slots_gen, vk_texture_epoch (a slot's image, view and once-per-submit storage check), vk_sampler_gen;
 // - vk_mem_gen (buffer and offset of a span, mirror creation and per-submission sync);
-// - the images in the feedback layout (the sampled layout);
+// - the images in the feedback layout (the sampled layout), and whether the textures take the scene's LOD bias;
 // - per binding: the support inputs, c0's storage table and base instance, the bound uniform and storage ranges, the
 //   texture and image handles (RsList; compared only when a bind op ran since the last draw, bind_gen);
 // - storage buffer addresses read from user uniform blocks (RsList.p, ubo_ptr): compared on every draw, since the
@@ -2648,7 +2669,7 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT(ex->samp_pool.addr);
     PUT(ex->samp_pool.count);
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
-    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl);
+    PUT((uint64_t)vk_sampler_gen() << 32 | !!(g_tjit & VK_TEMPORAL_LOD) << 16 | (uint32_t)ex->nfbl);
     PUT(vk_mem_gen() + vk_usnap_gen());   // both only grow
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
     if (l->sup) {
@@ -2786,6 +2807,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                 }
             } else {
                 kind = 1;
+                lod_stage = st == NVN_STAGE_FS;
                 vk_texture_lock();   // tex_info looks up with the texture lock held
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
@@ -2912,7 +2934,7 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     if (!k) B.st_valid = 0;
 }
 
-static int g_tjit, g_tjit_prev;         // the draw being recorded takes the temporal jitter (vk_temporal_draw)
+static int g_tjit, g_tjit_prev;         // what vk_temporal_draw said of the draw being recorded: VK_TEMPORAL_*
 
 static void record_fixed(VkExec *ex) {
     VkCommandBuffer cb = ex->cb;
@@ -2923,7 +2945,7 @@ static void record_fixed(VkExec *ex) {
         if (ex->has_vp) x = ex->vp[0][0], y = ex->vp[0][1], w = ex->vp[0][2], h = ex->vp[0][3];
         if (w < 1) w = 1;
         if (h < 1) h = 1;
-        if (g_tjit) vk_temporal_viewport(&x, &y);
+        if (g_tjit & VK_TEMPORAL_JITTER) vk_temporal_viewport(&x, &y);
         VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
         vkCmdSetViewportWithCount(cb, 1, &v);
         ex->recorded++;

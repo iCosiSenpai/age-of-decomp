@@ -15,9 +15,15 @@ int vk_temporal_sharpens(void); // running with an upscaler that sharpens its ow
 // vk_exec_pass_begin, after the targets are resolved: the G-buffer and the lighting target arm the frame
 void vk_temporal_pass(VkExec *ex);
 // prepare_draw, once the draw's shaders are known (the pass is open): the camera from the lighting draw, and at the
-// bloom chain's first draw FSR runs on the lighting target (the pass is ended and begun again around it). Returns 1
-// when this draw takes the jitter (record_fixed then calls vk_temporal_viewport).
+// bloom chain's first draw FSR runs on the lighting target (the pass is ended and begun again around it). Returns
+// VK_TEMPORAL_JITTER when this draw takes the jitter (record_fixed then calls vk_temporal_viewport), and
+// VK_TEMPORAL_LOD when its textures take vk_temporal_lod_bias: every draw of a scene smaller than the output, also in
+// frames without the jitter, so that the picture's detail does not come and go.
+enum { VK_TEMPORAL_JITTER = 1, VK_TEMPORAL_LOD = 2 };
 int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count);
+float vk_temporal_lod_bias(void);
+// vk_exec_draw.c, for the dump: what the draw being recorded adds to sampler s's LOD bias where stage's r samples
+float vk_exec_lod_bias(const GfxShaderRes *r, int stage, const samp_par *s);
 void vk_temporal_viewport(float *x, float *y);   // adds this frame's jitter to a jittered draw's viewport origin
 // op_dispatch, before the game's compute dispatch is bound: 1 when vk_temporal.c recorded a replacement for it (the
 // game's FSR 1 EASU at a scene smaller than the output) and the dispatch is to be skipped

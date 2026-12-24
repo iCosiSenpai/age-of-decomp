@@ -77,7 +77,7 @@ typedef struct {
     view_t v;
     tex_t t;
 } TexSlot;
-typedef struct { samp_par p; VkSampler s, sp; uint8_t used; } SampSlot;   // s: vk_sampler_for(&p) once looked up; sp:
+typedef struct { samp_par p; VkSampler s, sp, sl; float sl_bias; uint8_t used; } SampSlot;   // s: vk_sampler_for(&p) once looked up; sp:
                                                                            // its point-sampled form (vk_sampler_point_by_id_locked)
 enum { DESC_TEXTURE = 1, DESC_SAMPLER };
 typedef struct {
@@ -1906,6 +1906,23 @@ VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id) {
         s->sp = sampler_for(c, &k);
     }
     return s->sp;
+}
+
+int vk_sampler_takes_bias(const samp_par *p) {
+    return p->minf > NVN_MIN_FILTER_LINEAR && p->lod_max > 0 && !p->cmp_mode;
+}
+
+VkSampler vk_sampler_biased_by_id_locked(const dpool_ref *pool, int id, float bias) {
+    VkCtx *c = vk_ctx();
+    DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
+    if (!c || !d || d->kind != DESC_SAMPLER || !vk_sampler_takes_bias(&d->u.sampler.p)) return vk_sampler_by_id_locked(pool, id);
+    SampSlot *s = &d->u.sampler;
+    if (!s->sl || s->sl_bias != bias) {
+        samp_par k = s->p;
+        k.lod_bias += bias;
+        s->sl = sampler_for(c, &k), s->sl_bias = bias;
+    }
+    return s->sl;
 }
 
 VkSampler vk_sampler_by_id(const dpool_ref *pool, int id) {

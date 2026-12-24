@@ -5,7 +5,8 @@ the bloom's first draw), and what vk_dlss_dispatch is given is printed. No GPU, 
 A cut of the camera, or a scene after a movie or a loading screen, must start a new history (DLSS and FSR both ask for
 the reset flag there): 0.4.5 hands them the motion from the old camera to the new one with the old picture. The camera of
 a battle, turned as fast as the settings allow, must keep it. A work image refused once, or one evaluation that fails,
-must not end the upscaler for the rest of the run, and one that never works again leaves the scene to frame generation."""
+must not end the upscaler for the rest of the run, and one that never works again leaves the scene to frame generation.
+The textures of a scene smaller than the output take the LOD bias of its size in every scene the upscaler draws."""
 import math
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ static uint64_t clock_ns = 1000000000ull, scene_ns = 16666667, handles = 1000;
 void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt); printf("LOG "); vprintf(fmt, a); va_end(a); printf("\n"); }
 __attribute__((noreturn)) void rt_fatal(const char *fmt, ...) { printf("FATAL %s\n", fmt); exit(70); }
 int rt_knob(const char *name, const char *def) { return !strcmp(name, "TEMPORAL_LOG") || strcmp(def, "0") != 0; }
-const char *cfg_get(const char *k) { (void)k; return NULL; }
+const char *cfg_get(const char *k) { return !strcmp(k, "TOTK_UPSCALE_LOD") ? getenv("UPSCALE_LOD") : NULL; }
 const char *cfg_value(const char *k) { return !strcmp(k, "TOTK_TEMPORAL") ? with_fsr ? "fsr" : "dlss" : ""; }
 int cfg_int(const char *k) { (void)k; return 0; }
 __typeof__(gfx_counters) gfx_counters;
@@ -47,7 +48,8 @@ void rec_drain(void) {}
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n,
               const VkWriteDescriptorSet *w) { (void)fn, (void)cb, (void)bp, (void)l, (void)set, (void)n, (void)w; }
 PFN_vkCmdPushDescriptorSetKHR vk_pipeline_push_fn(void) { return NULL; }
-void res_sizes(unsigned out[2], unsigned scene[2]) { out[0] = scene[0] = 2560, out[1] = scene[1] = 1440; }
+static uint32_t sw = 2560, sh = 1440;   // the scene's size; smaller than the output: the upscaler takes the EASU's place
+void res_sizes(unsigned out[2], unsigned scene[2]) { out[0] = 2560, out[1] = 1440, scene[0] = sw, scene[1] = sh; }
 #undef vkCmdBindPipeline
 #undef vkCmdBlitImage
 #undef vkCmdClearColorImage
@@ -113,7 +115,8 @@ static uint64_t origin;
 uint64_t vk_exec_fragment_origin(const VkExec *ex) { (void)ex; return origin; }
 VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageViewType type, uint32_t aspect, uint32_t level, uint32_t layer, uint32_t layers, int blocks) {
     (void)img, (void)format, (void)type, (void)aspect, (void)level, (void)layer, (void)layers, (void)blocks; return NEW(VkImageView); }
-const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *has) { (void)p, (void)id, (void)v, (void)has; return NULL; }
+static VkTexImage img_easu[2];   // its input and output, handles 1 and 2 of the compute stage
+const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *has) { (void)p, (void)v, *has = 0; return id == 1 || id == 2 ? &img_easu[id - 1] : NULL; }
 
 // the camera's block: vec4 [11] the position, [12..15] the view-projection (row vectors, reversed Z)
 static float block[20];
@@ -144,22 +147,41 @@ static VkExecTarget target(VkTexImage *i, uintptr_t h, VkFormat f, uint32_t w, u
 static void scene(void) {
     static VkExec ex;
     scene_no++, clock_ns += scene_ns, refused = twice = 0;
-    VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, 2560, 1440), none = {0};
+    VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, sw, sh), none = {0};
+    ex.depth = target(&img_depth, 9, FMT_DEPTH, 2048, 2048), ex.pass_ncolor = 0;      // a shadow map
+    vk_temporal_pass(&ex);
+    int shadow = vk_temporal_draw(&ex, NULL, 300);
     ex.depth = z, ex.pass_ncolor = 0;                                   // the depth prepass
-    vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 300);
-    ex.color[0] = target(&img_g[0], 2, FMT_T0, 2560, 1440), ex.color[1] = target(&img_g[1], 3, FMT_T1, 2560, 1440);
-    ex.color[2] = target(&img_light, 4, FMT_LIGHT, 2560, 1440), ex.pass_ncolor = 3;   // the G-buffer
-    vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 300);
+    vk_temporal_pass(&ex);
+    int prepass = vk_temporal_draw(&ex, NULL, 300);
+    ex.color[0] = target(&img_g[0], 2, FMT_T0, sw, sh), ex.color[1] = target(&img_g[1], 3, FMT_T1, sw, sh);
+    ex.color[2] = target(&img_light, 4, FMT_LIGHT, sw, sh), ex.pass_ncolor = 3;   // the G-buffer
+    vk_temporal_pass(&ex);
+    int gbuffer = vk_temporal_draw(&ex, NULL, 300);
     ex.color[0] = ex.color[2], ex.pass_ncolor = 1;                      // the lighting
     vk_temporal_pass(&ex);
     ex.ubo[1][0].size = 0x500;
     vk_temporal_draw(&ex, NULL, 6), vk_temporal_draw(&ex, NULL, 300);
-    ex.color[0] = target(&img_bloom, 5, FMT_LIGHT, 1280, 720), ex.depth = none;       // the bloom's first draw
+    ex.color[0] = target(&img_bloom, 5, FMT_LIGHT, sw / 2, sh / 2), ex.depth = none;       // the bloom's first draw
     vk_temporal_pass(&ex);
     origin = HWAOI_BLOOM_FS_ORIGIN, ran = 0;
     vk_temporal_draw(&ex, NULL, 3);
     if (vk_exec_leave_out()) twice = 1, vk_temporal_draw(&ex, NULL, 3);
     origin = 0;
+    if (sw < 2560) {   // the game's upscale
+        static const GfxShaderRes res;
+        const VkPipeBinding b[2] = {{.kind = GFX_RES_TEX, .res = &res}, {.kind = GFX_RES_IMG, .res = &res}};
+        const VkPipeInfo info = {.n_bindings = 2, .bindings = b};
+        const int32_t groups[3] = {160, 90, 1};
+        img_easu[0] = (VkTexImage){.format = VK_FORMAT_R8G8B8A8_SRGB, .width = sw, .height = sh};
+        img_easu[1] = (VkTexImage){.format = VK_FORMAT_R8G8B8A8_SRGB, .width = 2560, .height = 1440};
+        ex.tex[5][0] = 1, ex.img[5][0] = 2;
+        printf("EASU scene %d replaced %d\n", scene_no, vk_temporal_dispatch(&ex, NULL, &info, groups));
+    }
+    ex.color[0] = target(&img_bloom, 6, VK_FORMAT_R8G8B8A8_SRGB, 2560, 1440), ex.pass_ncolor = 1;   // the HUD
+    vk_temporal_pass(&ex);
+    printf("DRAWS scene %d %d %d %d %d bias %.3f\n", scene_no, shadow, prepass, gbuffer, vk_temporal_draw(&ex, NULL, 300),
+           (double)vk_temporal_lod_bias());
     gfx_counters.frames++;
     vk_temporal_present();
 }
@@ -167,6 +189,7 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "";
     double x = 1000, yaw = 10;
     whole_mirrors = getenv("MIRRORS") != NULL, with_fg = getenv("FG") != NULL, with_fsr = getenv("FSR") != NULL;
+    if (getenv("SCENE")) sscanf(getenv("SCENE"), "%ux%u", &sw, &sh);
     double turn = 0, fps = 0;
     if (sscanf(mode, "orbit:%lf:%lf", &turn, &fps) == 2) {   // a battle: the camera circles the hero 783 units away, who
         scene_ns = (uint64_t)(1e9 / fps);                    // runs along x, at so many degrees a second
@@ -261,6 +284,35 @@ class TemporalHistoryTests(unittest.TestCase):
     def test_a_scene_after_a_movie_starts_a_new_history(self):
         got = self.scenes("gap")
         self.assertEqual(got[20], (1, 0), "(reset, motion) of the first scene after 300 presents without one")
+
+    def draws(self, mode, **env):
+        """{scene: (shadow, prepass, G-buffer, HUD draw)} (1 jitter, 2 LOD bias) and the bias after the last scene."""
+        got = self.scenes(mode, **env)
+        lines = re.findall(r"DRAWS scene (\d+) (\d) (\d) (\d) (\d) bias (\S+)", self.out)
+        return got, {int(n): tuple(map(int, d)) for n, *d, _ in lines}, float(lines[-1][-1])
+
+    def test_the_scene_s_textures_take_the_bias_of_its_size(self):
+        for size, bias in (("1706x960", math.log2(1706 / 2560)), ("1506x848", math.log2(1506 / 2560)), ("1280x720", -1)):
+            for env in ({}, {"FSR": "1"}):
+                with self.subTest(size, **env):
+                    got, draws, lod = self.draws("follow", SCENE=size, **env)
+                    self.assertTrue(math.isclose(lod, bias, abs_tol=0.002), lod)
+                    self.assertEqual(set(self.out.split("EASU scene 40 replaced ")[1][:1]), {"1"})
+                    # the first scene says how large it is; from then on both, and nothing for shadows and HUD
+                    self.assertEqual([n for n, d in draws.items() if n > 2 and d != (0, 3, 3, 0)], [], draws)
+        _, _, lod = self.draws("follow", SCENE="1280x720", UPSCALE_LOD="-1")
+        self.assertEqual(lod, -2)
+        for env in ({}, {"SCENE": "1280x720", "UPSCALE_LOD": "none"}):   # a scene of the output's size; and a test
+            _, draws, lod = self.draws("follow", **env)
+            self.assertEqual((lod, {d for n, d in draws.items() if n > 2}), (0, {(0, 1, 1, 0)}))
+
+    def test_the_bias_stays_in_scenes_without_jitter_and_goes_with_the_upscaler(self):
+        _, draws, _ = self.draws("cut", SCENE="1706x960")   # a new history has no say in it
+        self.assertEqual({d[2] for n, d in draws.items() if n > 2}, {3})
+        got, draws, _ = self.draws("evaluation", SCENE="1706x960")
+        self.assertEqual({d[2] & 2 for n, d in draws.items() if 2 < n <= 20 or n > 81}, {2})
+        self.assertEqual({d[2] for n, d in draws.items() if 21 <= n < 79}, {0})   # the game's own picture meanwhile
+        self.assertIn(2, {d[2] for d in draws.values()})   # the first scene after it: no jitter yet, the bias already
 
     def test_an_image_refused_while_memory_can_be_given_back_costs_no_scene(self):
         got = self.scenes("refused", MIRRORS="1")

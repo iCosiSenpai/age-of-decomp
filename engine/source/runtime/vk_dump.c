@@ -43,6 +43,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_temporal.h"
 #include "tex.h"
 #include "nvn_program_source.h"
 #include "platform/platform.h"
@@ -703,11 +704,12 @@ static void describe_bindings(Str *b, const VkExec *ex, const VkPipeInfo *info) 
             } else if (vk_sampler_params(&ex->samp_pool, NVN_HANDLE_SAMP(h), &s)) {
                 static const char *minn[] = {"N", "L", "N_mipN", "L_mipN", "N_mipL", "L_mipL"};
                 int mf = s.minf;
-                sp(b, " | samp %d: mag %s min %s (vk min %s mip %s) wrap %s/%s/%s aniso %g lod %g..%g bias %g%s",
+                float lod = vk_exec_lod_bias(r, st, &s);   // the upscaled scene's, on top of the game's own
+                sp(b, " | samp %d: mag %s min %s (vk min %s mip %s) wrap %s/%s/%s aniso %g lod %g..%g bias %g%s%s",
                    NVN_HANDLE_SAMP(h), s.magf == 1 ? "L" : "N", mf < 6 ? minn[mf] : "?",
                    mf == 1 || mf == 3 || mf == 5 ? "L" : "N", mf <= 1 ? "none" : mf >= 4 ? "L" : "N",
-                   wrap_name(s.ws), wrap_name(s.wt), wrap_name(s.wr), s.aniso, s.lod_min, s.lod_max, s.lod_bias,
-                   s.cmp_mode ? " compare" : "");
+                   wrap_name(s.ws), wrap_name(s.wt), wrap_name(s.wr), s.aniso, s.lod_min, s.lod_max, s.lod_bias + lod,
+                   lod ? " (upscaled scene)" : "", s.cmp_mode ? " compare" : "");
             } else {
                 sp(b, " | samp %d empty (default sampler)", NVN_HANDLE_SAMP(h));
             }
