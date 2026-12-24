@@ -158,6 +158,7 @@ static struct {                                            // translations in fl
     PlatMutex lock;                                          // use mask is unknown; one translation per id at a time
     PlatCond done;
     uint8_t id[2 * MAX_SVC][32];
+    uint8_t trial[2 * MAX_SVC];                            // a worker tries the translator with it, in an outage
     int n;
 } F = {PLAT_MUTEX_INIT, PLAT_COND_INIT};
 
@@ -722,17 +723,22 @@ static void child_lost(Svc *v) {
     child_stop(v);
 }
 
+// The end of a step that holds S.lock; over: the outage is, too.
+static void svc_unlock(int over) {
+    uint64_t since = S.since_ms;
+    if (over) __atomic_store_n(&S.trier, NULL, __ATOMIC_RELAXED), __atomic_store_n(&S.outage, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&S.lock);
+    if (over) rt_log("gfx_shader: the shader translator answers again, after %.1f s", (plat_now_ms() - since) / 1000.0);
+}
+
 // v's child answered: a request, or (hello) only that it can. Its first answer ends an outage; one that began with
 // programs nobody could translate (ROW) ends when one is.
 static void svc_answered(Svc *v, int hello) {
     plat_mutex_lock(&S.lock);
     if (!hello) S.answers++, S.row = 0;
     int over = S.outage && v->fresh && S.row < ROW;
-    uint64_t since = S.since_ms;
-    if (over) __atomic_store_n(&S.trier, NULL, __ATOMIC_RELAXED), __atomic_store_n(&S.outage, 0, __ATOMIC_RELEASE);
     if (over || !hello) v->fresh = 0;
-    plat_mutex_unlock(&S.lock);
-    if (over) rt_log("gfx_shader: the shader translator answers again, after %.1f s", (plat_now_ms() - since) / 1000.0);
+    svc_unlock(over);
 }
 
 enum { ASK_NONE, ASK_GOT, ASK_ENDED };                     // svc_ask: no translator answers; the reply is there; the
@@ -779,19 +785,25 @@ static int svc_ask(Svc *v, const char *line, const char *key, int again, char *r
         if (child_exchange(v, line, key, answer_ms, reply, reply_size)) return svc_answered(v, 0), ASK_GOT;
         child_lost(v);
     } else memcpy(v->why, why, sizeof why);
+    // A trial that comes here has not closed the outage: its new process answered, but the row stood. When a translator that
+    // still ran has ended the row meanwhile, nothing is left of the outage; without this the trial would never end.
     plat_mutex_lock(&S.lock);
-    int row = S.row += !again;
-    plat_mutex_unlock(&S.lock);
-    if (row >= ROW) svc_down(v);
+    int down = (S.row += !again) >= ROW;
+    svc_unlock(!down && S.trier == v);
+    if (down) svc_down(v);
     return ASK_ENDED;
 }
 
-// One request, by svc_ask on a child of its own; without an answer reply holds why. The caller has given up its virtual
-// core (kern_core_away): the wait for a child and the translation are host time.
-static int svc_request(const char *line, const char *key, int again, char *reply, size_t reply_size) {
+static void trial_begins(const uint8_t key[32], const uint8_t id[32]);
+
+// One request about the shader key, whose flight is id, by svc_ask on a child of its own; without an answer reply holds
+// why. The caller has given up its virtual core (kern_core_away): the wait for a child and the translation are host time.
+static int svc_request(const char *line, const char *hex, const uint8_t key[32], const uint8_t id[32], int again, char *reply,
+                       size_t reply_size) {
     Svc *v = svc_get();
     if (!v) return ASK_NONE;
-    int got = svc_ask(v, line, key, again, reply, reply_size);
+    if (__atomic_load_n(&S.trier, __ATOMIC_RELAXED) == v) trial_begins(key, id);
+    int got = svc_ask(v, line, hex, again, reply, reply_size);
     if (got != ASK_GOT) snprintf(reply, reply_size, "%s", v->why);
     svc_put(v);
     return got;
@@ -804,12 +816,14 @@ void gfx_shader_translator(GfxTranslator *t) {
     plat_mutex_unlock_shared(&S.lock);
 }
 
-// One translation per id at a time (F); F.id full also waits.
-static void flight_enter(const uint8_t id[32]) {
+// One translation per id at a time (F); F.id full also waits. 0: this one is an outage's trial, which nothing waits for.
+static int flight_enter(const uint8_t id[32]) {
     plat_mutex_lock(&F.lock);
     for (int raised = t_background;; raised = 1) {
-        int busy = F.n == 2 * MAX_SVC;
-        for (int i = 0; i < F.n && !busy; i++) busy = !memcmp(F.id[i], id, 32);
+        int busy = F.n == 2 * MAX_SVC, trial = 0;
+        for (int i = 0; i < F.n && !trial; i++)
+            if (!memcmp(F.id[i], id, 32)) busy = 1, trial = F.trial[i];
+        if (trial) return plat_mutex_unlock(&F.lock), 0;
         if (!busy) break;
         if (!raised) {                                     // a background thread runs it: no longer in the background
             plat_mutex_unlock(&F.lock);
@@ -819,15 +833,18 @@ static void flight_enter(const uint8_t id[32]) {
         }
         plat_cond_wait(&F.done, &F.lock);
     }
+    F.trial[F.n] = 0;
     memcpy(F.id[F.n++], id, 32);
     plat_mutex_unlock(&F.lock);
+    return 1;
 }
 
 static void flight_leave(const uint8_t id[32]) {
     plat_mutex_lock(&F.lock);
     for (int i = 0; i < F.n; i++)
         if (!memcmp(F.id[i], id, 32)) {
-            memcpy(F.id[i], F.id[--F.n], 32);
+            F.trial[i] = F.trial[--F.n];
+            memcpy(F.id[i], F.id[F.n], 32);
             break;
         }
     plat_mutex_unlock(&F.lock);
@@ -2650,7 +2667,7 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     char *req = malloc(cap), reply[LINE_MAX_LEN];
     if (!req) return plat_file_delete(code_path), lost(LOST_FOR_NOW, "out of memory");
     build_request(req, hex, r->stage_name, code_path, r->c1, r->c1_len, a, control);
-    int got = svc_request(req, hex, again, reply, sizeof reply);
+    int got = svc_request(req, hex, key, r->final ? key : r->code_hash, again, reply, sizeof reply);
     if ((got == ASK_ENDED && !again) || (got == ASK_GOT && strncmp(reply, "ok ", 3)))
         dump_failed_request(hex, req, reply, code + skip, (size_t)(r->length - skip));
     free(req);
@@ -2684,11 +2701,13 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
                                   const GfxShaderAnswers *a) {
     int away = kern_core_away();
     const uint8_t *id = r->final ? r->key : r->code_hash;
-    flight_enter(id);
-    t_lost = LOST;
-    const GfxShader *s = translate_one(r, stage, control, code, a);
-    if (!s) note_lost(r->key);                             // before the next thread enters with the same program
-    flight_leave(id);
+    const GfxShader *s = NULL;
+    if (flight_enter(id)) {
+        t_lost = LOST;
+        s = translate_one(r, stage, control, code, a);
+        if (!s) note_lost(r->key);                         // before the next thread enters with the same program
+        flight_leave(id);
+    }
     kern_core_back(&away);
     return s;
 }
@@ -2733,7 +2752,8 @@ typedef struct XWait {
     struct XWait *next;
     uint8_t key[32];
     int failed;                                            // LOST, LOST_FOR_NOW or LOST_OUTAGE; 0 queued or running
-    int again;                                             // it has failed before, and nothing waits for it any more
+    int again;                                             // nothing waits for it any more: it has failed before, or is
+                                                           // an outage's trial (trial_begins)
     int counted;                                           // in n_failures
     int tries;                                             // how often it failed for reasons of its own
     int ended;                                             // it has ended a translator
@@ -2789,6 +2809,22 @@ static int failed_now(const uint8_t key[32], int *again) {
     *again = w && w->ended;
     plat_mutex_unlock_shared(&X.lock);
     return f;
+}
+
+// In an outage a worker asks a new translator for the shader key, which may take as long as one may take that hangs. The
+// program may be one nobody has asked for before; it is missing like all others, not on its way: who waits for it already
+// (gfx_shader_await, flight_enter) stops, and nobody else begins to.
+static void trial_begins(const uint8_t key[32], const uint8_t id[32]) {
+    plat_mutex_lock(&X.lock);
+    XWait *w = *wait_slot(key);
+    if (w) w->again = 1;
+    plat_mutex_unlock(&X.lock);
+    plat_cond_broadcast(&X.done);
+    plat_mutex_lock(&F.lock);
+    for (int i = 0; i < F.n; i++)
+        if (!memcmp(F.id[i], id, 32)) F.trial[i] = 1;
+    plat_mutex_unlock(&F.lock);
+    plat_cond_broadcast(&F.done);
 }
 
 // The translation of key gave no shader, for t_lost's reason. A program is counted and logged when it fails first, and
@@ -2874,14 +2910,15 @@ static void draws_tell(XDraw *d, const GfxShader *s) {
     }
 }
 
-// Takes key's entry out; one whose translation failed stays (note_lost). Returns the draws that wait for it. Caller holds
-// X.lock.
+// Takes key's entry out; one whose translation failed stays (note_lost), also when another thread's trial had the program
+// (translate). Returns the draws that wait for it. Caller holds X.lock.
 static XDraw *wait_done(const uint8_t key[32], int failed) {
     XWait **w = wait_slot(key), *e = *w;
     if (!e) return NULL;
     XDraw *d = e->draws;
     e->draws = NULL;
     if (!failed) *w = e->next, free(e);
+    else if (!e->failed) e->failed = LOST_OUTAGE, e->again = 1;
     return d;
 }
 
