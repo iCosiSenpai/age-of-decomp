@@ -643,7 +643,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
         e.fraction = Some(frac);
         e.text = Some(STAGE_TEXT[(stage - 1) as usize].to_string());
         e.elapsed_s = Some(elapsed);
-        e.eta_s = (frac > 0.04).then(|| elapsed / frac * (1.0 - frac));
+        e.eta_s = (frac > 0.04).then_some(elapsed / frac * (1.0 - frac));
         sink(e);
     };
     emit_progress(1, 0.0, &mut sink, true);
