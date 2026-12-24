@@ -1,12 +1,13 @@
 <script lang="ts">
   import { app } from '../state.svelte';
-  import { tr } from '../i18n.svelte';
+  import { said, tr } from '../i18n.svelte';
   import Icon from './Icon.svelte';
   let { startup = false }: { startup?: boolean } = $props();
   let busy = $derived(app.prepare.running || app.game.running);
+  let error = $derived(app.update.error ?? app.update.failed);
 </script>
 
-{#if !startup || (app.page !== 'system' && (app.update.info?.available || app.update.installing))}
+{#if !startup || (app.page !== 'system' && (app.update.info?.available || app.update.installing || app.update.failed))}
   <section class:banner={startup} class="updates" aria-label={tr('Compiler updates')}>
     <div>
       {#if app.update.installing}
@@ -19,7 +20,7 @@
         <strong>{tr('Compiler updates')}</strong>
         <p>{app.update.checking ? tr('Checking for updates…') : app.update.info?.latest ? tr('The compiler is up to date.') : app.update.info ? tr('No release is available yet.') : tr('Check GitHub for a new compiler version.')}</p>
       {/if}
-      {#if app.update.error}<p class="error" role="alert">{tr(app.update.error)}</p>{/if}
+      {#if error}<p class="error" role="alert">{said(error)}</p>{/if}
       {#if busy && app.update.info?.available}<p>{tr('Close the game and wait for setup to finish before updating.')}</p>{/if}
     </div>
     <div class="actions">
@@ -28,7 +29,7 @@
           <Icon name="refresh" size={16} /> {tr('Update and restart')}
         </button>
       {/if}
-      {#if !startup}
+      {#if !startup || !app.update.info?.available}
         <button class="btn" disabled={app.update.checking || app.update.installing} onclick={() => app.checkUpdates()}>
           <Icon name="refresh" size={16} /> {tr('Check for updates')}
         </button>

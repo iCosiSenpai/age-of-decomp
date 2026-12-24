@@ -144,6 +144,8 @@ fn kind_of(t: c_int) -> &'static str {
         9 => "joycon_right",
         10 => "joycon_pair",
         11 => "gamecube",
+        // SDL_GAMEPAD_TYPE_STEAM: a Steam Deck's own buttons, Steam Controllers, the HORIPAD for Steam
+        12 => "steam",
         _ => "unknown",
     }
 }
@@ -530,4 +532,20 @@ pub fn sdl_candidates(engine: Option<&std::path::Path>, exe_dir: &std::path::Pat
         v.push(PathBuf::from(name));
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind_of;
+
+    /// SDL's types 7 to 11 are Nintendo's; 12 is Steam's, neither one of those nor unknown
+    /// (engine/source/tests/hwaoi/test_controls_mirror.py compares the kinds with the game's).
+    #[test]
+    fn every_sdl_type_has_its_kind() {
+        let kinds: Vec<_> = (0..=13).map(kind_of).collect();
+        assert_eq!(kinds, [
+            "unknown", "standard", "xbox360", "xboxone", "ps3", "ps4", "ps5", "switch_pro",
+            "joycon_left", "joycon_right", "joycon_pair", "gamecube", "steam", "unknown",
+        ]);
+    }
 }

@@ -116,6 +116,7 @@ enum { W_INDEX, W_INDIRECT };
 unsigned rt_trace;
 int vk_mirror_on = 1;
 VkExecFrame vk_exec_frame;
+int vk_exec_leave_out(void) { return 0; }
 uint32_t c0_binst;
 static int warned;
 static void warn_once(int key, const char *fmt, ...) { (void)key; (void)fmt; warned++; }

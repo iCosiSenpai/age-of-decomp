@@ -42,6 +42,7 @@ static struct {int volatile_;} RS;
 static uint8_t control[0x880],code[14736],src[1024],dst[1024],before[1024];
 static unsigned commands,hashes,config_reads,logs,allocations;
 static int bad_control,bad_code,alias_destination;
+static int no_memory;   // vk_exec_draw.c scratch: never here
 static uint64_t origin=HWAOI_SCENE_RCAS_ORIGIN;
 static uint32_t code_length=sizeof code;
 static const char *setting;

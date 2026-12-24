@@ -56,6 +56,8 @@ typedef HMODULE LibHandle;
 typedef void *LibHandle;
 #endif
 
+// Age of Decomp: a context is let go on the completion thread (vk_temporal.c work_free) while the replay may use the next
+static PlatMutex use_lock = PLAT_MUTEX_INIT;
 static struct {
     LibHandle dll;
     PfnFfxCreateContext create;
@@ -242,6 +244,8 @@ int vk_ffx_available(void) { return vk_ffx_wanted() && F.available; }
 
 const char *vk_ffx_version(void) { return F.version; }
 
+int vk_ffx_takes_reactive(void) { return !strncmp(F.version, "FSR 3.", 6); }
+
 
 // Messages from the upscaler (errors and warnings), in UTF-16; into the log as UTF-8.
 static void on_message(uint32_t type, const wchar_t *msg) {
@@ -295,7 +299,9 @@ void *vk_ffx_create(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr, i
                                              .flags = flags, .maxRenderSize = {w, h}, .maxUpscaleSize = {ow, oh},
                                              .fpMessage = on_message};
     ffxContext ctx = NULL;
+    plat_mutex_lock(&use_lock);
     ffxReturnCode_t r = F.create(&ctx, &cd.header, NULL);
+    plat_mutex_unlock(&use_lock);
     if (r != FFX_API_RETURN_OK || !ctx) {
         rt_log("fsr: context creation failed (%u) at %ux%u -> %ux%u", (unsigned)r, w, h, ow, oh);
         return NULL;
@@ -310,7 +316,9 @@ void *vk_ffx_create(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr, i
 void vk_ffx_release(void *ctx) {
     if (!ctx) return;
     ffxContext c = ctx;
+    plat_mutex_lock(&use_lock);
     F.destroy(&c, NULL);
+    plat_mutex_unlock(&use_lock);
 }
 
 static uint32_t surface_format(VkFormat f) {
@@ -353,6 +361,7 @@ int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.depth = resource(&d->depth, FFX_API_RESOURCE_USAGE_DEPTHTARGET, FFX_IN_STATE);
     u.motionVectors = resource(&d->mv, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.reactive = resource(&d->reactive, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
+    u.transparencyAndComposition = resource(&d->composition, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.output = resource(&d->out, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     u.jitterOffset = (struct FfxApiFloatCoords2D){d->jx * F.jitter_sign, d->jy * F.jitter_sign};
     u.motionVectorScale = (struct FfxApiFloatCoords2D){1.0f, 1.0f};
@@ -370,7 +379,9 @@ int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.cameraFar = d->cam_far;
     u.cameraFovAngleVertical = d->fov_y;
     u.viewSpaceToMetersFactor = 0.01f;   // HWAoI's world units look like centimetres (near plane 64, far 210000)
+    plat_mutex_lock(&use_lock);
     ffxReturnCode_t r = F.dispatch(&c, &u.header);
+    plat_mutex_unlock(&use_lock);
     if (r != FFX_API_RETURN_OK) {
         rt_log("fsr: dispatch failed (%u)", (unsigned)r);
         return 0;

@@ -29,7 +29,8 @@ class MemStateTests(unittest.TestCase):
                     "static inline bool SDL_SetClipboardText(const char *text) { (void)text; return false; }\n")
             executable = folder / "fixture.exe"
             compiled = subprocess.run(
-                [str(CC), "-std=gnu11", "-O2", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections", "-I", str(folder),
+                [str(CC), *(["-D_WIN32_WINNT=0x0A00"] if windows else []),
+                 "-std=gnu11", "-O2", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections", "-I", str(folder),
                  "-I", str(ROOT / "runtime"), str(ROOT / "tests/hwaoi/mem_state_fixture.c"),
                  str(ROOT / "runtime/platform" / ("win32.c" if windows else "linux.c")), str(ROOT / "runtime/platform/common.c"),
                  "-Wl,--gc-sections", *aod_toolchain.PLATFORM_LIBS, "-o", str(executable)],

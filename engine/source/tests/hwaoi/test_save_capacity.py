@@ -37,6 +37,7 @@ class SaveCapacityTests(unittest.TestCase):
 #include <stdlib.h>
 #include <stdio.h>
 #define WPATH 8192
+static __thread DWORD fs_last;
 static void check(int value) { if (!value) abort(); }
 '''
         source += function(win, "static int widen(") + "\n"
@@ -84,7 +85,7 @@ int main(void) {
     uint64_t total = 0, available = 0;
     check(plat_fs_space(".", &total, &available) == 0 && total > 0 && available <= total);
     uint64_t saved_total = total, saved_available = available;
-    check(plat_fs_space("./no-such-save-capacity-fixture-directory", &total, &available) != 0);
+    check(plat_fs_space("./no-such-save-capacity-fixture-directory", &total, &available) != 0 && fs_last);
     check(total == saved_total && available == saved_available);
     check(plat_fs_space(NULL, &total, &available) != 0);
     check(plat_fs_space(".", NULL, &available) != 0);

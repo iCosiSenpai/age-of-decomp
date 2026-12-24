@@ -50,6 +50,15 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_NOTICE_CLOSED] = "Menu closed: video memory may be full.",
     [UI_MENU_NOTICE_RETRY] = "%s: try again · in the launcher, a lower game resolution or upscaling frees memory",
     [UI_MENU_NOTICE_KEYS] = "Esc or F1",
+    [UI_MENU_BLACK_TRANSLATOR] = "The picture stays black or incomplete: the program totk_xlate does not start.",
+    [UI_MENU_BLACK_TRANSLATOR_DO] = "Install all Windows updates, allow totk_xlate in your antivirus and start the game again.",
+    [UI_MENU_BLACK_PIPELINES] = "The picture stays black: the graphics driver refuses the game's shaders.",
+    [UI_MENU_BLACK_PIPELINES_DO] = "Update the graphics driver, close other overlays and start the game again.",
+    [UI_MENU_BLACK_MEMORY] = "The picture stays black or incomplete: the graphics driver gives the game no memory for it.",
+    [UI_MENU_BLACK] = "The game's picture stays black.",
+    [UI_MENU_BLACK_REPORT] = "Please report it with the log: Esc, Advanced, Open log folder.",
+    [UI_MENU_OLD_KERNEL] = "The game runs slower on this version of Linux.",
+    [UI_MENU_OLD_KERNEL_DO] = "It is faster with kernel 6.7 or newer: update your system if you can.",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Fullscreen", [UI_MENU_WINDOWED] = "Windowed", [UI_MENU_FULLSCREEN_MODE] = "Fullscreen", [UI_MENU_FULLSCREEN_DESC] = "Fills the screen with the game; F11 toggles it.",
     [UI_MENU_WINDOW_SIZE] = "Window size", [UI_MENU_WINDOW_SIZE_DESC] = "Size of the game window when not fullscreen.",
@@ -70,12 +79,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "Picture",
     [UI_MENU_OUTPUT_RES] = "Game resolution",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Automatic takes your screen's "
-                                "size when the graphics card has the memory for it. Higher sizes use more GPU time and "
-                                "video memory; Upscaling (below) is the lighter way to a sharp 4K picture. A 21:9 or "
-                                "32:9 size shows more of the world at the sides, while the menus stay in the 16:9 "
-                                "middle, and the battle HUD too unless HUD position is Edges. The window's size is a "
-                                "separate setting.",
+    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws at. Automatic: your screen's size, if the graphics card has "
+        "the memory. Larger sizes cost GPU time and video memory; Upscaling (below) is the lighter way to a sharp 4K "
+        "picture. 21:9 and 32:9 show more of the world at the sides.",
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatic (%u × %u)",
     [UI_MENU_HUD_POSITION] = "HUD position",
     [UI_MENU_HUD_POSITION_DESC] = "On a screen wider than 16:9 (21:9, 32:9). Middle: the battle HUD in the 16:9 middle, "
@@ -120,6 +126,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                       "each side and scale it up: faster, a little softer.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Choose AMD FSR or NVIDIA DLSS in Upscaling first.",
+    [UI_MENU_NEEDS_NATIVE_3D] = "No effect while 3D rendering is \"As on the console\" in the launcher.",
     [UI_MENU_FRAME_GEN] = "Frame generation",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS draws extra frames between the game's own, so motion looks smoother on a fast "
                                "screen: 4x turns 60 frames per second into 240. The game itself does not run faster, and "
@@ -177,9 +184,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_COLOR_GAMMA_DESC] = "Below 1 brightens dark and middle tones, above 1 darkens them; 1 leaves them.",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "HDR output",
-    [UI_MENU_HDR_DESC] = "Sends the picture to an HDR10 display. Currently it encodes the SDR picture (no extra highlight "
-                         "range) and needs an HDR-enabled display (HDR on in Windows, or Wayland on KDE with HDR on); otherwise the picture "
-                         "stays SDR.",
+    [UI_MENU_HDR_DESC] = "Sends the picture to an HDR10 screen, for now made from the SDR one (no brighter "
+        "highlights). Needs HDR turned on in Windows, or in KDE with Wayland; otherwise the picture stays SDR.",
     [UI_MENU_HDR_PEAK] = "HDR peak brightness", [UI_MENU_HDR_PEAK_DESC] = "The display's peak brightness in nits.",
     [UI_MENU_HDR_GAME] = "HDR picture brightness", [UI_MENU_HDR_GAME_DESC] = "Brightness of white in the game picture, in nits.",
     [UI_MENU_HDR_UI] = "HDR interface brightness", [UI_MENU_HDR_UI_DESC] = "Brightness of white in this menu and the performance overlay, in nits.",
@@ -247,9 +253,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_BUTTON_PROMPTS_XBOX] = "Xbox", [UI_MENU_BUTTON_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Game's own",
     [UI_MENU_CONFIRM_BUTTON] = "Confirm button in menus",
-    [UI_MENU_CONFIRM_BUTTON_DESC] = "The button that confirms in the game's menus; the other one goes back. Automatic: "
-        "the bottom button on Xbox, PlayStation and other controllers, the right one on a Switch controller, as the "
-        "game has it. Battle keeps every button, and the keyboard its keys.",
+    [UI_MENU_CONFIRM_BUTTON_DESC] = "The button that confirms in the game's menus; the other one goes back. "
+        "Automatic: the bottom one, but the right one on a Switch controller, as in the game. Battle and the keyboard "
+        "keep their buttons.",
     [UI_MENU_STICK_DEADZONE] = "Stick dead zone",
     [UI_MENU_STICK_DEADZONE_DESC] = "How far a gamepad stick moves before the game sees it. Raise it if the character or the camera moves on its own.",
     [UI_MENU_MOUSE_SENS] = "Mouse camera sensitivity",
@@ -290,6 +296,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_USED_BY] = "For: %s.",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Joy-Con pair",
     [UI_MENU_PLAYER2_OFF_NOTE] = "not connected",
+    [UI_MENU_NOTICE_PLAYER2] = "Player 2 needs a controller.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Connect one, then choose two players again. With a single controller, set "
+        "\"Player 1 plays with\" to the keyboard: Esc, Controls.",
     [UI_BINDS_HELP] = "Select a cell and press the confirm button or Enter, then the key, mouse button or controller "
                       "button, or click Leave unbound to leave it empty. Delete or X also clears a cell. A key in use "
                       "moves here; a controller button swaps with the one it replaces.",
@@ -425,6 +434,18 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RESET] = "Reset all settings to defaults", [UI_MENU_RESET_DESC] = "Applies to every tab.",
     [UI_MENU_RESET_CONFIRM] = "Reset every setting to its default?", [UI_MENU_RESET_YES] = "Reset",
     [UI_MENU_RESET_NO] = "Cancel",
+    [UI_MENU_SAVE_DISK_FULL] = "The game could not save: the disk is full.",
+    [UI_MENU_SAVE_FREE_SPACE] = "Free some space on the game's disk. The game keeps trying and says when your progress is saved.",
+    [UI_MENU_SAVE_NOT_WRITTEN] = "The game could not save.",
+    [UI_MENU_SAVE_BLOCKED] = "The save folder cannot be written: another program may be blocking it. The game keeps trying and says when your progress is saved.",
+    [UI_MENU_SAVE_DONE] = "Your progress is saved now.",
+    [UI_MENU_SAVE_DONE_TEXT] = "The save that failed before is on the disk.",
+    [UI_MENU_SAVE_NO_START] = "The game cannot start: the disk is full",
+    [UI_MENU_SAVE_NO_START_TEXT] = "Free some space on the game's disk, then start the game again. Your save is safe.",
+    [UI_MENU_RUNNING] = "The game is already running",
+    [UI_MENU_RUNNING_TEXT] = "Another copy of the game is using the same saves. Close that one first, then start the game again.",
+    [UI_MENU_DRIVER_STOPPED] = "The graphics driver stopped the game",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "Your last save is kept: start the game again, and update the graphics driver if it comes back.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f ms", [UI_MENU_OV_GAME_PCT] = "game %.0f%%",
     [UI_MENU_OV_MAX_MS] = "max %.1f ms",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "CPU", [UI_MENU_OV_RAM] = "RAM", [UI_MENU_OV_VRAM] = "VRAM",
@@ -456,7 +477,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_HINT_MOVE] = "Перемещение", [UI_MENU_HINT_CHANGE] = "Изменить", [UI_MENU_HINT_CLOSE] = "Закрыть",
     [UI_MENU_HINT_PAGES] = "Страницы",
     [UI_MENU_STATUS_SAVED] = "Сохранено",
-    [UI_MENU_STATUS_RESTART] = "Перезапустите игру, чтобы применить некоторые изменения",
+    [UI_MENU_STATUS_RESTART] = "Нужен перезапуск игры",
     [UI_MENU_APPLIES_NOW] = "Применяется сразу",
     [UI_MENU_APPLIES_RESTART] = "Применяется при следующем запуске игры",
     [UI_MENU_DEFAULT_IS] = "По умолчанию: %s", [UI_MENU_BADGE_RESTART] = "перезапуск",
@@ -473,6 +494,15 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_NOTICE_CLOSED] = "Меню закрылось: видеопамять может быть заполнена.",
     [UI_MENU_NOTICE_RETRY] = "%s: ещё раз · в лаунчере память освободит меньшее разрешение или апскейлинг",
     [UI_MENU_NOTICE_KEYS] = "Esc или F1",
+    [UI_MENU_BLACK_TRANSLATOR] = "Изображение остаётся чёрным или неполным: программа totk_xlate не запускается.",
+    [UI_MENU_BLACK_TRANSLATOR_DO] = "Установите все обновления Windows, разрешите totk_xlate в антивирусе и запустите игру снова.",
+    [UI_MENU_BLACK_PIPELINES] = "Изображение остаётся чёрным: драйвер видеокарты не принимает шейдеры игры.",
+    [UI_MENU_BLACK_PIPELINES_DO] = "Обновите драйвер видеокарты, закройте другие оверлеи и запустите игру снова.",
+    [UI_MENU_BLACK_MEMORY] = "Изображение остаётся чёрным или неполным: драйвер видеокарты не даёт игре памяти для него.",
+    [UI_MENU_BLACK] = "Изображение игры остаётся чёрным.",
+    [UI_MENU_BLACK_REPORT] = "Сообщите об этом и приложите журнал: Esc, «Дополнительно», «Открыть папку журналов».",
+    [UI_MENU_OLD_KERNEL] = "На этой версии Linux игра работает медленнее.",
+    [UI_MENU_OLD_KERNEL_DO] = "С ядром 6.7 или новее она быстрее: обновите систему, если можете.",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Полный экран", [UI_MENU_WINDOWED] = "В окне", [UI_MENU_FULLSCREEN_MODE] = "Полный экран", [UI_MENU_FULLSCREEN_DESC] = "Игра на весь экран; F11 переключает режим.",
     [UI_MENU_WINDOW_SIZE] = "Размер окна", [UI_MENU_WINDOW_SIZE_DESC] = "Размер окна игры вне полноэкранного режима.",
@@ -494,12 +524,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "Изображение",
     [UI_MENU_OUTPUT_RES] = "Разрешение игры",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. «Автоматически» берёт размер вашего "
-                                "экрана, если у видеокарты хватает памяти. Большие размеры требуют больше времени GPU и "
-                                "видеопамяти; «Апскейлинг» (ниже) — более лёгкий путь к чёткой картинке 4K. Размер "
-                                "21:9 или 32:9 показывает больше мира по бокам, а меню остаются в центральной части "
-                                "16:9, боевой интерфейс тоже, если «Положение HUD» не «По краям». Размер окна задаётся "
-                                "отдельно.",
+    [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором рисует игра. «Автоматически»: размер экрана, если хватает "
+        "видеопамяти. Большие размеры нагружают видеокарту; «Апскейлинг» (ниже) — более лёгкий путь к чёткому 4K. "
+        "21:9 и 32:9 показывают больше по бокам.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
                                 "видеопамяти и времени GPU. Более широкий размер (21:9) расширяет обзор камеры и "
@@ -542,11 +569,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "Повышение резкости после масштабирования FSR, также для FSR 4; 0 выключает его.",
     [UI_MENU_COLOR] = "Цвет",
     [UI_MENU_COLOR_PRESET] = "Цветовой профиль",
-    [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности, тени немного "
-                                  "светлее. «Чёткость»: немного больше контраста, насыщенности и яркости. «OLED»: "
-                                  "более глубокий чёрный и насыщенные цвета, для OLED- и mini-LED-экранов. Изменение "
-                                  "любого значения делает профиль «Своим». Интерфейс игры меняется вместе с "
-                                  "картинкой, это меню — нет.",
+    [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности. «Чёткость»: "
+        "немного больше контраста, насыщенности и яркости. «OLED»: глубокий чёрный и насыщенные цвета. Изменение "
+        "любого значения делает профиль «Своим». Это меню не меняется.",
     [UI_MENU_COLOR_DEFAULT] = "Как в игре", [UI_MENU_COLOR_VIVID] = "Яркий", [UI_MENU_COLOR_CLARITY] = "Чёткость",
     [UI_MENU_COLOR_OLED] = "OLED",
     [UI_MENU_COLOR_CUSTOM] = "Свой",
@@ -560,8 +585,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_COLOR_GAMMA_DESC] = "Ниже 1 осветляет тёмные и средние тона, выше 1 затемняет их; 1 — без изменений.",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "Вывод HDR",
-    [UI_MENU_HDR_DESC] = "Отправляет картинку на HDR10-дисплей. Пока кодируется SDR-картинка (без дополнительного "
-                         "диапазона светов); нужен дисплей с включённым HDR (HDR включён в Windows или Wayland в KDE), иначе картинка остаётся SDR.",
+    [UI_MENU_HDR_DESC] = "Картинка для HDR10-экрана, пока на основе SDR (света не ярче). "
+                         "Нужен HDR, включённый в Windows или в KDE с Wayland, иначе остаётся SDR.",
     [UI_MENU_HDR_PEAK] = "Пиковая яркость HDR", [UI_MENU_HDR_PEAK_DESC] = "Пиковая яркость дисплея в нитах.",
     [UI_MENU_HDR_GAME] = "Яркость картинки HDR", [UI_MENU_HDR_GAME_DESC] = "Яркость белого в картинке игры, в нитах.",
     [UI_MENU_HDR_UI] = "Яркость интерфейса HDR", [UI_MENU_HDR_UI_DESC] = "Яркость белого в этом меню и индикаторе производительности, в нитах.",
@@ -622,16 +647,14 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
     [UI_MENU_PAD_LAYOUT_AUTO] = "Автоматически",
     [UI_MENU_BUTTON_PROMPTS] = "Кнопки, которые показывает игра",
-    [UI_MENU_BUTTON_PROMPTS_DESC] = "Кнопки, которые игра показывает в HUD и подсказках. Автоматически: кнопки "
-        "контроллера, которым вы играете, с вашими назначениями, и клавиши, когда вы играете с клавиатурой и "
-        "мышью. Выберите производителя, если контроллер показан как другой, или «Как в игре», чтобы оставить "
-        "кнопки такими, какими их рисует игра.",
+    [UI_MENU_BUTTON_PROMPTS_DESC] = "Кнопки в HUD и подсказках игры. Автоматически: кнопки вашего контроллера с "
+        "вашими назначениями, а с клавиатурой и мышью — клавиши. Выберите производителя, если контроллер показан как "
+        "другой; «Как в игре» оставляет кнопки игры.",
     [UI_MENU_BUTTON_PROMPTS_XBOX] = "Xbox", [UI_MENU_BUTTON_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Как в игре",
     [UI_MENU_CONFIRM_BUTTON] = "Кнопка подтверждения в меню",
     [UI_MENU_CONFIRM_BUTTON_DESC] = "Кнопка, которая подтверждает выбор в меню игры; другая возвращает назад. "
-        "Автоматически: нижняя кнопка на контроллерах Xbox, PlayStation и других производителей, правая — на "
-        "контроллере Switch, как в игре. В бою все кнопки остаются на своих местах, а клавиатура — со своими клавишами.",
+        "Автоматически: нижняя, а на контроллере Switch правая, как в игре. В бою и на клавиатуре ничего не меняется.",
     [UI_MENU_STICK_DEADZONE] = "Мёртвая зона стиков",
     [UI_MENU_STICK_DEADZONE_DESC] = "Насколько нужно отклонить стик геймпада, чтобы игра это заметила. Увеличьте, если персонаж или камера двигаются сами.",
     [UI_MENU_MOUSE_SENS] = "Чувствительность мыши",
@@ -656,6 +679,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DEVICE_MISSING] = "Геймпад не подключён",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Пара Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "не подключён",
+    [UI_MENU_NOTICE_PLAYER2] = "Игроку 2 нужен контроллер.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Подключите его и снова выберите игру вдвоём. Если контроллер один, переключите "
+        "«Игрок 1 играет на» на клавиатуру и мышь: Esc, «Управление».",
     [UI_BINDS_UNBIND] = "Оставить пустым",
     [UI_BINDS_HELP] = "Выберите ячейку и нажмите кнопку подтверждения или Enter, затем клавишу, кнопку мыши или кнопку контроллера. "
                       "Delete или X очищает ячейку. Занятая клавиша переходит сюда; кнопка контроллера меняется "
@@ -797,6 +823,18 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RESET] = "Сбросить все настройки", [UI_MENU_RESET_DESC] = "Действует на все вкладки.",
     [UI_MENU_RESET_CONFIRM] = "Сбросить все настройки к значениям по умолчанию?", [UI_MENU_RESET_YES] = "Сбросить",
     [UI_MENU_RESET_NO] = "Отмена",
+    [UI_MENU_SAVE_DISK_FULL] = "Не удалось сохранить игру: диск заполнен.",
+    [UI_MENU_SAVE_FREE_SPACE] = "Освободите место на диске с игрой. Игра продолжает попытки и сообщит, когда прогресс будет сохранён.",
+    [UI_MENU_SAVE_NOT_WRITTEN] = "Не удалось сохранить игру.",
+    [UI_MENU_SAVE_BLOCKED] = "Не удаётся записать в папку сохранений: возможно, её блокирует другая программа. Игра продолжает попытки и сообщит, когда прогресс будет сохранён.",
+    [UI_MENU_SAVE_DONE] = "Прогресс сохранён.",
+    [UI_MENU_SAVE_DONE_TEXT] = "Сохранение, которое не удалось раньше, теперь записано на диск.",
+    [UI_MENU_SAVE_NO_START] = "Игра не может запуститься: диск заполнен",
+    [UI_MENU_SAVE_NO_START_TEXT] = "Освободите место на диске с игрой и запустите её снова. Ваше сохранение цело.",
+    [UI_MENU_RUNNING] = "Игра уже запущена",
+    [UI_MENU_RUNNING_TEXT] = "Другая копия игры использует те же сохранения. Сначала закройте её, затем запустите игру снова.",
+    [UI_MENU_DRIVER_STOPPED] = "Драйвер видеокарты остановил игру",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "Ваше последнее сохранение цело: запустите игру снова, а если это повторится, обновите драйвер видеокарты.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f мс", [UI_MENU_OV_GAME_PCT] = "игра %.0f%%",
     [UI_MENU_OV_MAX_MS] = "макс. %.1f мс",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "ЦП", [UI_MENU_OV_RAM] = "ОЗУ", [UI_MENU_OV_VRAM] = "Видеопамять",
@@ -817,11 +855,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Автоматически (%u × %u)",
     [UI_MENU_HUD_POSITION] = "Положение HUD",
-    [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9 (21:9, 32:9). «В центре»: боевой интерфейс в центральной части "
-                                  "16:9, как его рисует игра. «По краям»: сердца, шкалы, список комбо и подсказки у "
-                                  "левого края, мини-карта и окна предметов и сообщений у правого. Меню, ролики и имена "
-                                  "над отрядами не меняются. Изменение видно со следующей битвы. При 16:9 ничего не "
-                                  "меняется.",
+    [UI_MENU_HUD_POSITION_DESC] = "Для экрана шире 16:9. «В центре»: боевой интерфейс там, где его рисует игра. «По "
+        "краям»: сердца, шкалы, комбо и подсказки слева, мини-карта, предметы и сообщения справа. Меню и ролики не "
+        "меняются. Действует со следующей битвы.",
     [UI_MENU_HUD_MIDDLE] = "В центре", [UI_MENU_HUD_EDGES] = "По краям",
     [UI_MENU_TEMPORAL] = "Апскейлинг",
     [UI_MENU_TEMPORAL_DESC] = "Собирает 3D-картинку из нескольких кадров: края чище, а при желании 3D-сцена рисуется в меньшем "
@@ -831,11 +867,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_TEMPORAL_FSR] = "AMD FSR",
     [UI_MENU_TEMPORAL_DLSS] = "NVIDIA DLSS",
     [UI_MENU_TEMPORAL_QUALITY] = "Качество апскейлинга",
-    [UI_MENU_TEMPORAL_QUALITY_DESC] = "«Нативное» сохраняет полное 3D-разрешение и только сглаживает края (DLAA в случае DLSS). "
-        "«Качество», «Баланс» и «Производительность» рисуют 3D-сцену в 67, 59 и 50 процентов по каждой "
-        "стороне и увеличивают её: быстрее, но чуть мягче.",
+    [UI_MENU_TEMPORAL_QUALITY_DESC] = "«Нативное»: полное 3D-разрешение, сглаживаются только края. Остальные "
+        "рисуют 3D-сцену в 67, 59 и 50 % каждой стороны и увеличивают её: быстрее, чуть мягче.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Сначала выберите AMD FSR или NVIDIA DLSS в пункте «Апскейлинг».",
+    [UI_MENU_NEEDS_NATIVE_3D] = "Не действует, пока в лаунчере для «3D rendering» выбрано «As on the console».",
     [UI_MENU_FRAME_GEN] = "Генерация кадров",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS дорисовывает кадры между кадрами игры: 4x превращает 60 кадров в секунду в 240. "
         "Сама игра не ускоряется, управление отзывается чуть позже. Нужна GeForce RTX 40 или 50. "
@@ -902,6 +938,15 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_NOTICE_CLOSED] = "菜单已关闭：显存可能已满。",
     [UI_MENU_NOTICE_RETRY] = "%s：重试 · 在启动器中降低游戏分辨率或使用超分辨率可释放显存",
     [UI_MENU_NOTICE_KEYS] = "Esc 或 F1",
+    [UI_MENU_BLACK_TRANSLATOR] = "画面黑屏或不完整：程序 totk_xlate 无法启动。",
+    [UI_MENU_BLACK_TRANSLATOR_DO] = "请安装所有 Windows 更新，在杀毒软件中允许 totk_xlate，然后重新启动游戏。",
+    [UI_MENU_BLACK_PIPELINES] = "画面黑屏：显卡驱动拒绝了游戏的着色器。",
+    [UI_MENU_BLACK_PIPELINES_DO] = "请更新显卡驱动，关闭其他叠加层，然后重新启动游戏。",
+    [UI_MENU_BLACK_MEMORY] = "画面黑屏或不完整：显卡驱动没有为游戏画面提供内存。",
+    [UI_MENU_BLACK] = "游戏画面一直黑屏。",
+    [UI_MENU_BLACK_REPORT] = "请附上日志反馈：按 Esc，进入“高级”，选择“打开日志目录”。",
+    [UI_MENU_OLD_KERNEL] = "游戏在此版本的 Linux 上运行较慢。",
+    [UI_MENU_OLD_KERNEL_DO] = "使用 6.7 或更新的内核会更快：如有可能，请更新系统。",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "显示模式",
     [UI_MENU_WINDOWED] = "窗口",
@@ -1088,6 +1133,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TYPE_PRO] = "Pro 手柄",
     [UI_MENU_TYPE_DUAL] = "一对 Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "未连接",
+    [UI_MENU_NOTICE_PLAYER2] = "玩家 2 需要一个手柄。",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "请连接手柄，然后重新选择双人游戏。如果只有一个手柄，请按 Esc 打开“控制”，将“玩家 1 使用”设为键盘和鼠标。",
     [UI_BINDS_HELP] = "选中一格并按确认键或 Enter，再按键盘、鼠标或手柄上的目标键。选择不绑定，或按 Delete 或 X，可清除该格。已占用的键盘键会移到新位置，已占用的手柄键会交换位置。",
     [UI_BINDS_UNBIND] = "不绑定",
     [UI_BINDS_COL_KEY1] = "按键 1",
@@ -1300,6 +1347,18 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RESET_CONFIRM] = "将所有选项恢复为默认值？",
     [UI_MENU_RESET_YES] = "恢复",
     [UI_MENU_RESET_NO] = "取消",
+    [UI_MENU_SAVE_DISK_FULL] = "游戏无法保存：磁盘已满。",
+    [UI_MENU_SAVE_FREE_SPACE] = "请在游戏所在的磁盘上腾出一些空间。游戏会继续尝试，并在进度保存后提示。",
+    [UI_MENU_SAVE_NOT_WRITTEN] = "游戏无法保存。",
+    [UI_MENU_SAVE_BLOCKED] = "无法写入存档文件夹：可能被其他程序占用。游戏会继续尝试，并在进度保存后提示。",
+    [UI_MENU_SAVE_DONE] = "进度现已保存。",
+    [UI_MENU_SAVE_DONE_TEXT] = "之前保存失败的进度已写入磁盘。",
+    [UI_MENU_SAVE_NO_START] = "游戏无法启动：磁盘已满",
+    [UI_MENU_SAVE_NO_START_TEXT] = "请在游戏所在的磁盘上腾出一些空间，然后重新启动游戏。您的存档完好无损。",
+    [UI_MENU_RUNNING] = "游戏已在运行",
+    [UI_MENU_RUNNING_TEXT] = "另一个游戏副本正在使用同一份存档。请先关闭它，然后重新启动游戏。",
+    [UI_MENU_DRIVER_STOPPED] = "显卡驱动使游戏停止了",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "您最后的存档仍然保留：请重新启动游戏，如果再次出现，请更新显卡驱动。",
     [UI_MENU_OV_FPS] = "%.0f FPS",
     [UI_MENU_OV_FRAME_MS] = "%.1f 毫秒",
     [UI_MENU_OV_GAME_PCT] = "游戏 %.0f%%",
@@ -1351,6 +1410,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TEMPORAL_QUALITY_DESC] = "“原生”保持完整的 3D 分辨率，只做边缘抗锯齿（使用 DLSS 时即 DLAA）。“质量”“平衡”“性能”以每边百分之 67、59、50 的大小渲染 3D 场景再放大：更快，画面略软。",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "请先在“超分辨率”中选择 AMD FSR 或 NVIDIA DLSS。",
+    [UI_MENU_NEEDS_NATIVE_3D] = "启动器中的“3D 渲染”为“与主机相同”时，此项不起作用。",
     [UI_MENU_FRAME_GEN] = "帧生成",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS 在游戏自己绘制的帧之间补上额外的帧，在高刷新率屏幕上动作更流畅：4x 能把每秒 60 帧变成 240 帧。游戏本身不会运行得更快，操作的响应会稍晚一点。需要 GeForce RTX 40 或 50 系列显卡。请选择屏幕能够显示的倍数。",
     // How to set a graphics row best, shown under it (opt_tip_next)
@@ -1440,6 +1500,15 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_NOTICE_CLOSED] = "Il menu si è chiuso: la memoria video potrebbe essere piena.",
     [UI_MENU_NOTICE_RETRY] = "%s: riprova · nel launcher, una risoluzione più bassa o l'upscaling liberano memoria",
     [UI_MENU_NOTICE_KEYS] = "Esc o F1",
+    [UI_MENU_BLACK_TRANSLATOR] = "L'immagine resta nera o incompleta: il programma totk_xlate non si avvia.",
+    [UI_MENU_BLACK_TRANSLATOR_DO] = "Installa tutti gli aggiornamenti di Windows, autorizza totk_xlate nell'antivirus e riavvia il gioco.",
+    [UI_MENU_BLACK_PIPELINES] = "L'immagine resta nera: il driver della scheda video rifiuta gli shader del gioco.",
+    [UI_MENU_BLACK_PIPELINES_DO] = "Aggiorna il driver della scheda video, chiudi gli altri overlay e riavvia il gioco.",
+    [UI_MENU_BLACK_MEMORY] = "L'immagine resta nera o incompleta: il driver della scheda video non dà al gioco la memoria per disegnarla.",
+    [UI_MENU_BLACK] = "L'immagine del gioco resta nera.",
+    [UI_MENU_BLACK_REPORT] = "Segnalalo allegando il log: Esc, Avanzate, Apri cartella log.",
+    [UI_MENU_OLD_KERNEL] = "Il gioco è più lento con questa versione di Linux.",
+    [UI_MENU_OLD_KERNEL_DO] = "Con il kernel 6.7 o più recente è più veloce: aggiorna il sistema, se puoi.",
     [UI_MENU_VERSION] = RT_GAME_TITLE " %s",
     [UI_MENU_FULLSCREEN] = "Schermo intero", [UI_MENU_WINDOWED] = "Finestra",
     [UI_MENU_FULLSCREEN_MODE] = "Schermo intero",
@@ -1462,12 +1531,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_PERF_LINE_FPS_GEN] = "%.0f fps (%.0f disegnati)",
     [UI_MENU_GRAPHICS] = "Immagine", [UI_MENU_OUTPUT_RES] = "Risoluzione del gioco",
 #if RT_TARGET_HWAOI
-    [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Automatica usa quella del tuo "
-                                "schermo se la scheda video ha la memoria che serve. Dimensioni maggiori usano più tempo "
-                                "GPU e memoria video; Upscaling (sotto) è il modo più leggero per un'immagine 4K nitida. "
-                                "Una dimensione 21:9 o 32:9 mostra più mondo ai lati, mentre i menu restano nella "
-                                "parte centrale 16:9, e l'HUD di battaglia anche, se Posizione dell'HUD non è Ai bordi. "
-                                "La dimensione della finestra è un'impostazione a parte.",
+    [UI_MENU_OUTPUT_RES_DESC] = "La dimensione a cui il gioco disegna. Automatica: quella dello schermo, se la scheda "
+        "video ha abbastanza memoria. Dimensioni maggiori usano più GPU e memoria video; Upscaling (sotto) è il modo "
+        "più leggero per un 4K nitido. 21:9 e 32:9 mostrano più mondo ai lati.",
 #else
     [UI_MENU_OUTPUT_RES_DESC] = "Dimensione a cui il gioco disegna immagine e interfaccia. Oltre 1920 x 1080 serve più "
                                 "memoria video e tempo GPU. Un formato più largo (21:9) amplia la visuale e sposta "
@@ -1573,8 +1639,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_BUTTON_PROMPTS_SWITCH] = "Switch", [UI_MENU_BUTTON_PROMPTS_GAME] = "Originale",
     [UI_MENU_CONFIRM_BUTTON] = "Pulsante di conferma nei menu",
     [UI_MENU_CONFIRM_BUTTON_DESC] = "Il pulsante che conferma nei menu del gioco; l'altro torna indietro. Automatico: "
-        "il pulsante in basso sui controller Xbox, PlayStation e di altre marche, il pulsante destro su un "
-        "controller Switch, come nel gioco. In battaglia ogni pulsante resta dov'è, e la tastiera tiene i suoi tasti.",
+        "quello in basso, ma quello a destra su un controller Switch, come nel gioco. In battaglia e sulla tastiera "
+        "non cambia nulla.",
     [UI_MENU_STICK_DEADZONE] = "Zona morta dello stick",
     [UI_MENU_STICK_DEADZONE_DESC] = "Quanto si muove lo stick prima che il gioco lo rilevi. Aumentala se il personaggio "
                                     "o la telecamera si muovono da soli.",
@@ -1602,6 +1668,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_DEVICE_NONE] = "Nessuno", [UI_MENU_DEVICE_MISSING] = "Controller non collegato",
     [UI_MENU_TYPE_PRO] = "Pro Controller", [UI_MENU_TYPE_DUAL] = "Coppia di Joy-Con",
     [UI_MENU_PLAYER2_OFF_NOTE] = "non collegato",
+    [UI_MENU_NOTICE_PLAYER2] = "Al giocatore 2 serve un controller.",
+    [UI_MENU_NOTICE_PLAYER2_HOW] = "Collegane uno e scegli di nuovo due giocatori. Con un solo controller, metti \"Il "
+        "giocatore 1 gioca con\" su tastiera e mouse: Esc, Comandi.",
     [UI_BINDS_HELP] = "Seleziona una cella e premi il pulsante di conferma o Invio, poi il tasto, il pulsante del "
                       "mouse o del controller, oppure scegli Lascia vuoto. Canc o X svuota la cella. Un tasto già "
                       "usato viene spostato qui; un pulsante del controller viene scambiato con quello che sostituisce.",
@@ -1761,6 +1830,18 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RESET_DESC] = "Si applica a tutte le pagine.",
     [UI_MENU_RESET_CONFIRM] = "Ripristinare tutte le impostazioni predefinite?",
     [UI_MENU_RESET_YES] = "Ripristina", [UI_MENU_RESET_NO] = "Annulla",
+    [UI_MENU_SAVE_DISK_FULL] = "Il gioco non è riuscito a salvare: il disco è pieno.",
+    [UI_MENU_SAVE_FREE_SPACE] = "Libera spazio sul disco del gioco. Il gioco continua a provare e ti avvisa quando i progressi sono salvati.",
+    [UI_MENU_SAVE_NOT_WRITTEN] = "Il gioco non è riuscito a salvare.",
+    [UI_MENU_SAVE_BLOCKED] = "Non riesce a scrivere nella cartella dei salvataggi: forse un altro programma la blocca. Il gioco continua a provare e ti avvisa quando i progressi sono salvati.",
+    [UI_MENU_SAVE_DONE] = "Ora i tuoi progressi sono salvati.",
+    [UI_MENU_SAVE_DONE_TEXT] = "Il salvataggio che prima non riusciva è sul disco.",
+    [UI_MENU_SAVE_NO_START] = "Il gioco non può partire: il disco è pieno",
+    [UI_MENU_SAVE_NO_START_TEXT] = "Libera spazio sul disco del gioco, poi avvialo di nuovo. Il tuo salvataggio è al sicuro.",
+    [UI_MENU_RUNNING] = "Il gioco è già in esecuzione",
+    [UI_MENU_RUNNING_TEXT] = "Un'altra copia del gioco usa gli stessi salvataggi. Chiudi prima quella, poi avvia di nuovo il gioco.",
+    [UI_MENU_DRIVER_STOPPED] = "Il driver della scheda video ha fermato il gioco",
+    [UI_MENU_DRIVER_STOPPED_TEXT] = "L'ultimo salvataggio è al sicuro: riavvia il gioco, e se succede ancora aggiorna il driver della scheda video.",
     [UI_MENU_OV_FPS] = "%.0f FPS", [UI_MENU_OV_FRAME_MS] = "%.1f ms", [UI_MENU_OV_GAME_PCT] = "gioco %.0f%%",
     [UI_MENU_OV_MAX_MS] = "max %.1f ms",
     [UI_MENU_OV_GPU] = "GPU", [UI_MENU_OV_CPU] = "CPU", [UI_MENU_OV_RAM] = "RAM", [UI_MENU_OV_VRAM] = "VRAM",
@@ -1781,11 +1862,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatica (%u × %u)",
     [UI_MENU_HUD_POSITION] = "Posizione dell'HUD",
-    [UI_MENU_HUD_POSITION_DESC] = "Su uno schermo più largo di 16:9 (21:9, 32:9). Al centro: l'HUD di battaglia nella "
-                                  "parte centrale 16:9, come lo disegna il gioco. Ai bordi: cuori, indicatori, lista "
-                                  "delle combo e suggerimenti al bordo sinistro, la minimappa e le finestre degli "
-                                  "oggetti e dei messaggi a quello destro. Menu, filmati e nomi sopra le unità restano "
-                                  "come sono. Un cambio si vede dalla battaglia successiva. A 16:9 non cambia nulla.",
+    [UI_MENU_HUD_POSITION_DESC] = "Per schermi più larghi di 16:9. Al centro: l'HUD di battaglia dove lo disegna il "
+        "gioco. Ai bordi: cuori, indicatori, combo e suggerimenti a sinistra, minimappa, oggetti e messaggi a destra. "
+        "Menu e filmati restano come sono. Vale dalla battaglia successiva.",
     [UI_MENU_HUD_MIDDLE] = "Al centro", [UI_MENU_HUD_EDGES] = "Ai bordi",
     [UI_MENU_SCENE_SHARP] = "Nitidezza propria del gioco (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Se la nitidezza propria del gioco resta attiva mentre lavora FSR 4. Automatico la spegne (ci "
@@ -1816,6 +1895,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
         "ingrandiscono: più veloce, un po' più morbida.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Scegli prima AMD FSR o NVIDIA DLSS in Upscaling.",
+    [UI_MENU_NEEDS_NATIVE_3D] = "Non ha effetto finché nel launcher Resa 3D è \"Come sulla console\".",
     [UI_MENU_FRAME_GEN] = "Generazione di fotogrammi",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS aggiunge fotogrammi tra quelli del gioco: con 4x, 60 al secondo diventano 240 e il "
         "movimento è più fluido. Il gioco non va più veloce e i comandi rispondono un po' dopo. Richiede "
@@ -1848,9 +1928,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "Uscita HDR",
-    [UI_MENU_HDR_DESC] = "Manda l'immagine a uno schermo HDR10. Per ora codifica l'immagine SDR (senza gamma extra per le "
-        "alte luci) e richiede uno schermo con HDR attivo (HDR attivo in Windows, oppure Wayland su KDE con HDR acceso); altrimenti "
-        "l'immagine resta SDR.",
+    [UI_MENU_HDR_DESC] = "Manda l'immagine a uno schermo HDR10, per ora ricavata da quella SDR (senza alte luci più "
+        "intense). Serve l'HDR attivo in Windows, o in KDE con Wayland; altrimenti l'immagine resta SDR.",
     [UI_MENU_HDR_PEAK] = "Luminosità di picco HDR",
     [UI_MENU_HDR_PEAK_DESC] = "La luminosità di picco dello schermo, in nit.",
     [UI_MENU_HDR_GAME] = "Luminosità dell'immagine HDR",

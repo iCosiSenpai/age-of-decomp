@@ -10,6 +10,9 @@ once more (vk_exec.c give_back, test_mirror_give_back.py). Two things have to ho
 2. A texture whose upload was put off is not a checked one. The draw bindings check a texture once per submission, and the
    second run is in the same submission: it must upload the texture then, also through a slot that remembers its check.
    A render target whose storage was not uploaded yet stays the storage's, so that a partial render keeps what it held.
+3. A draw that gets no descriptor pool or no transient memory at all is left out, never the end of the game: it runs again
+   with a whole mirror's memory, or takes a finished submission's, or is missing from one picture (tenth audit, finding
+   4 of shaders-draws). alloc_set and scratch are the production code.
 No GPU or game is needed.
 """
 from pathlib import Path
@@ -51,10 +54,130 @@ HEAD = r"""
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 // vk_memory.c's side of it: whether an allocation of the replay was refused, and whether a whole mirror can go
 static int refused_here, back_wanted, whole = 1;
-VkResult vk_mem_refused(VkResult r) {if(r!=VK_SUCCESS){refused_here=1;if(whole)back_wanted=1;}return r;}
+VkResult vk_mem_refused(VkResult r) {if(r==VK_ERROR_OUT_OF_DEVICE_MEMORY||r==VK_ERROR_OUT_OF_HOST_MEMORY){refused_here=1;if(whole)back_wanted=1;}return r;}
 int vk_mem_refused_here(void) {int was=refused_here;refused_here=0;return was;}
 int vk_mem_refused_yet(void) {return refused_here;}
 int vk_mem_back_wanted(void) {return back_wanted;}
+"""
+
+
+def left_out_source(d):
+    if "static inline int left_out(" not in d:
+        return "static int no_memory;\nstatic inline int left_out(VkExec *ex) {(void)ex;return vk_exec_leave_out();}\n"
+    return "".join(maybe(d, name) for name in ("static void left_out_note(const char *what) {", "static inline int left_out(")
+                   ).join(("static int no_memory;\n", ""))
+
+
+def short_source():
+    x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
+    d = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
+    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
+    return HEAD + r"""
+VkExecFrame vk_exec_frame;
+static _Thread_local int x_here = 1;
+static int runs_again, logs;
+void rt_log(const char *fmt, ...) {(void)fmt;logs++;}
+void rt_fatal(const char *fmt, ...) {va_list a;va_start(a,fmt);fprintf(stderr,"the game ended: ");vfprintf(stderr,fmt,a);va_end(a);fputc('\n',stderr);exit(70);}
+void plat_mutex_lock(PlatMutex *m) {(void)m;}
+void plat_mutex_unlock(PlatMutex *m) {(void)m;}
+static int forgotten;
+void vk_exec_draw_new_cb(void) {forgotten++;}
+static VkCtx ctx;
+VkCtx *vk_ctx(void) {return &ctx;}
+""" + "\n".join(line for line in d.splitlines() if line.startswith("#define CHUNK_BYTES")) + "\n" + \
+        between(d, "typedef struct { VkBuffer buf; VmaAllocation alloc; uint8_t *map;", "typedef struct {\n    VkImage image;") + \
+        between(d, "typedef struct { uint64_t addr, size; } Range;", "static CbRes *cur;") + \
+        between(d, "#define SPARE_POOLS 64", "// State of the command buffer being recorded") + function(d, "static void *grow(") + r"""
+static CbRes res;
+static CbRes *cb_res(VkExec *ex) {(void)ex;return &res;}
+#define STAND_IN ((VkBuffer)(uintptr_t)0x2e20)
+static VkBuffer zero_buffer(void) {return STAND_IN;}
+// a submission the GPU finishes: what it used comes back when it is waited for
+static int in_flight, waits;
+static uint8_t memory[CHUNK_BYTES + 4096];
+uint64_t vk_sync_issued(void) {return 9;}
+int vk_sync_fence_wait(uint64_t v, uint64_t ns) {
+    CHECK(v==9 && ns);waits++;
+    if (in_flight) in_flight--, spare_pool[nspare_pool++]=(VkDescriptorPool)(uintptr_t)77,
+                   spare_chunk[nspare_chunk++]=(Chunk){.buf=(VkBuffer)(uintptr_t)78,.map=memory,.size=CHUNK_BYTES};
+    return 1;
+}
+static int refuse_pools, refuse_sets, refuse_buffers, pools, sets;
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorPool(VkDevice v, const VkDescriptorPoolCreateInfo *i, const VkAllocationCallbacks *a, VkDescriptorPool *o) {
+    (void)v;(void)i;(void)a;if(refuse_pools){refuse_pools--;return VK_ERROR_OUT_OF_DEVICE_MEMORY;}
+    *o=(VkDescriptorPool)(uintptr_t)(100+pools++);sets=0;return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL vkAllocateDescriptorSets(VkDevice v, const VkDescriptorSetAllocateInfo *i, VkDescriptorSet *o) {
+    (void)v;(void)i;if(refuse_sets){refuse_sets--;return VK_ERROR_OUT_OF_HOST_MEMORY;}
+    if(sets>=2){sets=0;return VK_ERROR_OUT_OF_POOL_MEMORY;}
+    *o=(VkDescriptorSet)(uintptr_t)(1000+sets++);return VK_SUCCESS;
+}
+VkResult vmaCreateBuffer(VmaAllocator a, const VkBufferCreateInfo *b, const VmaAllocationCreateInfo *i, VkBuffer *o, VmaAllocation *m, VmaAllocationInfo *f) {
+    (void)a;(void)i;(void)m;if(refuse_buffers){refuse_buffers--;return VK_ERROR_OUT_OF_DEVICE_MEMORY;}
+    CHECK(b->size<=sizeof memory);*o=(VkBuffer)(uintptr_t)79;f->pMappedData=memory;return VK_SUCCESS;
+}
+""" + maybe(x, "int vk_exec_runs_again(void) {") + maybe(x, "int vk_exec_leave_out(void) {") + left_out_source(d) + "\n".join(
+        function(d, name) if name in d else "" for name in (
+            "static int chunk_back(", "static uint8_t *scratch_none(", "static uint8_t *scratch(", "static VkDescriptorPool pool_back(void) {",
+            "static VkDescriptorSet alloc_set(")) + r"""
+enum { SET, BYTES, MANY_BYTES };
+static int recorded, gave;
+// what bind_resources does with them; a draw is recorded with a set and a buffer of its own or not at all
+static void draw(VkExec *ex, int kind) {
+    VkDescriptorSet set=VK_NULL_HANDLE;VkBuffer b=VK_NULL_HANDLE;VkDeviceSize o=0;
+    if(kind==SET)set=alloc_set(ex,VK_NULL_HANDLE);
+    else {uint64_t n=kind==BYTES?512:CHUNK_BYTES+256;memset(scratch(ex,n,&b,&o),0x5a,n);}
+    if(left_out(ex))return;
+    CHECK(kind==SET ? set!=VK_NULL_HANDLE : b!=VK_NULL_HANDLE && b!=STAND_IN);
+    recorded++;
+}
+static int give_back(VkExec *ex) {(void)ex;int again=vk_mem_refused_here();CHECK(back_wanted);back_wanted=whole=0;gave++;
+    refuse_pools=refuse_sets=refuse_buffers=0;return again;}   // there is memory now
+static void walk(VkExec *ex, int kind, int n) {
+    int twice=0;
+    for(int h=0;h<n;) {
+        runs_again=!twice;
+        draw(ex,kind);
+""" + again + r"""
+        h++;
+    }
+    runs_again=0;
+}
+static int told;
+static void run(int kind, int refused, int mirror, int flying, int want, int left) {
+    VkExec *ex=calloc(1,sizeof *ex);CHECK(ex);
+    whole=mirror;back_wanted=refused_here=recorded=gave=pools=sets=logs=waits=forgotten=0;nspare_pool=nspare_chunk=0;in_flight=flying;
+    memset(&res,0,sizeof res);memset(&vk_exec_frame,0,sizeof vk_exec_frame);
+    refuse_pools=kind==SET?refused:0;refuse_buffers=kind!=SET?refused:0;refuse_sets=0;
+    walk(ex,kind,3);
+    if(recorded!=want || (int)vk_exec_frame.left_memory!=left || gave!=(mirror&&refused) || (!left && logs)) {
+        fprintf(stderr,"kind %d, %d refused, whole mirror %d, %d in flight: %d recorded, %d left out, %d given back, %d log lines\n",
+                kind,refused,mirror,flying,recorded,(int)vk_exec_frame.left_memory,gave,logs);exit(1);
+    }
+    CHECK(!refused || flying || forgotten);   // what is bound is forgotten with the command
+    told+=logs;
+    free(ex);
+}
+int main(void) {
+    for(int kind=SET;kind<=MANY_BYTES;kind++) {
+        run(kind,0,1,0,3,0);
+        run(kind,1,1,0,3,0);     // left out, given back, recorded
+        run(kind,99,1,0,3,0);
+        run(kind,99,0,0,0,3);    // nothing to give back: missing from the picture, and the game goes on
+        run(kind,1,0,0,2,1);
+    }
+    run(SET,99,0,1,2,1);         // the third needs another pool, and no submission is left to take one of
+    run(SET,99,0,2,3,0);
+    run(BYTES,99,0,1,3,0);
+    CHECK(told>=8 && told<13);   // the first eight, then fewer
+    // a pool that has no memory for one more set: another pool is asked for one
+    VkExec *ex=calloc(1,sizeof *ex);memset(&res,0,sizeof res);nspare_pool=sets=pools=refuse_pools=whole=0;
+    CHECK(alloc_set(ex,VK_NULL_HANDLE) && pools==1);refuse_sets=1;
+    CHECK(alloc_set(ex,VK_NULL_HANDLE) && pools==2 && !no_memory);
+    refuse_sets=9;CHECK(!alloc_set(ex,VK_NULL_HANDLE) && no_memory);
+    puts("no memory at all checks passed");
+    return 0;
+}
 """
 
 
@@ -69,6 +192,7 @@ def replay_source():
     chunk = between(scratch, "        VmaAllocationInfo info;", "        r->nchunks++;\n    }\n    *buf = c->buf;")
     return HEAD + r"""
 unsigned rt_trace;
+VkExecFrame vk_exec_frame;
 static _Thread_local int x_here = 1;
 static int runs_again;
 int twin_dispatch;
@@ -91,6 +215,8 @@ static void bind_vertex_buffers(VkExec *ex) {(void)ex;need_memory();}
 int vk_crumbs_draws(void) {return 1;}
 static void dispatch_crumb(VkExec *ex, const int32_t *g) {(void)ex;(void)g;crumbs++;}
 static void draw_crumb(VkExec *ex, int32_t n, uint8_t after, uint32_t sampled) {(void)ex;(void)n;(void)after;(void)sampled;crumbs++;}
+void vk_exec_draw_new_cb(void) {}
+void rt_log(const char *fmt, ...) {(void)fmt;}
 static void note_work(const VkExec *ex, int kind, uint64_t work) {(void)ex;(void)kind;(void)work;}
 int vk_dump_armed, vk_mirror_on;
 void vk_dump_dispatch(VkExec *ex, const GfxShader *cs, VkPipeline p, const VkPipeInfo *i, const p_dispatch *d) {(void)ex;(void)cs;(void)p;(void)i;(void)d;CHECK(0);}
@@ -106,7 +232,7 @@ void rc_vkCmdDispatch(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c) {(
 void rc_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o) {(void)cb;(void)b;(void)o;recorded++;}
 void rc_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer a, VkBuffer b, uint32_t n, const VkBufferCopy *r) {(void)cb;(void)a;(void)b;(void)n;(void)r;}
 """ + maybe(x, "int vk_exec_runs_again(void) {") + maybe(x, "int vk_exec_leave_out(void) {") + \
-        function(d, "static void op_dispatch(VkExec *ex") + "\n" + function(d, "static void op_dispatch_ind(") + r"""
+        left_out_source(d) + function(d, "static void op_dispatch(VkExec *ex") + "\n" + function(d, "static void op_dispatch_ind(") + r"""
 static int draw_end(VkExec *ex, int32_t count) {
     VkPipeState s;memset(&s,0,sizeof s);
     VkPipeline p = (VkPipeline)(uintptr_t)1;const VkPipeInfo *info = NULL;const GfxShader *fs = NULL;uint8_t crumb_after = 0;
@@ -122,10 +248,13 @@ VkResult vmaCreateBuffer(VmaAllocator a, const VkBufferCreateInfo *b, const VmaA
 }
 static VkCtx ctx;
 VkCtx *vk_ctx(void) {return &ctx;}
-static void new_chunk(void) {
-    Chunk one = {0}, *c = &one;uint64_t n = 1 << 20;
+static uint8_t *scratch_none(uint64_t size, VkBuffer *buf, VkDeviceSize *off) {(void)size;(void)buf;(void)off;CHECK(0);return NULL;}
+static uint8_t *new_chunk(void) {
+    Chunk one = {0}, *c = &one;uint64_t n = 1 << 20, size = n;
+    VkBuffer buffer, *buf = &buffer;VkDeviceSize offset, *off = &offset;(void)size;(void)buf;(void)off;
     VkBufferCreateInfo bi = {0};VmaAllocationCreateInfo ai = {0};
 """ + chunk + r"""
+    return c->map;
 }
 // the replay's loop
 enum { DISPATCH, DISPATCH_IND, DRAW, DRAW_CHUNK, TEXTURE_THEN_CHUNK };
@@ -187,7 +316,7 @@ def texture_source():
 """ + between(t, "typedef struct {\n    uint64_t addr;\n    nvn_texdesc d;", "static PlatRMutex tex_lock;") + r"""
 static uint32_t submit_epoch = 1, tex_gen = 1, slots_gen = 1;
 static uint64_t n_checks, gpu_writes;
-""" + between(t, "#define AGEN_N 4096", "static volatile int32_t tex_ready;") + r"""
+#define MADE(e) """ + ("(e)->owed = 0" if "e->owed = 0" in t else "(void)0") + "\n" + between(t, "#define AGEN_N 4096", "static volatile int32_t tex_ready;") + r"""
 static Tex tex;
 static DescSlot slot = {.kind = DESC_TEXTURE};
 static DescSlot *descriptor_slot(const dpool_ref *pool, int id, uint32_t limit, int create) {(void)pool;(void)id;(void)limit;(void)create;return &slot;}
@@ -207,7 +336,7 @@ static int upload(Tex *e) {
     void *ar = NULL, *rg = NULL;uint8_t *stg = refuse ? NULL : (uint8_t *)&uploads;
     if (refuse) refuse--, vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
 """ + between(t, "    if (!stg && vk_exec_", "    if (!stg) stg = vk_staging(").replace("return;", "return 0;") + r"""
-    uploads++;e->uploaded=1;
+    uploads++;e->uploaded=1;MADE(e);
     return 1;
 }
 static void lock(void) {}
@@ -256,6 +385,14 @@ int main(void) {
     vk_texture_gpu_written(&t);CHECK(!uploads && !tex.pub.gpu_owned);
     given_back();
     vk_texture_gpu_written(&t);CHECK(uploads==1 && tex.pub.gpu_owned && tex.gpu_dirty);
+    // its storage written since it was uploaded, and that upload put off when the command looked the target up: nothing
+    // was drawn into it, and the command's second run gets the bytes
+    fresh();tex.uploaded=1;tex.wgen=page_gen-1;refuse=2;
+    vk_texture_by_id_locked(&pool,1,&v,&hv);vk_texture_gpu_written(&t);
+    CHECK(!uploads && !tex.pub.gpu_owned);
+    given_back();
+    vk_texture_by_id_locked(&pool,1,&v,&hv);vk_texture_gpu_written(&t);
+    CHECK(uploads==1 && tex.pub.gpu_owned);
     // one that was uploaded before stays a render target: the passes before this one drew into it
     fresh();tex.uploaded=1;tex.wgen=page_gen-1;refuse=1;
     vk_texture_gpu_written(&t);CHECK(tex.pub.gpu_owned);
@@ -286,6 +423,9 @@ class RefusedCommandTests(unittest.TestCase):
 
     def test_a_refused_draw_or_dispatch_is_recorded_once(self):
         self.build_and_run(replay_source(), "refused command checks passed")
+
+    def test_a_draw_without_a_pool_or_transient_memory_is_left_out(self):
+        self.build_and_run(short_source(), "no memory at all checks passed")
 
     def test_a_put_off_upload_is_made_by_the_second_run(self):
         self.build_and_run(texture_source(), "put-off upload checks passed")

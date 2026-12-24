@@ -67,6 +67,7 @@ struct RtThread {
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
+    uint64_t wsince;           // when the wait began (kern_cores_report)
     RtThread *next;            // wait list
     RtThread *lock_next;       // W_LOCK subset of the wait list, in the same order (holding G)
     RtThread *all;             // every thread
@@ -314,7 +315,7 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
         t->wkind = W_NONE;
         return R_TIMEOUT;
     }
-    uint64_t now = kern_now_ns();
+    uint64_t now = t->wsince = kern_now_ns();
     int forever = ns < 0 || (uint64_t)ns > UINT64_MAX - now;
     uint64_t deadline = forever ? 0 : now + (uint64_t)ns;
     uint64_t poll = kspin_ns();
@@ -1648,6 +1649,8 @@ static void thr_link(RtThread *t) {   // holding G
 }
 
 static void thr_free(RtThread *t) {   // holding G; t has exited and its handle is closed
+    if (g_main == t) g_main = NULL;
+    if (g_render == t) g_render = NULL;
     for (RtThread **p = &g_all; *p; p = &(*p)->all)
         if (*p == t) {
             *p = t->all;
@@ -1659,14 +1662,17 @@ static void thr_free(RtThread *t) {   // holding G; t has exited and its handle 
     free(t);
 }
 
-// The end of every guest thread, on its own host context after the unwind: give the core up, signal the thread
-// object, free it if its handle is already closed. t is not touched after the unlock.
+// The end of every guest thread, on its own host context after the unwind: give the core up, signal the thread object,
+// free it if its handle is already closed. t is not touched after the unlock, by nobody: a thread that had asked t for
+// its core and lost it to a better one still has it as its target (core_kick, ap_try).
 static void thread_finish(RtThread *t) {
     if (t->base_fiber) plat_fiber_unself();
     t->base_fiber = NULL;
     tcur = NULL;
     lock();
     core_put(t);
+    for (RtThread *w = g_all; w; w = w->all)
+        if (w->target == t) w->target = NULL;
     acct(t, S_OFF);
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
@@ -1829,8 +1835,15 @@ void kern_cores_report(void) {
         }
         plat_sleep_ms(1);
     }
-    int n = 0, left = 0, blocked = 0;
+    int n = 0, left = 0, blocked = 0, main_waits = W_NONE;
     uint64_t now = kern_now_ns(), ap[6] = {g_ap_sent, g_ap_taken, g_ap_lost, g_ap_host, g_ap_pc, g_ap_fail};
+    uint64_t main_on = 0, main_since = 0;
+    uint32_t main_tid = 0, main_owner = 0;
+    if (g_main && !g_main->exited && g_main->cur_core < 0) {   // the thread a start or a loading usually stands with
+        main_tid = g_main->tid, main_waits = g_main->wkind, main_since = g_main->wsince;
+        main_on = main_waits == W_CONDVAR ? g_main->wkey : main_waits == W_SYNC ? g_main->wobj : g_main->waddr;
+        if (main_waits == W_LOCK && main_on) main_owner = ld32(main_on) & ~WAITERS_BIT;
+    }
     for (RtThread *t = g_all; t; t = t->all) {
         int waits = 0;
         for (const RtThread *w = g_core_wait; w && !waits; w = w->cnext) waits = w == t;
@@ -1849,6 +1862,17 @@ void kern_cores_report(void) {
            "%llu interrupted, %llu gave up, %llu lost on the way; refused %llu in a host call, %llu outside game code, %llu "
            "not stopped", n + left, blocked, (unsigned long long)ap[0], (unsigned long long)ap[1],
            (unsigned long long)ap[2], (unsigned long long)ap[3], (unsigned long long)ap[4], (unsigned long long)ap[5]);
+    if (main_waits == W_LOCK)
+        rt_log("hang: the game's main thread %u waits %.1f s for the mutex %#llx, which thread %#x has", main_tid,
+               (double)(now - main_since) / 1e9, (unsigned long long)main_on, main_owner);
+    else if (main_waits == W_SYNC)
+        rt_log("hang: the game's main thread %u waits %.1f s for %u events or threads, the first handle is %#x", main_tid,
+               (double)(now - main_since) / 1e9, (unsigned)(main_on >> 32), (uint32_t)main_on);
+    else if (main_waits != W_NONE)
+        rt_log("hang: the game's main thread %u waits %.1f s for the %s %#llx", main_tid, (double)(now - main_since) / 1e9,
+               main_waits == W_CONDVAR ? "condition variable" : "address", (unsigned long long)main_on);
+    else if (main_tid)
+        rt_log("hang: the game's main thread %u is in a host call (its stack is below) or waits for a core", main_tid);
     for (int i = 0; i < n; i++) {
         const RtThread *t = &line[i].t;
         char where[32];

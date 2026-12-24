@@ -29,7 +29,8 @@ def source():
 static Tex source_tex;
 static uint8_t *storage_base;
 static size_t storage_bytes;
-static int readable=1, depth_feature=1, linear_feature=1, allocation_ok=1;
+static int readable=1, depth_feature=1, linear_feature=1, allocation_ok=1, staging_ok=1;
+static int no_memory;   // vk_exec_draw.c: the command is left out
 static unsigned allocations, destroyed_images, destroyed_views, uploads, upload_step;
 static uint16_t staged[NVN_RGBA8_COMPARE_MAX_TEXELS], copied[NVN_RGBA8_COMPARE_MAX_TEXELS];
 static VkImageCreateInfo allocated;
@@ -71,8 +72,8 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice device,VkImageView view,c
 }
 VkResult vk_mem_refused(VkResult r) {return r;}
 VkCommandBuffer vk_upload_begin(void) {CHECK(!upload_step);upload_step=1;return (VkCommandBuffer)(uintptr_t)333;}
-void *vk_staging(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation) {
-    CHECK(upload_step==1 && size<=sizeof staged && !allocation);*buffer=(VkBuffer)(uintptr_t)444;return staged;
+void *vk_staging_try(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation) {
+    CHECK(upload_step==1 && size<=sizeof staged && !allocation);if(!staging_ok){upload_step=4;return NULL;}*buffer=(VkBuffer)(uintptr_t)444;return staged;
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer cb,const VkDependencyInfo *di) {
     CHECK(cb==(VkCommandBuffer)(uintptr_t)333 && di->imageMemoryBarrierCount==1);
@@ -259,6 +260,7 @@ int main(int argc,char **argv) {
     else if(!strcmp(mode,"linear-feature"))linear_feature=0;
     else if(!strcmp(mode,"shape"))shape_supported=0;
     else if(!strcmp(mode,"create"))allocation_ok=0;
+    else if(!strcmp(mode,"staging"))staging_ok=0;
     else if(!strcmp(mode,"limit"))rgba8_compare_count=64;
     else if(!strcmp(mode,"eight-unequal-tail")) {
         uint8_t linear[64][4];CHECK(!nvn_deswizzle(&source_tex.t.d,0,0,storage_base,linear,32));
@@ -276,6 +278,12 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<sizeof untouched_pixels;i++)CHECK(((uint8_t *)untouched_pixels)[i]==0xa5);
     }
     VkDescriptorImageInfo out;tex_info(&ex,&r,5,0,0,&out);
+    if(!allocation_ok || !staging_ok) {   // no memory: the draw is left out, nothing is kept, and the next one makes it
+        CHECK(no_memory && !rgba8_compares && !rgba8_compare_count && destroyed_images==(allocation_ok?1u:0u));
+        CHECK(out.imageView==(VkImageView)(uintptr_t)88 && out.sampler==(VkSampler)(uintptr_t)123);
+        no_memory=0;allocation_ok=staging_ok=1;allocations=uploads=destroyed_images=0;
+        tex_info(&ex,&r,5,0,0,&out);CHECK(!no_memory);
+    }
     CHECK(allocations==1 && uploads==1 && !upload_step && out.imageLayout==VK_IMAGE_LAYOUT_GENERAL);
     CHECK(out.sampler==(VkSampler)(uintptr_t)123 && created.format==VK_FORMAT_D16_UNORM && created_usage==VK_IMAGE_USAGE_SAMPLED_BIT);
     CHECK(source_view.set_format==1 && source_view.format==NVN_FORMAT_RGBA8);
@@ -377,11 +385,12 @@ int main(void) {
                              "mips","layers","storage-shape","storage-format","storage-target","missing-storage",
                              "swizzle","format-identity","sentinel","inverse-map","view-identity",
                              "channel-map","constant-view","alpha-one","mip-range","layer-range","feature","linear-feature",
-                             "shape","create","limit","bgr-values","bgr-white","bgr-unequal","bgr-missing-sampler",
+                             "shape","create","staging","limit","bgr-values","bgr-white","bgr-unequal","bgr-missing-sampler",
                              "bgr-no-compare","bgr-border","bgr-mixed-border","bgr-invalid-wrap"):
                     with self.subTest(opt=opt,case=case):
                         result=subprocess.run([str(exe),case],capture_output=True,text=True,timeout=10)
-                        good=case in ("one","six","eight","eight-cube","format-identity","sentinel","inverse-map","view-identity","bgr-values","bgr-white")
+                        good=case in ("one","six","eight","eight-cube","format-identity","sentinel","inverse-map","view-identity","bgr-values","bgr-white",
+                                      "create","staging")
                         self.assertEqual(result.returncode,0 if good else 73,result.stdout+result.stderr)
                         self.assertIn("check passed" if good else "vk:",result.stdout if good else result.stderr)
                         if case == "eight-unequal-tail":

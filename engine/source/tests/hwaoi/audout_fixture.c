@@ -35,6 +35,8 @@ static const char *audio_mode = "none";
 static int device_period = 480;   /* SDL device sample frames the mock reports */
 static int device_rate = 48000;
 static int device_channels = 2;  /* the default output's channels the mock reports */
+static int device_missing;       /* no audio device: opening one fails */
+static int opens;
 static char period_hint[16];
 static jmp_buf fatal_jump;
 static int catch_fatal;
@@ -163,6 +165,8 @@ SDL_AudioStream *SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID id, const S
                                                   SDL_AudioStreamCallback callback, void *userdata) {
     TASSERT(id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !callback && !userdata);
     TASSERT(spec->format == SDL_AUDIO_S16 && spec->freq == 48000);
+    opens++;
+    if (device_missing) return NULL;
     SDL_AudioStream *s = calloc(1, sizeof *s);
     TASSERT(s != NULL);
     s->paused = 1; s->gain = 1; s->spec = *spec; streams++;
@@ -561,6 +565,48 @@ static void test_downmix(void) {
     audio_channels = "auto"; device_channels = 2; _aligned_free(p);
 }
 
+/* No audio device at the start, and one after 5 s (a headset switched on): the worker's steps, every 5 ms. The game's
+ * clock (played frames, buffers handed back) goes on evenly through the change, and the sound with it. */
+static void test_late(unsigned channels) {
+    audio_mode = "sdl"; device_missing = 1;
+    uint32_t h = open_out(3, 48000, channels); IpcSession *s = session(h); AudioOut *o = s->state;
+    size_t bytes = 240 * 2 * channels;
+    unsigned char *p = samples(4096);
+    TASSERT(!o->stream && opens == 1);
+    command(s, 1);
+    uint64_t tag = 1, got[8];
+    unsigned worst = 0, dry = 0, keep = nranges;
+    for (unsigned ms = 0; ms < 12000; ms += 5, nranges = keep) {
+        if (ms == 5000) { TASSERT(opens == 2); device_missing = 0; }
+        while (o->npending + o->nreleased < 4) append(s, tag++, p, 4096, bytes, 0);
+        if (o->stream) {   /* the device plays 5 ms */
+            int pull = 240 * 2 * (int)o->sdl_channels;
+            o->stream->queued = o->stream->queued > pull ? o->stream->queued - pull : 0;
+        }
+        clock_ns += 5000000;
+        out_step(o);
+        dry = released(s, got, sizeof got, 1) ? 0 : dry + 1;
+        if (dry > worst) worst = dry;
+        TASSERT(!o->stream == (ms < 5995));
+    }
+    TASSERT(opens == 3 && !o->stream->paused && o->stream->writes > 1000 && o->sdl_channels == 2);
+    TASSERT(o->played > 47 * 12000 && o->played <= 48 * 12000 + 960);
+    TASSERT(worst * 5 <= 40);
+    kern_handle_close(h); _aligned_free(p); clean();
+}
+/* AUDIO=none never asks for one, and a stopped output starts only when the game starts it. */
+static void test_late_unwanted(void) {
+    uint32_t h = open_out(3, 48000, 2); AudioOut *o = session(h)->state;
+    clock_ns += UINT64_C(10000000000); out_step(o); out_step(o);
+    TASSERT(!opens && !o->stream);
+    kern_handle_close(h);
+    audio_mode = "sdl"; device_missing = 1;
+    h = open_out(3, 48000, 2); o = session(h)->state;
+    device_missing = 0; clock_ns += UINT64_C(10000000000); out_step(o);
+    TASSERT(o->stream && o->stream->paused && o->stream->gain == 1);
+    kern_handle_close(h); clean();
+}
+
 int main(int argc, char **argv) {
     TASSERT(argc == 2);
     if (!strcmp(argv[1], "manager")) test_manager();
@@ -577,6 +623,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "player-volume")) test_player_volume();
     else if (!strcmp(argv[1], "latency")) test_latency();
     else if (!strcmp(argv[1], "downmix")) test_downmix();
+    else if (!strcmp(argv[1], "late-stereo")) test_late(2);
+    else if (!strcmp(argv[1], "late-surround")) test_late(6);
+    else if (!strcmp(argv[1], "late-unwanted")) test_late_unwanted();
     else TASSERT(0);
     puts("audout fixture check passed");
     return 0;

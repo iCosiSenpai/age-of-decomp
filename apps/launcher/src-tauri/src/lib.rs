@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 mod diagnostics;
 pub mod dlss;
+mod fsr;
 pub mod game;
 pub mod gamepad;
 mod nintendo;
@@ -21,6 +22,7 @@ use paths::Paths;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
@@ -32,8 +34,31 @@ struct App {
     prepare: Arc<prepare::Control>,
     preparing: Mutex<bool>,
     pads: Mutex<Option<gamepad::Gamepads>>,
-    game_running: Mutex<bool>,
+    play: Mutex<Play>,
+    /// Stop was pressed: the game, or the start it is waiting for, ends.
+    stop: AtomicBool,
+    /// The player closed the window while the game ran (`close_requested`).
+    leaving: AtomicBool,
     updating: Mutex<bool>,
+}
+
+/// What the window shows of the game. All of it goes out as the `game` event each time something changes, and with
+/// `get_state`.
+#[derive(Clone, Default, Serialize)]
+struct Play {
+    /// From the press on Play until the game has ended and the controllers are back.
+    running: bool,
+    /// AMD's FSR files are on their way before the start (fsr.rs): 0..1.
+    fetching: Option<f64>,
+    /// Something the player should know of this start; the game runs.
+    note: Option<String>,
+    /// The game's window is there.
+    opened: bool,
+    /// The settings the game was started with, from then on: it reads them only then, so a value changed since waits for
+    /// the next start.
+    settings: Option<BTreeMap<String, String>>,
+    /// How the last game ended, when the player has to know.
+    end: Option<game::End>,
 }
 
 #[derive(Serialize)]
@@ -54,6 +79,9 @@ struct LauncherState {
     /// window's own WebView gamepad reading then stays off, or one press would count twice. False until SDL has
     /// started on its thread, and when SDL_Init fails; each change comes as a `pads-reading` event too.
     controllers: bool,
+    /// Why the update this start comes from was not installed (update.rs).
+    update_failed: Option<String>,
+    play: Play,
 }
 
 #[derive(Serialize)]
@@ -77,6 +105,8 @@ fn state_of(app: &App) -> LauncherState {
         diagnostics: diagnostics::choice(&app.paths),
         hdr_screen: system::hdr_screen(),
         controllers: app.pads.lock().unwrap().as_ref().is_some_and(|p| p.reading()),
+        update_failed: update::failed(),
+        play: app.play.lock().unwrap().clone(),
     }
 }
 
@@ -121,7 +151,7 @@ async fn install_update(handle: tauri::AppHandle) -> Res<()> {
     {
         let app = handle.state::<App>();
         let mut updating = app.updating.lock().unwrap();
-        if *updating || *app.preparing.lock().unwrap() || *app.game_running.lock().unwrap() {
+        if *updating || *app.preparing.lock().unwrap() || app.play.lock().unwrap().running {
             return Err("Close the game and wait for setup to finish before updating.".into());
         }
         *updating = true;
@@ -130,9 +160,20 @@ async fn install_update(handle: tauri::AppHandle) -> Res<()> {
     let result = tauri::async_runtime::spawn_blocking(move || update::stage(|fraction| {
         let _ = events.emit("update-progress", fraction);
     })).await.map_err(|e| e.to_string()).and_then(|r| r);
-    if result.is_ok() { handle.exit(0); }
+    if result.is_ok() {
+        stop_pads(&handle.state::<App>().pads);
+        handle.exit(0);
+    }
     *handle.state::<App>().updating.lock().unwrap() = false;
     result
+}
+
+/// Ends the pad thread for good, and the Bluetooth helper with it: that program runs from the engine's folder, and
+/// Windows does not let the updater replace a folder with a running program in it. It ended a moment after the launcher,
+/// when the updater had already been refused.
+fn stop_pads(pads: &Mutex<Option<gamepad::Gamepads>>) {
+    drop(pads.lock().unwrap().take());   // the last sender: the thread closes the pads and the helper
+    nintendo::wait_ended(std::time::Duration::from_secs(5));
 }
 
 #[tauri::command]
@@ -241,6 +282,8 @@ fn set_game(app: tauri::State<'_, App>, nup: String, update: Option<String>, dlc
         next.dlc_nup = dlc;
         next.set_output(output);
         next.save(&app.paths)?;
+        // A settings file that cannot be read stays where it is, and does not keep the player from the new folder.
+        let _ = settings::follow(&cfg.output(&app.paths), &next.output(&app.paths), &app.paths);
         *cfg = next;
     }
     Ok(state_of(&app))
@@ -250,11 +293,9 @@ fn set_game(app: tauri::State<'_, App>, nup: String, update: Option<String>, dlc
 fn start_prepare(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()> {
     let updating = app.updating.lock().unwrap();
     if *updating { return Err("An update is being installed".into()); }
-    if *app.game_running.lock().unwrap() { return Err("Close the game before rebuilding".into()); }
+    if app.play.lock().unwrap().running { return Err("Close the game before rebuilding".into()); }
     let cfg = app.cfg.lock().unwrap().clone();
-    // Unset is Automatic, the default: the game then takes the screen's resolution when it starts.
-    let resolution = settings::read(&cfg, &app.paths).get("output_res").cloned().unwrap_or_else(|| "auto".into());
-    let job = prepare::Job::from_config(&cfg, &app.paths, resolution)?;
+    let job = prepare::Job::from_config(&cfg, &app.paths)?;
     {
         let mut busy = app.preparing.lock().unwrap();
         if *busy {
@@ -325,89 +366,133 @@ fn pad_rumble(app: tauri::State<'_, App>, id: u32, low: f32, high: f32, ms: u32)
     app.pads.lock().unwrap().as_ref().is_some_and(|p| p.rumble(id, low, high, ms.min(2000)))
 }
 
+/// Changes what the window shows of the game, and tells it.
+fn tell(handle: &tauri::AppHandle, change: impl FnOnce(&mut Play)) {
+    let app = handle.state::<App>();
+    let mut play = app.play.lock().unwrap();
+    change(&mut play);
+    let _ = handle.emit("game", &*play);
+}
+
+/// Starts the game and stays with it. How that goes, and how it ends, comes as `game` events: the start itself can take
+/// a while.
 #[tauri::command]
 fn play(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()> {
     let updating = app.updating.lock().unwrap();
     if *updating { return Err("An update is being installed".into()); }
     if *app.preparing.lock().unwrap() { return Err("Wait for the build to finish before playing".into()); }
-    let mut running = app.game_running.lock().unwrap();
-    if *running {
-        return Err("The game is already running".into());
-    }
-    let cfg = app.cfg.lock().unwrap().clone();
-    let bigpicture = std::env::var("RECOMPLAUNCHER_MODE").is_ok_and(|m| m == "bigpicture");
-    let pads = app.pads.lock().unwrap().clone();
-    let handoff = pads.as_ref().and_then(|p| p.suspend(true));
-    let observe_exit = diagnostics::enabled(&app.paths);
-    // The in-game Restart needs this process to wait for the game: not when it closes as the game starts.
-    let restart = !(cfg.ui.close_on_play && !observe_exit);
-    let launched = match game::launch(&cfg, &app.paths, bigpicture, handoff.as_ref(), restart, None, None) {
-        Ok(l) => l,
-        Err(e) => {
-            if let Some(p) = &pads {
-                let _ = p.suspend(false);
-            }
-            return Err(e.to_string());
-        }
-    };
-    *running = true;
-    let _ = handle.emit("game", serde_json::json!({ "kind": "started" }));
-    if cfg.ui.close_on_play && !observe_exit {
-        if let Some(handoff) = handoff {
-            std::thread::spawn(move || {
-                handoff.wait_for_game();
-                handle.exit(0);
-            });
-        } else {
-            handle.exit(0);
-        }
-        return Ok(());
-    }
-    if cfg.ui.close_on_play {
-        // Keep observing child exits for players who opted into crash reports.
-        if let Some(window) = handle.get_webview_window("main") { let _ = window.hide(); }
-    }
-    let close_on_play = cfg.ui.close_on_play;
+    if app.play.lock().unwrap().running { return Err("The game is already running".into()); }
+    app.stop.store(false, Ordering::SeqCst);
+    app.leaving.store(false, Ordering::SeqCst);
+    tell(&handle, |play| *play = Play { running: true, ..Play::default() });
     std::thread::spawn(move || {
-        let mut launched = launched;
-        let mut code = launched.child.wait().ok().map(game::exit_code);
-        // Restart from the in-game menu: the game again with the settings it just wrote, the controllers handed over
-        // as on Play.
-        while launched.wants_restart(code) {
-            let Some(app) = handle.try_state::<App>() else { break };
-            let cfg = app.cfg.lock().unwrap().clone();
-            let pads = app.pads.lock().unwrap().clone();
-            if let Some(p) = &pads { let _ = p.suspend(false); }
-            let handoff = pads.as_ref().and_then(|p| p.suspend(true));
-            match game::launch(&cfg, &app.paths, bigpicture, handoff.as_ref(), true, None, None) {
-                Ok(l) => {
-                    launched = l;
-                    code = launched.child.wait().ok().map(game::exit_code);
-                }
-                Err(e) => {
-                    write_last_error(&app.paths, &e.to_string());
-                    code = Some(e.exit_code());
-                    break;
-                }
-            }
-        }
-        let fps = game::session_fps(&launched.log);
-        if let Some(fps) = fps {
-            let _ = handle.emit("game", serde_json::json!({ "kind": "perf", "fps": fps }));
-        }
-        let _ = handle.emit("game", serde_json::json!({ "kind": "exited", "code": code }));
-        if let Some(app) = handle.try_state::<App>() {
-            if let Some(code) = code { diagnostics::game_finished(&app.paths, code, fps, &launched.log); }
-            if close_on_play { handle.exit(0); }
-            // The controllers come back to the launcher before Play is free again: a Play pressed right after must
-            // not hand them to a new game only to have this one take them back.
-            else if let Some(p) = app.pads.lock().unwrap().as_ref() {
-                let _ = p.suspend(false);
-            }
-            *app.game_running.lock().unwrap() = false;
+        let end = play_to_the_end(&handle);
+        let app = handle.state::<App>();
+        let closes = app.cfg.lock().unwrap().ui.close_on_play || app.leaving.load(Ordering::SeqCst);
+        let after = after_the_game(end.is_some(), app.stop.load(Ordering::SeqCst), closes);
+        tell(&handle, |play| *play = Play { end, ..Play::default() });
+        match after {
+            After::Close => handle.exit(0),
+            After::Show => show_window(&handle),
+            After::Stay => {}
         }
     });
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+enum After { Close, Show, Stay }
+
+/// What the launcher does when the game has ended: never anything before that. It stays with the game, out of sight when
+/// it is to close: it brings the game's window to the front, starts the game again for the in-game Restart, and says why
+/// a game ended that the player did not close. Nor does it close on a player who pressed Stop here, which also ends a
+/// start before there is a game (AMD's files are on their way).
+fn after_the_game(something_to_say: bool, stopped: bool, closes: bool) -> After {
+    match (something_to_say || stopped, closes) {
+        (true, _) => After::Show,
+        (false, true) => After::Close,
+        (false, false) => After::Stay,
+    }
+}
+
+fn show_window(handle: &tauri::AppHandle) {
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.show().and_then(|_| window.unminimize()).and_then(|_| window.set_focus());
+    }
+}
+
+/// The game from its start to its end, started again as often as its menu's Restart asks for it. What the player has to
+/// know of the end, if anything.
+fn play_to_the_end(handle: &tauri::AppHandle) -> Option<game::End> {
+    let app = handle.state::<App>();
+    let bigpicture = std::env::var("RECOMPLAUNCHER_MODE").is_ok_and(|m| m == "bigpicture");
+    let stopped = || app.stop.load(Ordering::SeqCst);
+    let refused = |e: game::LaunchError| {
+        write_last_error(&app.paths, &e.to_string());
+        Some(game::End::refused(&e))
+    };
+    loop {
+        let cfg = app.cfg.lock().unwrap().clone();
+        let mut shown = -1i64;
+        let note = match game::ready(&cfg, &app.paths, None, &app.stop, |fraction| {
+            let percent = (fraction * 100.0) as i64;
+            if percent != shown {
+                shown = percent;
+                tell(handle, |play| play.fetching = Some(fraction));
+            }
+        }) {
+            Ok(note) => note,
+            Err(e) => return refused(e),
+        };
+        if stopped() { return None; }
+        // The controllers go to the game, and come back before Play is free again.
+        let pads = app.pads.lock().unwrap().clone();
+        let handoff = pads.as_ref().and_then(|p| p.suspend(true));
+        let result = game::launch(&cfg, &app.paths, bigpicture, handoff.as_ref(), None, None).map(|mut launched| {
+            tell(handle, |play| *play = Play { running: true, note, settings: Some(launched.settings.clone()), ..Play::default() });
+            let code = launched.wait(&app.stop, || {
+                tell(handle, |play| play.opened = true);
+                if (cfg.ui.close_on_play || app.leaving.load(Ordering::SeqCst))
+                    && let Some(window) = handle.get_webview_window("main")
+                {
+                    let _ = window.hide();
+                }
+            });
+            (launched, code)
+        });
+        if let Some(p) = &pads { let _ = p.suspend(false); }
+        let (launched, code) = match result {
+            Ok(ended) => ended,
+            Err(e) => return refused(e),
+        };
+        if launched.wants_restart(code) && !stopped() {
+            tell(handle, |play| *play = Play { running: true, ..Play::default() });
+            // Windows lets this process put the new game's window in front only while its own is there.
+            show_window(handle);
+            continue;
+        }
+        if let Some(code) = code.filter(|_| !stopped()) {
+            diagnostics::game_finished(&app.paths, code, game::session_fps(&launched.log), &launched.log);
+        }
+        return launched.end(code, stopped());
+    }
+}
+
+/// Ends a game that never opens its window, or the start that still waits for AMD's files.
+#[tauri::command]
+fn stop_game(app: tauri::State<'_, App>) {
+    app.stop.store(true, Ordering::SeqCst);
+}
+
+/// The window's close button while the game runs: the launcher goes out of sight and ends with the game (`after_the_game`).
+/// Without a game window to go to it stays on the taskbar, where a game that never opens one can still be stopped.
+fn close_requested(window: &tauri::Window, app: &App) -> bool {
+    let Play { running, opened, .. } = app.play.lock().unwrap().clone();
+    if running {
+        app.leaving.store(true, Ordering::SeqCst);
+        let _ = if opened { window.hide() } else { window.minimize() };
+    }
+    !running
 }
 
 #[tauri::command]
@@ -427,7 +512,7 @@ fn open_folder(app: tauri::State<'_, App>, kind: String) -> Res<()> {
         "kept" => {
             let kept = prepare::kept_dir(&out);
             if !kept.is_dir() {
-                return Err("nothing waits beside the game folder".into());
+                return Err("Nothing waits beside the game folder any more".into());
             }
             kept
         }
@@ -462,7 +547,9 @@ pub fn run() {
             prepare: Arc::new(prepare::Control::default()),
             preparing: Mutex::new(false),
             pads: Mutex::new(None),
-            game_running: Mutex::new(false),
+            play: Mutex::default(),
+            stop: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
             updating: Mutex::new(false),
         })
         .setup(move |tauri_app| {
@@ -501,16 +588,17 @@ pub fn run() {
                     let _ = window.emit("pad-nav", serde_json::json!({"button": button, "down": false}));
                 }
             }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+            if window.label() == "main" && let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
                 if *app.preparing.lock().unwrap() {
                     prepare::cancel(&app.prepare);
                 }
+                if !close_requested(window, &app) { api.prevent_close(); }
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_state, set_ui, set_diagnostics, system_info, disk_info, find_nups, inspect_nup, set_game, start_prepare, cancel_prepare,
-            get_settings, set_setting, reset_settings, list_pads, pad_state, pad_rumble, play, open_folder,
+            get_settings, set_setting, reset_settings, list_pads, pad_state, pad_rumble, play, stop_game, open_folder,
             licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, dlss_license
         ])
         .build(tauri::generate_context!())
@@ -564,33 +652,32 @@ pub fn play_headless(game_dir: Option<PathBuf>, copy: Option<PathBuf>, dlss: Opt
         cfg.output = Some(d.to_string_lossy().into_owned());
     }
     let bigpicture = std::env::var("RECOMPLAUNCHER_MODE").is_ok_and(|m| m == "bigpicture");
-    match game::launch(&cfg, &paths, bigpicture, None, true, copy.as_deref(), dlss.as_deref()) {
-        Ok(mut l) => {
-            diagnostics::flush(&paths);
-            let mut code = l.child.wait().ok().map(game::exit_code);
-            // Restart from the in-game menu: one process for RecompLauncher, the game started again inside it.
-            while l.wants_restart(code) {
-                match game::launch(&cfg, &paths, bigpicture, None, true, copy.as_deref(), dlss.as_deref()) {
-                    Ok(next) => {
-                        l = next;
-                        code = l.child.wait().ok().map(game::exit_code);
-                    }
-                    Err(e) => {
-                        play_failed(&paths, &cfg, &e.to_string());
-                        return e.exit_code();
-                    }
-                }
+    let stop = AtomicBool::new(false);   // there is no button here
+    // Restart from the in-game menu: one process for RecompLauncher, the game started again inside it.
+    loop {
+        let mut told = false;
+        let fetching = |_| if !std::mem::replace(&mut told, true) {
+            eprintln!("Age of Decomp: downloading AMD's FSR files before the game starts");
+        };
+        let started = game::ready(&cfg, &paths, copy.as_deref(), &stop, fetching).and_then(|note| {
+            if let Some(note) = note { eprintln!("Age of Decomp: {note}"); }
+            game::launch(&cfg, &paths, bigpicture, None, copy.as_deref(), dlss.as_deref())
+        });
+        let mut l = match started {
+            Ok(l) => l,
+            Err(e) => {
+                play_failed(&paths, &cfg, &e.to_string());
+                // Distinct code for "the game is not set up" (shown by RecompLauncher through exit_codes).
+                return e.exit_code();
             }
-            let code = code.unwrap_or(1);
-            if code != 0 { print_log_end(&l.log, code); }
-            diagnostics::game_finished(&paths, code, game::session_fps(&l.log), &l.log);
-            code
-        }
-        Err(e) => {
-            play_failed(&paths, &cfg, &e.to_string());
-            // Distinct code for "the game is not set up" (shown by RecompLauncher through exit_codes).
-            e.exit_code()
-        }
+        };
+        diagnostics::flush(&paths);
+        let code = l.wait(&stop, || {});
+        if l.wants_restart(code) { continue; }
+        let code = code.unwrap_or(1);
+        if code != 0 { print_log_end(&l.log, code); }
+        diagnostics::game_finished(&paths, code, game::session_fps(&l.log), &l.log);
+        return code;
     }
 }
 
@@ -621,4 +708,48 @@ fn print_log_end(log: &Path, code: i32) {
 fn write_last_error(paths: &Paths, e: &str) {
     let _ = std::fs::create_dir_all(paths.logs());
     let _ = std::fs::write(paths.logs().join("last-error.log"), e);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Close the launcher when the game starts", and the window closed during play: the launcher left at once, the game
+    /// opened behind the other windows without controllers, and nothing said how it ended.
+    #[test]
+    fn the_launcher_closes_only_after_a_game_the_player_closed() {
+        for closes in [true, false] {
+            assert_eq!(after_the_game(true, false, closes), After::Show);
+            assert_eq!(after_the_game(false, true, closes), After::Show, "Stop, before there was a game to say something of");
+        }
+        assert_eq!(after_the_game(false, false, true), After::Close);
+        assert_eq!(after_the_game(false, false, false), After::Stay);
+    }
+
+    /// With AOD_TEST_ENGINE=<a staged engine bundle>: its Bluetooth helper has ended when `stop_pads` returns, so the
+    /// updater can replace the folder it ran from.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn the_bluetooth_helper_has_ended_when_the_pads_are_stopped() {
+        let engine = PathBuf::from(std::env::var("AOD_TEST_ENGINE").expect("AOD_TEST_ENGINE"));
+        let helper = engine.join("nintendo").join("AgeOfDecomp.Nintendo.exe").canonicalize().unwrap();
+        let me = sysinfo::Pid::from_u32(std::process::id());
+        let runs = || {
+            let mut system = sysinfo::System::new().unwrap();
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            system.processes().values().any(|p| {
+                p.parent() == Some(me) && p.exe().is_some_and(|e| e.canonicalize().is_ok_and(|e| e == helper))
+            })
+        };
+        let pads = Mutex::new(gamepad::Gamepads::start(
+            gamepad::sdl_candidates(Some(&engine), &engine), Some(engine.clone()), |_| {}, |_, _| {}, |_| {}, |_| {}));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !runs() {
+            assert!(std::time::Instant::now() < until, "the helper never started");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        stop_pads(&pads);
+        assert!(!runs());
+    }
 }

@@ -47,6 +47,7 @@ typedef struct Tex {
     uint32_t wgen;                // page generation of the last upload check
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
+    uint8_t owed;                 // an upload was put off (upload) and is still to be made
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
     int last_ch;                  // last vk_mem_changed result of make_fresh: 1 written, 0 clean, -1 not tracked
     struct Tex *next_at;          // other entries at the same storage address
@@ -77,7 +78,7 @@ typedef struct {
     view_t v;
     tex_t t;
 } TexSlot;
-typedef struct { samp_par p; VkSampler s, sp; uint8_t used; } SampSlot;   // s: vk_sampler_for(&p) once looked up; sp:
+typedef struct { samp_par p; VkSampler s, sp, sl; float sl_bias; uint8_t used; } SampSlot;   // s: vk_sampler_for(&p) once looked up; sp:
                                                                            // its point-sampled form (vk_sampler_point_by_id_locked)
 enum { DESC_TEXTURE = 1, DESC_SAMPLER };
 typedef struct {
@@ -685,6 +686,7 @@ static int upload(Tex *e) {
         free(ar);
         free(rg);
         e->wgen = 0;   // uploaded before: every page counts as written since
+        e->owed = 1;
         tex_gen_bump(e->key.addr);   // what a draw now remembers of this slot and its check holds no longer than the draw
         return 0;
     }
@@ -768,7 +770,7 @@ static int upload(Tex *e) {
         n_uploads++, perf_count(PERF_CNT_TEX_UP);
     }
     e->wt_n = 0;
-    e->uploaded = 1;
+    e->uploaded = 1, e->owed = 0;
     e->n_up++;
     perf_end(PERF_TEX, p0);
     return 1;
@@ -1011,9 +1013,11 @@ void vk_texture_gpu_written(const tex_t *t) {
     lock();
     Tex *e = entry_of(t);
     if (e) {
-        // A partial render keeps what the storage held before. Where that upload was put off the command runs again: the
-        // texture is not the GPU's yet, or its storage would never be read.
-        if (!make_fresh(e) && !e->uploaded) {
+        // A partial render keeps what the storage held before. Where that upload was put off when the command looked the
+        // target up, the command was left out and runs again: the texture is not the GPU's yet, or its storage would never
+        // be read. One that was looked up with its bytes in place has the pass's draws in it and is the GPU's.
+        int owed = e->owed;
+        if (!make_fresh(e) && (owed || !e->uploaded)) {
             unlock();
             return;
         }
@@ -1906,6 +1910,23 @@ VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id) {
         s->sp = sampler_for(c, &k);
     }
     return s->sp;
+}
+
+int vk_sampler_takes_bias(const samp_par *p) {
+    return p->minf > NVN_MIN_FILTER_LINEAR && p->lod_max > 0 && !p->cmp_mode;
+}
+
+VkSampler vk_sampler_biased_by_id_locked(const dpool_ref *pool, int id, float bias) {
+    VkCtx *c = vk_ctx();
+    DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
+    if (!c || !d || d->kind != DESC_SAMPLER || !vk_sampler_takes_bias(&d->u.sampler.p)) return vk_sampler_by_id_locked(pool, id);
+    SampSlot *s = &d->u.sampler;
+    if (!s->sl || s->sl_bias != bias) {
+        samp_par k = s->p;
+        k.lod_bias += bias;
+        s->sl = sampler_for(c, &k), s->sl_bias = bias;
+    }
+    return s->sl;
 }
 
 VkSampler vk_sampler_by_id(const dpool_ref *pool, int id) {

@@ -10,9 +10,7 @@
 int vk_dlss_wanted(void);            // TEMPORAL = dlss or dlaa at start (the device may still lack DLSS)
 // DLSS_QUALITY for the scene size: "native" (DLAA; always with TEMPORAL=dlaa), "quality", "balanced", "performance"
 const char *vk_dlss_quality(void);
-void vk_dlss_started(int asked);     // vk_device.c: whether DLSS was asked for when the device was made
 int vk_dlss_available(void);         // Streamline runs DLSS on this device
-int vk_dlss_failed(void);            // asked for at start but not running (no RTX card, a DLL missing, Streamline failed)
 int vk_dlss_files_present(void);     // Streamline's DLLs and the player's nvngx_dlss.dll are in place
 int vk_dlss_offered(void);           // the menu offers DLSS: an NVIDIA GPU and the files in place
 // Where Streamline's DLLs are: TOTK_DLSS_DIR, else the streamline folder beside the executable. 0 when no path fits.
@@ -50,11 +48,14 @@ typedef struct {
     int reset;                           // a new history
     int hdr;                             // color is linear (colorBuffersHDR), else encoded for a display
     int moving;                          // mv holds the camera's motion (else zeros)
+    int player;                          // whose history: 0 the only player's or the first's, 1 the second's
 } VkDlssDispatch;
 
 // Records DLSS into cb, outside any render pass. 0 on failure (logged). Streamline binds pipelines and descriptors of
 // its own.
 int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d);
+// Lets go of what DLSS keeps for a player. The GPU is done with it; the thread that calls vk_dlss_dispatch.
+void vk_dlss_release(int player);
 // The scene of the game's current frame for frame generation: the cameras, the jitter and reset of d, and d->depth
 // and d->mv, which Streamline copies inside cb (outside any render pass); d->color and d->out are not read. Before
 // vk_dlss_dispatch of the same frame, which then shares the camera and the two images. 1 = taken.

@@ -1,6 +1,7 @@
 """Memory-aware concurrency and real incremental compiler/dependency invalidation."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,40 @@ class BuildSpeedTests(unittest.TestCase):
             layout.write(mods, out); self.assertEqual((out / "layout.h").stat().st_mtime_ns, old)
             layout.write([("main", 0x200000, 4096)], out)
             self.assertIn("0x200000", (out / "layout.h").read_text())
+
+    def test_a_manifest_with_a_torn_line_counts_it_as_absent(self):
+        # A setup stopped (or a PC that lost its power) while the list was written: up to 0.4.5 every later setup
+        # ended in "not enough values to unpack" there
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "obj" / build_game.MANIFEST; man = {"main/a b.o": ("a" * 64, 12, 34), "main/c.o": ("b" * 64, 5, 6)}
+            build_game.write_manifest(path, man)
+            self.assertEqual(build_game.read_manifest(path), man)
+            whole = path.read_text(encoding="utf-8").splitlines()[0]
+            for torn in ("b" * 64 + " 5", "b" * 64, "", "\0" * 90, "b" * 64 + " 5 x main/c.o", "\ufffd" * 5):
+                path.write_text(whole + "\n" + torn, encoding="utf-8")
+                self.assertEqual(build_game.read_manifest(path), {"main/a b.o": ("a" * 64, 12, 34)}, repr(torn[-20:]))
+            path.write_bytes(whole.encode() + b"\n\xff\xfe\x00")
+            self.assertEqual(len(build_game.read_manifest(path)), 1)
+            with patch.object(build_game.os, "fsync", side_effect=OSError("power")), self.assertRaises(OSError):
+                build_game.write_manifest(path, man)
+            self.assertEqual(len(build_game.read_manifest(path)), 1, "the old list until the new one is on the disk")
+
+    def test_a_command_line_takes_every_folder_name(self):
+        # Ninja hands a command to /bin/sh on Linux and to the program itself on Windows
+        folders = ("/tmp/AoD/game", "/tmp/My Games/game", "/tmp/Games(new)/game", "/tmp/Tom's/game", "/tmp/R&D/game",
+                   "/tmp/a;b/game", "/tmp/My $HOME Games/game", "/tmp/gioco è/game", "/tmp/50% off/game")
+        for folder in folders:
+            with patch.object(build_game, "WIN", False):
+                line = build_game.cmd_arg(folder + "/clang").replace("$$", "$")   # Ninja's own unescaping
+            self.assertEqual(shlex.split(line), [folder + "/clang"], folder)
+            with patch.object(build_game, "WIN", True):
+                line = build_game.cmd_arg(folder + "/clang").replace("$$", "$")
+            self.assertEqual(line, f'"{folder}/clang"' if " " in folder else folder + "/clang")
+        if os.name != "nt":
+            for folder in folders:
+                line = build_game.cmd_arg(folder + "/clang").replace("$$", "$")
+                said = subprocess.run(["/bin/sh", "-c", "printf '<%s>' " + line + " -c a.c"], capture_output=True, text=True)
+                self.assertEqual(said.stdout, f"<{folder}/clang><-c><a.c>", said.stderr)
 
     def test_a_huge_unit_compiles_with_the_slow_passes_turned_down(self):
         # main_0163.c of 1.0.3 is one game function of 100,473 lines: 278 s at plain -O1, 107 s with these flags

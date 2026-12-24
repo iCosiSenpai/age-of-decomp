@@ -49,10 +49,11 @@ def source(mutation=None):
     small = small.replace("#define STAGE_BULK (64ull << 20)", "#define STAGE_BULK (40ull << 10)")
     assert small != staged
     code = "\n".join(function(m, n) for n in (
-        "static void range_add(MRange **a", "static int range_cmp(", "static int copy_parts(")) + "\n" + small
+        "static void range_add(MRange **a", "static int range_cmp(", "static int copy_parts(", "static uint32_t import_part(",
+        "static uint64_t import_part_end(")) + "\n" + small
     code += "\n".join(function(m, n) for n in (
         "static int copy_ranges(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "void vk_gpu_written(", "static void mirror_create(",
-        "static void own_buffer(", "static void partial_refused("))
+        "static void own_buffer("))
     draw = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
     notes = between(draw, "typedef struct { uint64_t addr, size; } Range;", "static CbRes *cur;")
     code += "\n" + "\n".join(function(draw, n) for n in ("void vk_exec_draw_given_back(", "static void note_written("))
@@ -81,7 +82,8 @@ def source(mutation=None):
     if mutation == "all-copied":    # and every byte of it was written into guest memory again
         code = code.replace("if (!bytes_differ(g, s, b - a)) continue;", "", 1)
     if mutation == "no-settle":   # the parts sent of the submission being recorded are not brought back
-        code = code.replace("if (stage_job && stage_fence == vk_sync_issued() + 1) stage_bring(stage_job);", "", 1)
+        code = code.replace("""        stage_bring(stage_job);
+        if (stage_job->part)""", "        if (stage_job->part)", 1)
     assert mutation is None or code != plain, mutation
     return r'''
 #include <stdint.h>
@@ -102,7 +104,7 @@ const char *cfg_get(const char *name) {CHECK(!strcmp(name,"TOTK_WRITE_CENSUS"));
 uintptr_t plat_exe_base(void) {return 0;}
 ''' + records + r'''
 typedef struct { uint64_t lo, hi; uint32_t part; } SRange;
-static uint32_t spend_part = 1;
+static uint32_t spend_part = 1, sub_part = 1;
 typedef struct { PoolRec *r; uint64_t off, size; } MRange;
 typedef struct { uint64_t first_n, first_bytes; } MirrorAcc;
 #define GEN_PAGE_SHIFT 12
@@ -150,7 +152,7 @@ static int nbufs = 1, live_chunks;
 static uint8_t *mem_of(VkBuffer b) {CHECK(bufs[(uintptr_t)b].live);return bufs[(uintptr_t)b].at;}
 static VkBuffer new_buf(uint8_t *at, uint64_t size) {CHECK(nbufs<4096);bufs[nbufs]=(Buf){at,size,1};return (VkBuffer)(uintptr_t)nbufs++;}
 static int refusing, refused;            // the driver has no memory for anything new (GitHub #71)
-VkResult vk_mem_refused(VkResult r) {return r;}
+static int mem_short(VkResult r) {return r==VK_ERROR_OUT_OF_DEVICE_MEMORY;}
 VkResult vmaCreateBuffer(VmaAllocator v, const VkBufferCreateInfo *bi, const VmaAllocationCreateInfo *ai, VkBuffer *b,
                          VmaAllocation *out, VmaAllocationInfo *info) {
  (void)v;CHECK(ai->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -225,6 +227,19 @@ static uint8_t shadow_bytes[BYTES];
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
  (void)c;CHECK(addr==r->lo && size==r->size);if(!shadow_room)return 0;
  memcpy(shadow_bytes,guest,BYTES);r->buf=new_buf(shadow_bytes,BYTES);r->smap=shadow_bytes;r->sgen=7;n_imports++;return 1;
+}
+// where there is no shadow storage the pool is imported, which is refused too unless a case says so
+static int import_ok;
+static int import_last(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
+ (void)c;CHECK(addr==r->lo && size==r->size);if(!import_ok)return 0;
+ r->buf=new_buf(guest,BYTES);r->mem=(VkDeviceMemory)(uintptr_t)77;n_imports++;return 1;
+}
+static void pool_way(const PoolRec *r, const char *why) {(void)r;CHECK(why);}
+void vk_mem_collect(void) {CHECK(!shadow_held);}
+static void shadow_late(PoolRec *r, const char *why);
+static void own_buffer(const PoolRec *r, VkMemSpan *sp);
+static void partial_refused(PoolRec *r, VkMemSpan *sp) {   // what vk_mem_give_back does for it before its command runs again
+ if(!r->no_shadow)shadow_late(r,"its partial mirror cannot hold an access");own_buffer(r,sp);
 }
 static int given;    // mirrors given back
 static int decide;   // mirror_decide's answer: 0 refused, 1 partial, 2 whole
@@ -341,7 +356,7 @@ int main(void) {
    for(uint64_t p=off>>12;p<=(off+size-1)>>12;p++)dirty[p]=1;
   }
   // the submission: its callbacks' place in line, the pages written so far, then the work
-  stage_open();CHECK(stage_fence==s);
+  stage_open();CHECK(stage_fence==s);sub_part=spend_part;
   refusing=s>1 && s%300<120;     // whole stretches without new memory: the chunks there are have to do
   r.partial=s>1 && s%600>=300;   // the same with the rules of a partial mirror, whose pages are all there here
   Sub *u=&subs[s];
@@ -431,6 +446,11 @@ int main(void) {
  decide=1;{PoolRec q=r;q.staged=ST_WAIT;q.buf=q.mbuf=VK_NULL_HANDLE;q.smap=NULL;q.mstate=MS_NONE;n_staged=1;mirror_create(&q);
   VkMemSpan sp={.pool=&q};partial_refused(&q,&sp);CHECK(!sp.buffer && q.staged==ST_ON && q.mstate==MS_ON && n_staged==1 && strstr(last_log,"left out"));
   last_log[0]=0;partial_refused(&q,&sp);CHECK(!sp.buffer && !*last_log);}
+ // no memory for it, but the driver takes the import: the pool is read there, beside its mirror
+ import_ok=1;for(decide=0;decide<2;decide++){PoolRec q=r;q.staged=ST_WAIT;q.buf=q.mbuf=VK_NULL_HANDLE;q.mem=VK_NULL_HANDLE;q.smap=NULL;q.mstate=MS_NONE;n_staged=1;n_imports=1;
+  VkMemSpan sp={.pool=&q};mirror_create(&q);own_buffer(&q,&sp);if(decide)partial_refused(&q,&sp);
+  CHECK(sp.buffer==q.buf && q.buf && q.mem && !q.smap && q.staged==ST_NONE && !n_staged && n_imports==1 && strstr(last_log,"so it is imported"));}
+ import_ok=0;
  // an access after the pool was in use waits for the GPU's writes first
  {shadow_room=1;decide=0;PoolRec q=r;q.staged=ST_ON;q.buf=VK_NULL_HANDLE;q.smap=NULL;n_staged=1;waited=0;shadow_late(&q,"why");CHECK(waited==1 && q.buf);}
  // a write-back of this submission's earlier parts, on its way: in guest memory before the shadow is made from it, and not again

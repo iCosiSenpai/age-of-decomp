@@ -19,6 +19,7 @@
 #include "gfx.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
+#include "sysinfo.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -92,6 +93,7 @@ static void cb_module_inits(Cpu *c) {
         uint64_t entries = m->init_array_size / 8, want = expected_entries(m->name);
         if (!m->init) rt_fatal("boot: %s has no DT_INIT", m->name);
         rt_log("boot: ENTER %s DT_INIT (%llu init_array entries)", m->name, (unsigned long long)entries);
+        rt_boot_step("the constructors of the game's modules");
         rt_call(c, m->init, 0);
         uint32_t state = ctor_state(m);
         rt_logf("boot: DT_INIT %s state=%u (%llu)\n", m->name, state, (unsigned long long)entries);
@@ -101,6 +103,7 @@ static void cb_module_inits(Cpu *c) {
                      (unsigned long long)want);
     }
     plat_xchg32(&inits_done, 1);
+    rt_boot_step("the game's main function, before it sets its graphics up");
 }
 
 static void cb_module_finis(Cpu *c) {
@@ -376,12 +379,13 @@ void rt_frame_presented(const tex_t *t, const int crop[4], uint64_t n) {
     }
     if (progress_mode && (n == 1 || !(n % 120))) {
         GfxStats p = gfx_stats();
-        rt_log("HWAoI progress t=%.3f present=%llu texture=%dx%d crop=%d,%d,%d,%d shader=%llu lowering=%llu validation=%llu unimplemented=%llu skipped=%llu",
+        rt_log("HWAoI progress t=%.3f present=%llu texture=%dx%d crop=%d,%d,%d,%d shader=%llu lowering=%llu validation=%llu unimplemented=%llu skipped=%llu (no shader %llu, no pipeline %llu, no memory %llu) waiting=%llu",
                (kern_now_ns() - rt_guest_start_ns) / 1e9, (unsigned long long)n, t->d.width, t->d.height,
                crop ? crop[0] : 0, crop ? crop[1] : 0, crop ? crop[2] : 0, crop ? crop[3] : 0,
                (unsigned long long)gfx_shader_failures(), (unsigned long long)nvn2_lower_failures(),
                (unsigned long long)p.validation_errors, (unsigned long long)p.unimplemented,
-               (unsigned long long)p.draws_skipped);
+               (unsigned long long)p.draws_skipped, (unsigned long long)p.no_shader, (unsigned long long)p.no_pipeline,
+               (unsigned long long)p.no_memory, (unsigned long long)p.draws_waiting);
     }
     if (g_hwaoi_render_probe) {
         GfxStats progress = gfx_stats();
@@ -444,6 +448,7 @@ static void guest_main(Cpu *c) {
     uint64_t start = ldr_symbol(SYM_INIT_START);
     if (!start) rt_fatal("boot: %s is not exported", SYM_INIT_START);
     char d[128];
+    rt_boot_step("nn::init::Start");
     rt_log("boot: ENTER nn::init::Start at %s, main thread %#x", ldr_describe(start, d, sizeof d), handle);
     // nn::init::Start(main thread handle, arguments region, loader_ready, module_inits, module_finis)
     rt_call(c, start, 5, (uint64_t)handle, (uint64_t)0, cb_addr[0], cb_addr[1], cb_addr[2]);
@@ -462,10 +467,12 @@ static void prewarm_main(void *arg) {
 }
 
 void rt_boot(void) {
+    sysinfo_log();
     check_npdm();
     if (!rt_config()->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing
     // Shaders and pipelines recorded in earlier runs are made ready while the modules load; the guest waits for them.
     PlatThread *warm = plat_thread_new(prewarm_main, NULL, "prewarm");
+    rt_boot_step("loading the game's modules");
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     frame_step_init();
@@ -475,6 +482,7 @@ void rt_boot(void) {
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
     hostfn_seal();
     uint64_t held = plat_now_ms();
+    rt_boot_step("the graphics card, and the shaders and pipelines of earlier runs (thread 'prewarm')");
     if (warm) plat_thread_join(warm);
     else vk_pipeline_prewarm();
     held = plat_now_ms() - held;

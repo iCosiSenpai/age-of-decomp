@@ -54,6 +54,7 @@ static void *stage_mapping;
 static unsigned images_made,images_freed;
 const char *cfg_get(const char *key){(void)key;return NULL;}
 int plat_mem_readable(uint64_t address,uint64_t bytes){return address==(uintptr_t)source_storage && bytes==source_bytes;}
+static int no_memory;   // vk_exec_draw.c: the command is left out
 void rt_log(const char *fmt,...){(void)fmt;}
 typedef struct {VkDeviceMemory memory;} TestAllocation;
 VkResult vmaCreateImage(VmaAllocator allocator,const VkImageCreateInfo *ci,const VmaAllocationCreateInfo *ai,
@@ -72,7 +73,7 @@ VkCommandBuffer vk_upload_begin(void){
     VK(vkBeginCommandBuffer(upload_cb,&bi));return upload_cb;
 }
 VkResult vk_mem_refused(VkResult r){return r;}
-void *vk_staging(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation){
+void *vk_staging_try(VkDeviceSize size,VkBuffer *buffer,VmaAllocation *allocation){
     REQUIRE(size<=4096 && !allocation);*buffer=stage_buffer;return stage_mapping;
 }
 void vk_upload_end(void){

@@ -75,7 +75,9 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "static void mirror_forget(PoolRec *r);")
-    room = between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
+    room = between(m, "enum { BACK_WHOLE = 1", "\n// The job of the submission")
+    room += between(m, "#define WHOLE_LARGE ", "static void pool_way(const PoolRec *r, const char *why) {")
+    room += between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
     back = between(m, "#define WHOLE_LEFT ", "static void mirror_forget(PoolRec *r) {")
     code = "\n".join((room, back, function(m, "static void mirror_forget(PoolRec *r) {")))
     again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
@@ -101,6 +103,7 @@ int vk_mem_vram(uint64_t *u, uint64_t *b, int *e) {*u=used;*b=budget;*e=exact;re
 uint64_t kern_now_ns(void) {return now;}
 static double commit_used = 20000, commit_limit = 57270;
 void plat_commit_info(double *p, double *u, double *l) {*p=1;*u=commit_used;*l=commit_limit;}
+double plat_commit_growth_mb(void) {return 4000;}
 static int recording, hold_ok = 1, hold;
 uint64_t vk_exec_recording_fence(void) {return recording ? 7 : 0;}
 int vk_sync_hold(uint32_t ms) {CHECK(ms && !hold);hold=hold_ok;return hold;}
@@ -120,7 +123,9 @@ static int partial_create(PoolRec *r, uint64_t n, const char *why, uint64_t leas
 static void refuse(PoolRec *r, int why, const char *what) {(void)why;CHECK(*what);r->mstate=MS_REFUSED;ev('r');}
 static void partial_forget(PoolRec *r) {CHECK(r->partial);}
 static void stage_settle(PoolRec *r) {CHECK(r->staged==ST_ON && r->mbuf && !held);ev('s');}
-static void shadow_late(PoolRec *r, const char *why) {CHECK(r->staged && *why && !r->mbuf);r->staged=ST_NONE;ev('l');}
+static void shadow_late(PoolRec *r, const char *why) {CHECK(r->staged && *why && (!r->mbuf || r->partial));r->staged=ST_NONE;ev('l');}
+static uint32_t pages_out = 9;
+static void mirror_rest(PoolRec *r) {CHECK(r->partial && !r->staged && r->held);ev('q');}
 static void pool_let_go(VkCtx *c, PoolRec *r) {(void)c;CHECK(r->orphan && !r->held);ev('g');}
 ''' + code + r'''
 // ---- the replay's loop, with commands that need memory
@@ -160,6 +165,14 @@ int main(void) {
  PoolRec *small=whole(MiB(100),MiB(45)), *big=whole(MiB(200),MiB(5306));
  CHECK(n_whole==1);
  vk_mem_refused(VK_ERROR_DEVICE_LOST);CHECK(!vk_mem_back_wanted());
+ // nearly used up at this moment (a pipeline's refusal asks): the numbers alone, and nothing is asked for
+ used=MiB(6000);budget=MiB(6256);CHECK(!vk_mem_crowded());budget--;CHECK(vk_mem_crowded());
+ exact=0;CHECK(!vk_mem_crowded());exact=1;budget=0;CHECK(!vk_mem_crowded());budget=MiB(11474);
+#ifdef _WIN32
+ commit_used=57270-1024;CHECK(!vk_mem_crowded());commit_used++;CHECK(vk_mem_crowded());
+ commit_limit=NAN;CHECK(!vk_mem_crowded());commit_limit=-1;CHECK(!vk_mem_crowded());commit_limit=57270;commit_used=20000;
+#endif
+ CHECK(!vk_mem_back_wanted() && !vk_mem_refused_here());
  // the budget falls to what is in use (the player's logs): it goes once that has lasted
  used=MiB(6000);budget=MiB(11474);ask(8);
  budget=used;ask(WHOLE_ASKS-1);budget=MiB(11474);ask(1);budget=used;ask(WHOLE_ASKS-1);
@@ -167,7 +180,7 @@ int main(void) {
  now+=WHOLE_ASK_NS;const char *why=whole_crowded();CHECK(why && strstr(why,"budget"));
  exact=0;ask(12);exact=1;budget=MiB(11474);ask(1);          // a guess of the budget decides nothing
 #ifdef _WIN32
- commit_used=57270-900;ask(WHOLE_ASKS-1);now+=WHOLE_ASK_NS;why=whole_crowded();CHECK(why && strstr(why,"commit"));
+ commit_used=57270-900;ask(WHOLE_ASKS-1);now+=WHOLE_ASK_NS;why=whole_crowded();CHECK(why && strstr(why,"commit") && strstr(last_log,"56370 of 57270") && strstr(last_log,"by 4000 MiB"));
  commit_used=20000;commit_limit=NAN;ask(12);commit_limit=57270;
 #endif
  // a refused allocation: at once. Views first, then the memory, then the partial mirror, with room of its own
@@ -188,6 +201,13 @@ int main(void) {
  // finalized meanwhile: off the list, let go once
  PoolRec *b3=whole(MiB(200),MiB(4700));finalize=b3;events[0]=0;vk_mem_give_back("a test");finalize=NULL;
  CHECK(!strcmp(events,"vdpg") && nm==1 && mlist[0]==small && !b3->held);
+ // pools whose partial mirror could not hold an access: a staged one gets a buffer of its own, those that have one rest,
+ // and no whole mirror goes for it. With a whole one gone the staged one's command asks for its pages again first
+ nm=0;PoolRec *p1=whole(MiB(200),MiB(4700)),*p2=whole(MiB(6000),MiB(100)),*p3=whole(MiB(7000),MiB(100)),*p4=whole(MiB(8000),MiB(100));
+ p1->partial=p2->partial=p3->partial=1;p1->staged=p3->staged=ST_ON;p1->apart=1;back_wanted=BACK_APART;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"lqq") && !p1->apart && p1->staged==ST_NONE && p3->staged==ST_ON && !p4->partial && !back_wanted && !pages_out && !p1->held && !p2->held);
+ p1->staged=ST_ON;p1->apart=1;back_wanted=BACK_APART|BACK_WHOLE;events[0]=0;vk_mem_give_back("a test");
+ CHECK(!strcmp(events,"vdpqq") && !p1->apart && p1->staged==ST_ON && p4->partial);nm=1;mlist[0]=small;m_live_n=1;n_whole=0;
  // another thread: not while a submission is recorded by it, not when the replay does not get there; the GPU waited for
  whole(MiB(200),MiB(4700));vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);events[0]=0;
  recording=1;CHECK(!vk_mem_make_room());recording=0;hold_ok=0;CHECK(!vk_mem_make_room() && !*events);hold_ok=1;

@@ -5,6 +5,9 @@
 #pragma once
 #include <stdint.h>
 
+// 1 when a file lies at any depth under dir: a folder without one is no save, whatever its name (fs_host.c too).
+int save_holds_a_file(const char *dir);
+
 // 1 when the account uid (low half, high half) has a committed save: a file at any depth under its folder. The empty
 // folder every start makes for the account is not one.
 int save_identity_has(const char *profile, const uint64_t uid[2]);

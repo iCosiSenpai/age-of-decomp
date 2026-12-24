@@ -25,10 +25,12 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "fs.h"
 #include "gfx.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "sha256.h"
+#include "ui_text.h"
 
 #define MAX_MODULES 16
 
@@ -50,9 +52,11 @@ static char g_log_path[PLAT_PATH_MAX * 3];
 static char g_log_early[32768];
 static size_t g_log_early_n;
 static uint64_t g_log_bytes;
+static volatile int32_t crash_thread;   // the thread that reports a crash (crash_handler), 0 none
 
 void rt_log_raw(const char *p, size_t n) {
-    fwrite(p, 1, n, stderr);
+    if (plat_cas32(&crash_thread, 0, 0)) plat_stderr_write(p, n);   // stderr's lock may be with a thread that crashed too
+    else fwrite(p, 1, n, stderr);
     int state = __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE);
     if (state == LOG_EARLY) {
         size_t at = __atomic_fetch_add(&g_log_early_n, n, __ATOMIC_RELAXED);
@@ -374,17 +378,19 @@ static int by_host(const void *a, const void *b) {
 // The lifted function that contains a host code address, by the nearest function start below it; 0 outside the lifted
 // code.
 static uint64_t lifted_function(uintptr_t rip) {
-    if (!fn_rev) {
-        static RtModule mods[MAX_MODULES];
+    if (!__atomic_load_n(&fn_rev, __ATOMIC_ACQUIRE)) {   // whole before it is seen: a crash and the hang report may both ask
+        RtModule mods[MAX_MODULES];
         int n = rt_linked_modules(mods, MAX_MODULES);
-        uint64_t total = 0;
+        uint64_t total = 0, at = 0;
         for (int i = 0; i < n; i++) total += mods[i].count;
-        fn_rev = malloc((total ? total : 1) * sizeof *fn_rev);
-        if (!fn_rev) return 0;
+        FnRev *rev = plat_mem_alloc((total ? total : 1) * sizeof *rev);   // not malloc: the heap may be what broke
+        if (!rev) return 0;
         for (int i = 0; i < n; i++)
             for (uint64_t k = 0; k < mods[i].count; k++)
-                fn_rev[fn_rev_n++] = (FnRev){(uintptr_t)mods[i].fns[k], mods[i].addrs[k]};
-        qsort(fn_rev, fn_rev_n, sizeof *fn_rev, by_host);
+                rev[at++] = (FnRev){(uintptr_t)mods[i].fns[k], mods[i].addrs[k]};
+        qsort(rev, total, sizeof *rev, by_host);
+        __atomic_store_n(&fn_rev_n, total, __ATOMIC_RELAXED);
+        __atomic_store_n(&fn_rev, rev, __ATOMIC_RELEASE);
     }
     // The lifted code is one range with the host code outside it (kernel.c ap_init checks that); an address above the
     // last function start is taken for host code, which costs only the last function's body.
@@ -400,9 +406,38 @@ static uint64_t lifted_function(uintptr_t rip) {
 
 static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
 
+// One thread reports. Others that fault meanwhile (a broken heap or a lost device takes several at once) wait for it to
+// end the process: when they ended it themselves the report was cut off, or never began. A fault inside the report ends
+// it there. It takes no lock that a crashed thread may have, and when it stands still all the same the hang watch ends
+// the process.
+#define CRASH_LIMIT_NS 45000000000ull   // the report, and up to 20 s for a save that is being written
+static volatile int64_t crash_ns;       // since when
+
+static _Noreturn void crash_end(const PlatCrash *x) {
+    if (!x->alone) fs_save_finish(20000);   // the game took it for made when it asked for it
+    plat_exit_now(71);
+}
+
 static void crash_handler(const PlatCrash *x) {
-    static volatile int32_t busy;
-    if (plat_xchg32(&busy, 1)) plat_exit(71);
+    static int briefs, wholes;   // of the reporting thread
+    int32_t me = (int32_t)plat_thread_id(), other = plat_cas32(&crash_thread, me, 0);
+    if (other && other != me && !x->alone) {
+        plat_sleep_ms(CRASH_LIMIT_NS / 1000000);
+        plat_exit_now(71);
+    }
+    if (!other) plat_xchg64(&crash_ns, (int64_t)plat_now_ns());
+    if (x->outside) {
+        rt_logf("main: the system ended the game from outside (Ctrl+C, a closed console): %s\n", x->stack ? x->stack : "");
+        return;
+    }
+    if (x->brief) {
+        char line[96];
+        if (++briefs > 2 || wholes) crash_end(x);
+        int n = snprintf(line, sizeof line, "crash: exception %#x at host %p, thread %d\n", x->code, (void *)x->rip, me);
+        rt_log_raw(line, (size_t)n);
+        return;
+    }
+    if (wholes++) crash_end(x);
     char d[160];
     uintptr_t rip = x->rip;
     rt_logf("FATAL: %s (%#x) at host %p (%s+%#llx)", x->what, x->code, (void *)rip, x->module ? x->module : "totk",
@@ -413,6 +448,7 @@ static void crash_handler(const PlatCrash *x) {
     if (x->thread) rt_logf(", thread '%s'", x->thread);
     rt_log_raw("\n", 1);
     if (x->module) rt_logf("  outside the game's code: in %s, called from the frames below\n", x->module);
+    if (x->stack) rt_logf("  stack: %s\n", x->stack);
     uint64_t f = x->module ? 0 : lifted_function(rip);
     if (f) rt_logf("  in lifted function f_%llx = %s\n", (unsigned long long)f, ldr_describe(f, d, sizeof d));
     uintptr_t base = x->base ? x->base : rip - x->offset;
@@ -438,14 +474,24 @@ static void crash_handler(const PlatCrash *x) {
     } else {
         rt_logf("  not on a guest thread\n");
     }
-    fflush(stderr);
-    plat_exit(71);
+    crash_end(x);
 }
 
-// ---- hang report. The game presented frames and then none for TOTK_HANG_SECONDS (20; 0 turns the report off): the
-// log gets every thread's name and call stack, once per stall and three times a run at most. Nothing else changes:
-// the game is left as it is, and a stall that ends (a long load) costs only those lines. Addresses in the game's
-// executable are offsets, the same in every build of one version, with the lifted function they lie in.
+// ---- hang report. The game presented frames and then none for TOTK_HANG_SECONDS (20; 0 turns the report off), or
+// stands at one step of its start (rt_boot_step) for nine times as long without a first picture (180 s: of 44 starts in
+// players' logs the slowest needed 83 s for all its steps after the guest's start): the log gets every thread's name and call stack, once per
+// stall and three times a run at most. Nothing else changes: the game is left as it is, and a stall that ends (a long
+// load) costs only those lines. Addresses in the game's executable are offsets, the same in every build of one version,
+// with the lifted function they lie in.
+#define HANG_START 9
+static const char *volatile boot_step = "starting";
+static volatile int64_t boot_step_ns;
+
+void rt_boot_step(const char *what) {
+    boot_step = what;
+    plat_xchg64(&boot_step_ns, (int64_t)plat_now_ns());
+}
+
 static void hang_thread(const PlatThreadStack *t, void *arg) {
     int *n = arg;
     (*n)++;
@@ -468,15 +514,18 @@ static void hang_thread(const PlatThreadStack *t, void *arg) {
 static void hang_watch(void *arg) {
     (void)arg;
     const char *e = cfg_get("TOTK_HANG_SECONDS");
-    uint64_t limit = (uint64_t)(e && *e ? atoi(e) : 20) * 1000000000ull, last = 0, since = plat_now_ns();
+    uint64_t limit = (uint64_t)(e && *e ? atoi(e) : 20) * 1000000000ull, last = 0, since = plat_now_ns(), step = 0;
     int reported = 0, reports = 0;
     // TOTK_HANG_TEST=<frame> (developer): one report once that frame was presented, to check the report on a healthy game
     const char *t = cfg_get("TOTK_HANG_TEST");
     uint64_t test_at = t && *t ? strtoull(t, NULL, 10) : 0;
-    if (!limit) return;
     for (;;) {
         plat_sleep_ms(1000);
+        plat_crash_keep();   // a driver, SDL or an overlay loaded since may have taken the crash handler's place
+        uint64_t crash = (uint64_t)plat_cas64(&crash_ns, 0, 0);   // before now: one that begins in between is not old
         uint64_t frames = gfx_stats().frames, now = plat_now_ns();
+        if (crash && now - crash > CRASH_LIMIT_NS) plat_exit_now(71);   // the crash report itself stands still
+        if (!limit) continue;
         if (test_at && frames >= test_at) {
             test_at = 0;
             rt_log("hang: test report at frame %llu (TOTK_HANG_TEST); where every thread is now:", (unsigned long long)frames);
@@ -485,21 +534,25 @@ static void hang_watch(void *arg) {
             plat_threads_report(hang_thread, &n);
             rt_log("hang: %d threads listed; the game was left running", n);
         }
-        if (frames != last) {
-            if (reported) rt_log("hang: frames again after %.0f s without one", (double)(now - since) / 1e9);
-            last = frames, since = now, reported = 0;
+        uint64_t at = (uint64_t)plat_cas64(&boot_step_ns, 0, 0);
+        if (frames != last || (!frames && at != step)) {
+            if (reported && frames) rt_log("hang: frames again after %.0f s without one", (double)(now - since) / 1e9);
+            else if (reported) rt_log("hang: the start goes on after %.0f s: %s", (double)(now - since) / 1e9, boot_step);
+            last = frames, step = at, since = now, reported = 0;
             continue;
         }
         // With "keep running in the background" off (ASSUME_FOCUS=0) the game may stop drawing on purpose behind another
         // window: a silence then counts only while its window is in front.
-        if (!cfg_bool("TOTK_ASSUME_FOCUS") && !gfx_window_focused()) since = now;
-        if (reported || reports >= 3 || now - since < limit) continue;
+        if (frames && !cfg_bool("TOTK_ASSUME_FOCUS") && !gfx_window_focused()) since = now;
+        if (reported || reports >= 3 || now - since < (frames ? limit : HANG_START * limit)) continue;
         reported = 1, reports++;
-        rt_log("hang: no frame for %.0f s after frame %llu; where every thread is now (report %d of 3 at most):",
-               (double)(now - since) / 1e9, (unsigned long long)frames, reports);
+        if (frames) rt_log("hang: no frame for %.0f s after frame %llu; where every thread is now (report %d of 3 at most):",
+                           (double)(now - since) / 1e9, (unsigned long long)frames, reports);
+        else rt_log("hang: no first picture, and the start stands at \"%s\" for %.0f s; where every thread is now (report %d "
+                    "of 3 at most):", boot_step, (double)(now - since) / 1e9, reports);
         kern_cores_report();   // first: a log cut at its end keeps it
         int n = 0;
-        if (!plat_threads_report(hang_thread, &n)) rt_log("hang: thread stacks cannot be read on this system");
+        if (!plat_threads_report(hang_thread, &n)) rt_log("hang: thread stacks cannot be read now");
         else rt_log("hang: %d threads listed; the game was left running", n);
     }
 }
@@ -508,6 +561,32 @@ void rt_hang_watch_start(void) {
     static volatile int32_t started;
     if (plat_xchg32(&started, 1)) return;
     plat_thread_spawn(hang_watch, NULL, "hang watch", 256 << 10);
+}
+
+// ---- the game
+// Two copies of the game on one profile folder delete each other's working copy of the save, and what one of them saves
+// is lost. The second one ends, with a box that says why; before that it waits, as the first may be on its way out (the
+// menu's Restart, or closed and started again at once: it still writes its last save and the pipeline cache).
+#define CLAIM_NS 15000000000ull
+static void claim_profile(void) {
+    uint64_t t0 = plat_now_ns(), waited = 0;
+    plat_file_mkdir_p(cfg.profile);
+    int mine = plat_folder_claim(cfg.profile);
+    for (; !mine && waited < CLAIM_NS; waited = plat_now_ns() - t0) plat_sleep_ms(50), mine = plat_folder_claim(cfg.profile);
+    if (mine < 0) rt_log("main: cannot tell whether another copy of the game uses the save folder %s", cfg.profile);
+    if (mine > 0 && waited) rt_log("main: waited %.1f s for another copy of the game to end", waited / 1e9);
+    if (mine) return;
+    rt_log("main: ANOTHER COPY OF THE GAME is running with the save folder %s: this one ends", cfg.profile);
+    plat_message(menu_text(UI_MENU_RUNNING), menu_text(UI_MENU_RUNNING_TEXT), 60);
+    plat_exit(RT_EXIT_RUNNING);
+}
+
+static int play(void) {
+    claim_profile();
+    plat_crash_watch_exit();
+    rt_hang_watch_start();
+    rt_boot();
+    return 0;
 }
 
 // ---- self-test: layout, dispatch table, host-function registry, without game files
@@ -811,8 +890,7 @@ int main(int argc, char **argv) {
     log_open(!mode);
     if (!mode) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
-        rt_boot();
-        return 0;
+        return play();
     }
     if (!strcmp(mode, "--selftest")) return selftest();
     if (!strcmp(mode, "--probe-loader")) return probe_loader();
@@ -828,14 +906,13 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-fs")) return probe_fs();
     if (!strcmp(mode, "--probe-storage")) return probe_save_storage();
     if (!strcmp(mode, "--probe-romfs")) return probe_romfs_storage();
-    if (!strcmp(mode, "--probe-boot")) { cfg.boot = 1; rt_boot(); return 0; }
-    if (!strcmp(mode, "--probe-render")) { g_hwaoi_render_probe = 1; cfg.boot = 0; rt_boot(); return 0; }
+    if (!strcmp(mode, "--probe-boot")) { cfg.boot = 1; return play(); }
+    if (!strcmp(mode, "--probe-render")) { g_hwaoi_render_probe = 1; cfg.boot = 0; return play(); }
     if (RT_TARGET_HWAOI && !strcmp(mode, "--play-experimental")) {
         rt_log("HWAoI: interactive experimental run; loading and gameplay compatibility remain incomplete");
         play_defaults();
         cfg.boot = 0;
-        rt_boot();
-        return 0;
+        return play();
     }
     if (!strcmp(mode, "--probe-gfx-abi")) return probe_gfx_abi();
     if (!strcmp(mode, "--probe-nvn")) return probe_nvn();
@@ -858,6 +935,6 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-movie")) return probe_movie();
     if (!strcmp(mode, "--prepare-shaders")) return vk_pipeline_prepare_shaders();
     if (!strcmp(mode, "--warm-shaders")) return vk_pipeline_warm_shaders();
-    if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); return 0; }
+    if (!strcmp(mode, "--boot")) { cfg.boot = 1; return play(); }
     return usage(argv[0]);
 }

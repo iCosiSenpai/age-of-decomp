@@ -151,8 +151,9 @@ static int img_ensure(VkCtx *c, Img *m, uint32_t w, uint32_t h, VkFormat fmt, Vk
     if (m->img && m->w == w && m->h == h) return 1;
     if (m->img) {
         vk_queue_lock();
-        vk_device_idle(c->device);
+        VkResult idle = vk_device_idle(c->device);
         vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;   // nothing is proven finished: the old one stays, and the next frame tries
         img_free(c, m);
     }
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
@@ -318,8 +319,9 @@ static int ui_pipeline(VkCtx *c, VkFormat fmt) {
     if (H.ui && H.ui_fmt == fmt) return 1;
     if (H.ui) {   // another swapchain format: earlier presents may still use the old pipeline
         vk_queue_lock();
-        vk_device_idle(c->device);
+        VkResult idle = vk_device_idle(c->device);
         vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;
         vkDestroyPipeline(c->device, H.ui, NULL);
         H.ui = VK_NULL_HANDLE;
     }

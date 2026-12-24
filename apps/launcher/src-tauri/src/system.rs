@@ -37,8 +37,11 @@ pub struct SystemInfo {
 #[derive(Clone, Debug, Serialize)]
 pub struct DiskInfo {
     pub path: String,
-    pub free_gb: f64,
-    pub total_gb: f64,
+    /// `None`: the system does not say. That is no reason to refuse the folder: the engine looks again itself.
+    pub free_gb: Option<f64>,
+    pub total_gb: Option<f64>,
+    /// What a setup in this folder needs (`need_gb`).
+    pub need_gb: f64,
 }
 
 fn avx2() -> bool {
@@ -282,38 +285,64 @@ pub fn hdr_screen() -> Option<bool> {
 }
 
 pub fn disk_info(path: &Path) -> DiskInfo {
-    // No list (the library says when it cannot read the disks, since 0.40) is like a folder on no known disk: 0 GB.
-    let disks = sysinfo::Disks::new_with_refreshed_list().ok();
-    let mut probe = path.to_path_buf();
-    while !probe.exists() {
-        match probe.parent() {
-            Some(p) => probe = p.to_path_buf(),
-            None => break,
-        }
-    }
-    let probe = probe.canonicalize().unwrap_or(probe);
-    let best = disks
-        .iter()
-        .flat_map(|list| list.iter())
-        .filter(|d| on_disk(&probe, d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len());
+    let (free, total) = path.ancestors().find(|p| p.exists()).and_then(disk_space).unzip();
     let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
     DiskInfo {
         path: path.to_string_lossy().into_owned(),
-        free_gb: best.map(|d| gb(d.available_space())).unwrap_or(0.0),
-        total_gb: best.map(|d| gb(d.total_space())).unwrap_or(0.0),
+        free_gb: free.map(gb),
+        total_gb: total.map(gb),
+        need_gb: need_gb(path),
     }
 }
 
-/// Whether `path` lies on the disk mounted at `mount`: by whole folder names (`/mnt/games` is not on `/mnt/game`),
-/// without regard to case on Windows only.
-fn on_disk(path: &Path, mount: &Path) -> bool {
-    let plain = |p: &Path| {
-        let text = p.to_string_lossy();
-        let text = text.trim_start_matches(r"\\?\");
-        PathBuf::from(if cfg!(windows) { text.to_ascii_lowercase() } else { text.to_string() })
-    };
-    plain(path).starts_with(plain(mount))
+/// The free bytes for this user and all of them, on the disk a folder is on. Asked of the folder, as the engine does: a
+/// list of the disks leaves out network drives, and the setup then found 0 GB there.
+fn disk_space(folder: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: a name that ends in 0, and two numbers the call writes.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        };
+        (ok != 0).then_some((free, total))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a C string, and a structure of plain numbers the call fills.
+        unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            (libc::statvfs(folder.as_ptr(), &mut s) == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
+        }
+    }
+}
+
+/// What the engine asks for (compiler/backend.py `need_free`): a new game, and one it has built already.
+const NEW_GB: f64 = 20.0;
+const BUILT_GB: f64 = 2.0;
+
+/// The free GB a setup in this folder needs: little for a game that was built there (its .nup has moved, a newer engine),
+/// what is left of a new one's for a build that was stopped.
+fn need_gb(output: &Path) -> f64 {
+    fn size(dir: &Path) -> u64 {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        }).sum()
+    }
+    if crate::config::engine_state(output).is_none() {
+        return NEW_GB;
+    }
+    if crate::paths::game_exe(output).is_file() {
+        return BUILT_GB;
+    }
+    let made: u64 = ["toolchain", "game", "generated", "build"].iter().map(|d| size(&output.join("work").join(d))).sum();
+    (NEW_GB - made as f64 / (1u64 << 30) as f64).max(BUILT_GB)
 }
 
 /// `{language, country}` from the desktop locale ("it-IT" → it / IT).
@@ -423,18 +452,36 @@ mod tests {
         assert_eq!(labels(&names), ["RTX 5070 Ti", "Intel(R) Graphics", "rtx 5070 ti (2)", "RTX 5070 Ti (3)"]);
     }
 
+    /// A game whose .nup had moved could not be set up again, and so not be played, with less than 25 GB free.
     #[test]
-    fn a_folder_is_on_a_disk_by_whole_names() {
-        if cfg!(windows) {
-            assert!(on_disk(Path::new(r"\\?\C:\Games\AoD"), Path::new(r"C:\")));
-            assert!(on_disk(Path::new(r"d:\games"), Path::new(r"D:\")));
-            assert!(!on_disk(Path::new(r"D:\games"), Path::new(r"C:\")));
-        } else {
-            assert!(on_disk(Path::new("/mnt/game/build"), Path::new("/mnt/game")));
-            assert!(!on_disk(Path::new("/mnt/games/build"), Path::new("/mnt/game")));
-            assert!(!on_disk(Path::new("/mnt/Game/build"), Path::new("/mnt/game")));
-            assert!(on_disk(Path::new("/home/player"), Path::new("/")));
+    fn a_built_game_needs_little_space_and_a_stopped_build_the_rest() {
+        let root = std::env::temp_dir().join(format!("aod-need-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (new, stopped, built) = (root.join("new/game"), root.join("stopped"), root.join("built"));
+        for (game, status) in [(&stopped, "incomplete"), (&built, "complete")] {
+            std::fs::create_dir_all(crate::paths::game_bin_dir(game)).unwrap();
+            std::fs::write(game.join("hwaoi-compiler.json"), format!(r#"{{"status": "{status}"}}"#)).unwrap();
         }
+        std::fs::write(crate::paths::game_exe(&built), "a game").unwrap();
+        std::fs::create_dir_all(stopped.join("work/game/romfs")).unwrap();
+        // 1 GB of its resource cache is there: a length is enough, nothing is written
+        std::fs::File::create(stopped.join("work/game/romfs/cache.bin")).unwrap().set_len(1 << 30).unwrap();
+        assert_eq!([&new, &stopped, &built].map(|game| disk_info(game).need_gb), [20.0, 19.0, 2.0]);
+        let here = disk_info(&new);
+        assert!(here.free_gb.unwrap() > 0.0 && here.total_gb.unwrap() >= here.free_gb.unwrap(), "{here:?}");
+        let engine = include_str!("../../../../engine/source/compiler/backend.py");
+        for (gb, what) in [(NEW_GB, "Building the game"), (BUILT_GB, "Updating the game")] {
+            assert!(engine.contains(&format!(", {gb}, \"{what}\")")), "need_free asks {gb} for {what}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_the_system_does_not_know_is_no_empty_one() {
+        let gone = ('D'..='Z').rev().map(|d| PathBuf::from(format!("{d}:\\games"))).find(|p| !p.parent().unwrap().exists());
+        let info = disk_info(&gone.expect("a letter without a drive"));
+        assert_eq!((info.free_gb, info.total_gb, info.need_gb), (None, None, 20.0));
     }
 }
 

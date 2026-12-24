@@ -25,13 +25,30 @@ def key(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def write_changed(path, data):
-    if path.is_file() and path.read_bytes() == data:
-        return
+def write_synced(path, data):
+    """The bytes reach the disk before the file takes its name: a PC that loses its power has the old file or the new
+    one afterwards, not one of zeros."""
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_name(f".{path.name}.{os.getpid()}.part")
-    pending.write_bytes(data)
+    with pending.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
     pending.replace(path)
+
+
+def write_changed(path, data):
+    if not (path.is_file() and path.read_bytes() == data):
+        write_synced(path, data)
+
+
+def read_record(path):
+    """The object a JSON record holds, or None: no file, or one that a power cut left without its text."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 @lru_cache(maxsize=32)
@@ -109,6 +126,14 @@ def synchronize(bundle, output, files, destination, backup, previous=None):
     return changed
 
 
+def managed_files(output, manifest):
+    """Every file under the source folders the bundle keeps in this workspace, as `synchronize` takes a previous list:
+    without the last setup's record, files that this version no longer has would stay and be compiled."""
+    tops = {Path(p).parts[1] for p in manifest["files"] if p.startswith("source/") and len(Path(p).parts) > 2}
+    return {"source/" + p.relative_to(output).as_posix(): "" for top in sorted(tops) for p in sorted((output / top).rglob("*"))
+            if p.is_file() and "__pycache__" not in p.parts}
+
+
 def prepare_tools(bundle, output, manifest, backup):
     """The bundle's compiler (llvm/, deps/, Ninja) copied into work/toolchain: the build reads its own copy, so a newer
     release unpacked over the bundle does not change the tools under a running build. The stamp is an input of every
@@ -120,10 +145,7 @@ def prepare_tools(bundle, output, manifest, backup):
     def destination(relative):
         return Path("work/toolchain") / (f"ninja{exe}" if relative == ninja else relative)
     stamp = inside(output, "work/toolchain/identity.json")
-    try:
-        previous = json.loads(stamp.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        previous = {}
+    previous = read_record(stamp) or {}
     changed = synchronize(bundle, output, files, destination, backup, previous.get("files"))
     if changed or previous.get("identity") != key(files):
         write_changed(stamp, json.dumps({"identity": key(files), "installed": time.time_ns(), "files": files}).encode("ascii"))
@@ -147,14 +169,17 @@ def generated_files(folder):
 
 
 def resource_cache(folder, identity, exefs, nup, previous, prepared=False):
-    """Changed cache files get a full hash check; unchanged verified caches stay fast."""
+    """The stamp of a cache made from this copy of the game, None for any other. Changed cache files get a full hash
+    check; unchanged verified caches stay fast. The copy is known by its identity, not by its place: when the .nup has
+    moved, the index follows it (up to 0.4.5 the good cache was set aside and 8.5 GB made again, which needed 16 GB
+    free, and without them the game did not start any more)."""
     try:
         index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
         cache = folder / "cache.bin"
         require(index.get("status") == "pass" and index.get("storage") == "nup-cache-v1", "Incomplete cache")
         require(index.get("exefs_sha256") == exefs and index.get("nup_header_sha256") == identity["header"] and
-                index.get("nup_toc_sha256") == identity["toc"] and index.get("nup_size") == identity["size"] and
-                Path(index["nup_path"]).resolve() == nup.resolve(), "Cache source mismatch")
+                index.get("nup_toc_sha256") == identity["toc"] and index.get("nup_size") == identity["size"],
+                "Cache source mismatch")
         update = identity.get("update")
         recorded = index.get("update_nup")
         require((update is None and recorded is None) or (
@@ -167,6 +192,10 @@ def resource_cache(folder, identity, exefs, nup, previous, prepared=False):
                  "index": digest(folder / "index.json")}
         if stamp != previous and not prepared:
             require(digest(cache) == index["cache_sha256"], "Cache hash mismatch")
+        if Path(index["nup_path"]).resolve() != nup.resolve():
+            index["nup_path"] = str(nup)
+            write_synced(folder / "index.json", (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            stamp["index"] = digest(folder / "index.json")
         return stamp
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -205,6 +234,15 @@ def _remove(output, path):
     size = _size(path)
     shutil.rmtree(path, ignore_errors=True)
     return 0 if path.exists() else size
+
+
+def discard(output, stage):
+    """Makes room for a large stage that has to be made again (the resource cache, 8.5 GB): what is there, cut short or
+    of no use, and what earlier setups set aside of it. All of it was made from the player's .nup, and kept beside the
+    new one it would need the space twice. What cannot be deleted is set aside as before. Returns the bytes freed."""
+    freed = sum(_remove(output, old) for old in (stage, *sorted(stage.parent.glob(stage.name + "-incomplete-*"))))
+    quarantine(output, stage)
+    return freed
 
 
 def tidy(output, game):

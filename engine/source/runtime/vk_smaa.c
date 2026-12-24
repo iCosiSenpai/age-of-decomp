@@ -9,6 +9,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "vk_present_retry.h"
 #include "shaders/smaa/AreaTex.h"
 #include "shaders/smaa/SearchTex.h"
 #include "smaa_blend_spv.h"
@@ -142,11 +143,13 @@ static void free_targets(VkCtx *c) {
     S.w = S.h = 0;
 }
 
-static int ensure_targets(VkCtx *c, uint32_t w, uint32_t h) {
-    if (S.target[COLOR].img && S.w == w && S.h == h) return 1;
-    vk_queue_lock();   // vkDeviceWaitIdle needs every queue left alone, and the replay submits from its own thread
-    vk_device_idle(c->device);
-    vk_queue_unlock();
+static int make_targets(VkCtx *c, uint32_t w, uint32_t h) {
+    if (S.target[COLOR].img) {
+        vk_queue_lock();   // vkDeviceWaitIdle needs every queue left alone, and the replay submits from its own thread
+        VkResult idle = vk_device_idle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;
+    }
     free_targets(c);
     const VkImageUsageFlags work = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!make_image(c, &S.target[COLOR], COLOR_FMT, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) ||
@@ -160,6 +163,11 @@ static int ensure_targets(VkCtx *c, uint32_t w, uint32_t h) {
     S.w = w;
     S.h = h;
     return 1;
+}
+static int ensure_targets(VkCtx *c, uint32_t w, uint32_t h) {
+    static PresentRetry retry;
+    if (S.target[COLOR].img && S.w == w && S.h == h) return 1;
+    return !present_waits(&retry) && present_tried(&retry, "SMAA", make_targets(c, w, h));
 }
 
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,

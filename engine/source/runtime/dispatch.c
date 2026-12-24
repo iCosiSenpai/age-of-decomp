@@ -11,8 +11,10 @@
 // locks or per-thread caches. Host (HLE) functions at addresses outside the modules live in a small hash table that
 // is also fixed at init; they are looked up only after the flat table misses.
 #include "dispatch.h"
+#include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "ui_text.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -44,6 +46,8 @@ static uint64_t g_table_bytes, g_functions;
 static struct { uint64_t addr; GuestFn fn; } g_host[HOST_CAP];
 static uint64_t g_nhost;
 
+volatile int rt_fatal_code = 70;   // what a fatal error ends the game with (dispatch.h)
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -56,7 +60,13 @@ void rt_fatal(const char *fmt, ...) {
     double proc, used, limit;
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
-    plat_exit(70);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
+    fs_save_finish(20000);   // the game took the save for made when it asked for it
+    if (rt_fatal_code == RT_EXIT_DEVICE_LOST && !getenv("AOD_RESTART_EXIT")) {   // no launcher waits to say it
+        static volatile int32_t told;
+        if (plat_xchg32(&told, 1)) for (;;) plat_sleep_ms(1000);   // another thread met the same loss: its box is up
+        plat_message(menu_text(UI_MENU_DRIVER_STOPPED), menu_text(UI_MENU_DRIVER_STOPPED_TEXT), 30);
+    }
+    plat_exit(rt_fatal_code);   // not _Exit: on Windows that runs the DLLs' detach code, as plat_exit says
 }
 
 static const RtModule *module_at(uint64_t pc) {

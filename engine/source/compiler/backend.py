@@ -5,11 +5,13 @@ Python, LLVM's clang and lld, the Steam Runtime sniper sysroot (glibc 2.31) in l
 libvpx, zstd, Vulkan) and Ninja, so the player's PC needs no development packages (docs/hwaoi/linux.md)."""
 from __future__ import annotations
 import argparse
+from collections import deque
 import contextlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -28,11 +30,13 @@ if str(SOURCE) not in sys.path:
 from compiler import cache
 
 STATE = "hwaoi-compiler.json"
+FORMAT = "hwaoi-local-build-v1"
 # auto: the game takes its screen's size at each start (runtime/resolution.c) and the build leaves the setting alone
 RESOLUTIONS = ("auto", "1280x720", "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440", "3840x1600", "5120x2160", "5120x1440")
 WINDOWS = os.name == "nt"
 LINUX = sys.platform.startswith("linux")
 # What a bundle must hold besides the sources: its whole compiler on both systems.
+TRANSLATOR = "translator/totk_xlate.exe" if WINDOWS else "translator/totk_xlate"
 REQUIRED = (("python/python.exe", "llvm/bin/clang.exe", "bin/ninja.exe", "bin/zlib1.dll", "translator/totk_xlate.exe",
              "translator/totk_xlate.id", "deps/include/vma/vk_mem_alloc.h") if WINDOWS else
             ("python/bin/python3", "llvm/bin/clang", "llvm/bin/ld.lld", "bin/ninja", "translator/totk_xlate",
@@ -45,9 +49,14 @@ def require(ok, message):
 
 
 def save(path, value):
-    pending = path.with_suffix(path.suffix + ".part")
-    pending.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    pending.replace(path)
+    cache.write_synced(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def need_free(folder, gib, what):
+    """Stops with the sizes a player can act on. "GB" as Windows counts them."""
+    free = shutil.disk_usage(folder).free
+    require(free >= gib << 30, f"{what} needs {gib} GB free on the game folder's drive, and only {free / 2**30:.1f} GB "
+                               "are free. Free some space and start the setup again.")
 
 
 def bundle_check(bundle, *, defer_materialized=False):
@@ -181,7 +190,7 @@ def fresh_output(output, bundle, nup, allow_lock=False, extra_nups=()):
     parent = output
     while not parent.exists():
         parent = parent.parent
-    require(shutil.disk_usage(parent).free >= 20 << 30, "At least 20 GiB free is required on the output drive")
+    need_free(parent, 20, "Building the game")
     return output
 
 
@@ -246,17 +255,70 @@ def prepare_shaders(bundle, game):
                 seed.unlink()
 
 
+def check_translator(program, env, seconds=120):
+    """The shader translator starts and answers on this PC: a malformed request gets "fail ? ..." without a shader
+    (tools/xlate/Program.cs). When it cannot start (a Windows without the updates .NET needs, an antivirus that holds
+    it back), the finished game would have no picture and say nothing: the setup stops with the reason instead."""
+    try:
+        run = subprocess.run([str(program), "--serve"], input=b"?\n", capture_output=True, timeout=seconds, env=env,
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+    except subprocess.TimeoutExpired:
+        reason = f"no answer in {seconds} seconds"
+    except OSError as error:
+        reason = str(error)
+    else:
+        if run.returncode == 0 and run.stdout.startswith(b"fail ? "):
+            return
+        said = " ".join(run.stderr.decode("utf-8", "replace").split())[:300]
+        reason = f"exit code {run.returncode & 0xFFFFFFFF:#x}" + (f": {said}" if said else "")
+    advice = (" Install all Windows updates, allow totk_xlate.exe in your antivirus, and start the setup again."
+              if WINDOWS else "")
+    raise ValueError(f"The shader translator (totk_xlate) does not start on this PC ({reason}). Without it the game has "
+                     "no picture." + advice)
+
+
+STEPS = {"prepare-romfs": "Preparing the game's resources", "generate": "Translating the game's code",
+         "build": "Compiling the game"}
+# What the system says when a step cannot go on, in the words of the tools that meet it, and what a player can do.
+SHORT_OF = ((re.compile(r"no space left on device|not enough space on the disk|errno 28\b|winerror 112\b|disk full", re.I),
+             "The drive with the game folder is full. Free some space and start the setup again."),
+            (re.compile(r"out of memory|cannot allocate memory|bad_alloc|MemoryError|paging file is too small|"
+                        r"insufficient system resources", re.I),
+             "This PC ran out of memory. Close other programs and start the setup again."))
+
+
+def failure_reason(lines):
+    """Why a step failed, for the player, from its last lines: a full disk or memory in plain words, the compiler's
+    first error, a tool's own message, a Python error, or the last line there is."""
+    lines = [line.strip() for line in lines if line.strip() and not line.startswith(("+ ", "ninja: build stopped"))]
+    for pattern, plain in SHORT_OF:
+        found = next((line for line in lines if pattern.search(line)), None)
+        if found:
+            return f"{plain} ({found[:200]})"
+    own = [line.removeprefix("hwaoi: ") for line in lines if line.startswith("hwaoi: ")]
+    for found in (next((line for line in lines if re.search(r"(?:^|\s)(?:fatal )?error: ", line)), None),
+                  next((line for line in reversed(own) if not line.startswith("command failed")), None),
+                  next((line for line in reversed(lines) if re.match(r"[\w.]*(?:Error|Exception): ", line)), None),
+                  next((line for line in reversed(lines) if not line.startswith("hwaoi: command failed")), None)):
+        if found:
+            return found[:400]
+    return "it said nothing"
+
+
 def run_tool(bundle, output, *arguments):
     # -X utf8: -E leaves PYTHONUTF8 out, and this process reads the tool's output as UTF-8
     command = [str(bundle_python(bundle)), "-E", "-s", "-X", "utf8", str(output / "tools/hwaoi.py"), *map(str, arguments)]
     print("+ " + subprocess.list2cmdline(command), flush=True)
     process = subprocess.Popen(command, cwd=output, env=clean_environment(bundle), stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    last = deque(maxlen=400)
     for line in process.stdout:
         print(line, end="", flush=True)
+        last.append(line)
     process.stdout.close()
     code = process.wait()
-    require(code == 0, f"Build step failed (exit {code}). See compiler.log for details.")
+    step = next((STEPS[a] for a in arguments if isinstance(a, str) and a in STEPS), "A build step")
+    require(code == 0, f"{step} failed (exit {code}): {failure_reason(last)} compiler.log in the game folder has every line.")
 
 
 class Tee:
@@ -291,31 +353,37 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
     manifest = bundle_check(bundle, defer_materialized=True)
     checked = time.perf_counter()
     print(f"  Bundle preflight: {checked - started:.2f}s; managed inputs verified before use.", flush=True)
+    check_translator(bundle / TRANSLATOR, clean_environment(bundle))   # before the long build, and once installed
     identity = inspect_nup(nup, update_nup)
     if dlc_nup:
         inspect_dlc_nup(dlc_nup, (nup, update_nup))
     before = nup.stat()
     output = Path(output).resolve()
     marker = output / STATE
-    existing = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    existing = cache.read_record(marker)
+    if existing is None and marker.is_file():
+        # A PC that lost its power can leave the last setup's record without its text, and every later setup stopped
+        # there. The folder is still the engine's: each stage below checks what it finds there against its hashes.
+        print("  The last setup's record cannot be read: every part of the build is checked again.", flush=True)
+        existing = {"format": FORMAT, "nup_identity": identity, "source_files": cache.managed_files(output, manifest)}
     if existing is None:
         output = fresh_output(output, bundle, nup, allow_lock=True, extra_nups=(update_nup, dlc_nup))
     else:
         # The same copy (identity: header, TOC, size, update) may have moved since the last build: the state and the
-        # resource cache then follow it (the cache is made again from the new place).
-        require(isinstance(existing, dict) and existing.get("format") == "hwaoi-local-build-v1" and existing.get("nup_identity") == identity,
+        # resource cache's index then follow it.
+        require(existing.get("format") == FORMAT and existing.get("nup_identity") == identity,
                 "This output belongs to a different source NUP or update NUP. Choose a new output folder.")
         if Path(existing.get("nup", "")).resolve() != nup:
             print(f"  The source NUP moved since the last build: now {nup}", flush=True)
         require(not output.is_relative_to(bundle) and not bundle.is_relative_to(output) and not nup.is_relative_to(output),
                 "Choose an output folder outside the compiler and source NUP")
-        require(shutil.disk_usage(output).free >= 2 << 30, "Updating needs at least 2 GiB free")
+        need_free(output, 2, "Updating the game")
     output.mkdir(parents=True, exist_ok=True)
     with cache.workspace_lock(output):
         # Recheck after acquiring the lock, before replacing managed source files.
         if marker.is_file():
-            current = json.loads(marker.read_text(encoding="utf-8"))
-            require(current.get("nup_identity") == identity and current.get("format") == "hwaoi-local-build-v1",
+            current = cache.read_record(marker) or existing
+            require(current is not None and current.get("nup_identity") == identity and current.get("format") == FORMAT,
                     "Output identity changed while waiting for its lock")
             existing = current
         else:
@@ -328,7 +396,7 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
             except OSError as error:
                 raise ValueError("Close the compiled game before updating this output folder") from error
         state = dict(existing or {})
-        state.update(format="hwaoi-local-build-v1", status="incomplete", source_revision=manifest["source_revision"],
+        state.update(format=FORMAT, status="incomplete", source_revision=manifest["source_revision"],
                      aod_prepare_version=manifest.get("aod_prepare_version"),
                      nup=str(nup), nup_identity=identity, resolution=resolution, rate_unlock=True,
                      update_nup=str(update_nup) if update_nup else None, dlc_nup=str(dlc_nup) if dlc_nup else None)
@@ -376,8 +444,12 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         romfs = output / "work/game/romfs"
         resource = cache.resource_cache(romfs, state["nup_identity"], verified["exefs_sha256"], nup, state.get("resource_cache"))
         if resource is None:
-            cache.quarantine(output, romfs)
-            run_tool(bundle, output, *common, "prepare-romfs", "--nup", nup,
+            freed = cache.discard(output, romfs)
+            if freed:
+                print(f"  Removed a resource cache that was cut short ({freed / 2**30:.1f} GB): it is made again.", flush=True)
+            # What the later stages need beside it: a game that was built before has its code and objects already.
+            built = (output / "work/build/hwaoi196608" / hwaoi.GAME_EXE).is_file()
+            run_tool(bundle, output, *common, "prepare-romfs", "--nup", nup, "--reserve-gib", 2 if built else 8,
                      *(["--update-nup", state["update_nup"]] if state.get("update_nup") else []))
             resource = cache.resource_cache(romfs, state["nup_identity"], verified["exefs_sha256"], nup, None, prepared=True)
             require(resource is not None, "Prepared resource cache failed validation")
@@ -403,8 +475,8 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         if reuse:
             print("  Reusing verified generated C; generator and profile unchanged.", flush=True)
         else:
-            if generated.exists() and not (generated / "hwaoi-input.json").is_file():
-                cache.quarantine(output, generated)
+            if generated.exists() and "exefs_sha256" not in (cache.read_record(generated / "hwaoi-input.json") or {}):
+                cache.quarantine(output, generated)   # no marker, or one that a power cut left without its text
             # Every game has the rate profile; its sets are on when it starts at 90 or 120 (runtime/patches.c).
             run_tool(bundle, output, *common, "generate", "--rate-unlock",
                      "--out", "work/generated/hwaoi196608-full", "--limit", "0", "--jobs", jobs)
@@ -441,6 +513,7 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         cache.synchronize(bundle, output, delivery, destination, Path("work/backups") / f"delivery-{time.time_ns()}",
                           state.get("delivery_files"))
         state["delivery_files"] = delivery
+        check_translator(game / "xlate-managed-irbanks" / Path(TRANSLATOR).name, clean_environment(bundle))
         if not (game / "hwaoi.ini").is_file():
             asked = "" if resolution == "auto" else "output_res=" + resolution + "\n"
             (game / "hwaoi.ini").write_text("[settings]\n" + asked + "render_scale=100\nfps_limit=60\n", encoding="utf-8")
@@ -470,7 +543,8 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
               "Keep the NUP at its original location: the game reads resources from it.\n"
               "This local output contains game-derived files and is not for redistribution.", flush=True)
     except Exception:
-        traceback.print_exc(file=sys.stdout)
+        # The frames are for compiler.log: a launcher shows the last lines of the output, and main() ends it with the reason.
+        traceback.print_exc(file=getattr(sys.stdout, "log", sys.stdout))
         raise
     return output
 
@@ -479,7 +553,7 @@ def launch(bundle, output):
     bundle, output = Path(bundle).resolve(strict=True), Path(output).resolve(strict=True)
     bundle_check(bundle)
     state = json.loads((output / STATE).read_text(encoding="utf-8"))
-    require(state.get("format") == "hwaoi-local-build-v1" and state.get("status") == "complete", "Build is incomplete")
+    require(state.get("format") == FORMAT and state.get("status") == "complete", "Build is incomplete")
     require(inspect_nup(state["nup"], state.get("update_nup")) == state["nup_identity"],
             "Source NUP or update NUP has moved or changed")
     game = output / "work/build/hwaoi196608" / hwaoi.GAME_EXE

@@ -75,8 +75,10 @@ void gfx_request_restart(void) { if (gfx_restart_available()) preview_restart = 
 int rt_patch_set(const char *) { return -1; }
 // The Upscaling row as on an NVIDIA GPU with DLSS's files; MENU_PREVIEW_NO_DLSS=1 hides DLSS, as on any other GPU.
 int vk_dlss_offered(void) { const char *v = getenv("MENU_PREVIEW_NO_DLSS"); return !(v && *v == '1'); }
-// MENU_PREVIEW_DLSS_OFF=1: as after a start where DLSS was asked for and could not run (the "in use: Off" note).
-int vk_dlss_failed(void) { const char *v = getenv("MENU_PREVIEW_DLSS_OFF"); return v && *v == '1'; }
+// MENU_PREVIEW_UPSCALER_OFF=1: the upscaler asked for at start does not run, and frame generation gets no scenes (the
+// "in use: Off" notes).
+int vk_temporal_upscales(void) { const char *v = getenv("MENU_PREVIEW_UPSCALER_OFF"); return !(v && *v == '1'); }
+int vk_temporal_feeds_fg(void) { return vk_temporal_upscales(); }
 // The Frame generation row is hidden, as on a PC without an RTX 40 or 50 card or without NVIDIA's file, unless
 // MENU_PREVIEW_FG=<n> makes the preview a run started with FRAME_GEN=<n> on a card that reaches 4x.
 static int preview_fg(void) { const char *v = getenv("MENU_PREVIEW_FG"); return v ? atoi(v) : 0; }

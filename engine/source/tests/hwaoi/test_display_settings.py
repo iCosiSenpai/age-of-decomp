@@ -64,12 +64,26 @@ class A64:
         import re
         for line in text:
             op, _, rest = line.partition(" ")
-            memory = re.search(r"\[(\w+)(?:, #(-?\w+))?\]", rest)
+            memory = re.search(r"\[(\w+)(?:, (?:#(-?\w+)|(x\d+)))?\]", rest)
             args = [a.strip() for a in re.sub(r"\[.*", "", rest).split(",") if a.strip()]
-            imm = int(args[-1][1:], 0) if args[-1].startswith("#") and "." not in args[-1] else None
+            imm = int(args[-1][1:], 0) if args and args[-1].startswith("#") and "." not in args[-1] else None
             size = {"w": 4, "x": 8, "s": 4, "q": 16}
-            if memory:
+            if op == "swpal":      # swpal w<new>, w<old>, [x<address>]
+                block, off = self.at(self.reg(memory.group(1)), 4)
+                old = int.from_bytes(block[off:off + 4], "little")
+                block[off:off + 4] = self.reg(args[0]).to_bytes(4, "little")
+                self.put(args[1], old)
+            elif op in ("ldsetal", "ldclral", "casal"):   # w<bits>, w<old>, [x<address>]; casal w<expected>, w<new>
+                block, off = self.at(self.reg(memory.group(1)), 4)
+                old, a, b = int.from_bytes(block[off:off + 4], "little"), self.reg(args[0]), self.reg(args[1])
+                new = old | a if op == "ldsetal" else old & ~a if op == "ldclral" else b if old == a else old
+                block[off:off + 4] = new.to_bytes(4, "little")
+                got = args[0] if op == "casal" else args[1]
+                if got != "wzr":
+                    self.put(got, old)
+            elif memory:
                 address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
+                address += self.reg(memory.group(3)) if memory.group(3) else 0
                 for a in args:
                     width = {"b": 1, "h": 2}.get(op[-1], size[a[0]])
                     block, off = self.at(address, width)
@@ -80,8 +94,8 @@ class A64:
                         else:
                             self.put(a, int.from_bytes(data, "little"))
                     else:
-                        assert op in ("str", "strh") and a[0] in "wx", line
-                        block[off:off + width] = self.reg(a).to_bytes(width, "little")
+                        assert op in ("str", "strh", "stp", "stlr") and a[0] in "wxs", line
+                        block[off:off + width] = self.v[int(a[1:])][:4] if a[0] == "s" else self.reg(a).to_bytes(width, "little")
                     address += width
             elif op == "dup":
                 self.putv(args[0], [self.reg(args[1])] * 4)
@@ -92,14 +106,19 @@ class A64:
             elif op == "fadd" and args[0].endswith(".4s"):
                 a, b = (struct.unpack("<4f", self.v[int(n.split(".")[0][1:])]) for n in args[1:])
                 self.v[int(args[0].split(".")[0][1:])] = struct.pack("<4f", *(p + q for p, q in zip(a, b)))
-            elif op in ("fmul", "fadd", "fsub") and args[0][0] == "s":
+            elif op in ("fmul", "fadd", "fsub", "fdiv") and args[0][0] == "s":
                 a, b = (struct.unpack("<f", self.v[int(n[1:])][:4])[0] for n in args[1:])
-                self.v[int(args[0][1:])] = struct.pack("<f", {"fmul": a * b, "fadd": a + b, "fsub": a - b}[op]).ljust(16, b"\0")
+                self.v[int(args[0][1:])] = struct.pack("<f", a * b if op == "fmul" else a + b if op == "fadd" else a - b
+                                                       if op == "fsub" else a / b).ljust(16, b"\0")
+            elif op == "scvtf":
+                n = self.reg(args[1])
+                self.v[int(args[0][1:])] = struct.pack("<f", n - (n >> 31 << 32)).ljust(16, b"\0")
             elif op == "bsl":   # 8 bytes: the mask's bits choose the second register's, the others the third's
                 mask, a, b = (int.from_bytes(self.v[int(n.split(".")[0][1:])][:8], "little") for n in args)
                 self.v[int(args[0].split(".")[0][1:])] = (mask & a | ~mask & b).to_bytes(8, "little").ljust(16, b"\0")
-            elif op == "orr" and args[0][0] == "v":
-                self.putv(args[0], [a | b for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))])
+            elif op in ("orr", "and") and args[0][0] == "v":   # 16 bytes, or 8 with the upper ones cleared
+                lanes = [a | b if op == "orr" else a & b for a, b in zip(self.lanes(args[1]), self.lanes(args[2]))]
+                self.putv(args[0], lanes[:2] + [0, 0] if args[0].endswith(".8b") else lanes)
             elif op == "fmov" and args[1].startswith("#"):
                 self.v[int(args[0][1:])] = struct.pack("<f", float(args[1][1:])).ljust(16, b"\0")
             elif op == "fmov" and args[0][0] == "w":
@@ -112,8 +131,22 @@ class A64:
                 self.put(args[0], -self.reg(args[1]))
             elif op == "mov" and imm is not None:
                 self.put(args[0], imm)
+            elif op == "adrp":
+                self.put(args[0], imm)
+            elif op == "movk":     # movk w10, #0x203, lsl #16
+                shift = int(args[2][5:]) if len(args) > 2 else 0
+                part = int(args[1][1:], 0)
+                self.put(args[0], self.reg(args[0]) & ~(0xffff << shift) | part << shift)
+            elif op == "addv":
+                self.putv(args[0], [sum(self.lanes(args[1])) & 0xffffffff, 0, 0, 0])
+            elif op == "fabs":
+                self.v[int(args[0][1:])] = struct.pack("<f", abs(struct.unpack("<f", self.v[int(args[1][1:])][:4])[0])).ljust(16, b"\0")
+            elif op == "madd":
+                self.put(args[0], self.reg(args[1]) * self.reg(args[2]) + self.reg(args[3]))
+            elif op == "nop":
+                pass
             elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
-                a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
+                a, b = self.reg(args[1]), int(args[2][1:], 0) if args[2].startswith("#") else self.reg(args[2])
                 if args[-1].startswith("lsl #"):
                     b <<= int(args[-1][5:])
                 self.put(args[0], {"add": a + b, "sub": a - b, "and": a & b, "orr": a | b, "eor": a ^ b,
@@ -574,6 +607,24 @@ class DisplaySettingsTests(unittest.TestCase):
         meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
         self.assertIn('{"CHEAT_BATTERY", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
 
+    def test_two_players_can_have_one_players_rate_and_enemies(self):
+        """aod_coop_60 and aod_coop_enemies (GitHub #140): where a battle is set up (main+11b00c0) the number of players picks
+        the update interval, 1 or 2 ticks, and which of the mission's two limits of enemies it reads; each set takes the
+        value for one player, and both are off unless the player turns them on."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table, dis = self.table(), Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = lambda words: [f"{i.mnemonic} {i.op_str}" for w in words for i in dis.disasm(struct.pack("<I", w), 0)]
+        names = [name for name, _, _ in table.sets]
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        for name, key, at, was, now in (("aod_coop_60", "COOP_60", 0x11b059c, "cinc w14, w14, hi", "mov w14, #1"),
+                                        ("aod_coop_enemies", "COOP_ENEMIES", 0x11b05a4, "csel x10, x16, x15, hi", "mov x10, x15")):
+            index = names.index(name)
+            self.assertEqual(table.sets[index], (name, "TOTK_" + key, 0))
+            self.assertEqual([off for off, row in table.sites["main"].items() if row[0] == index], [at])
+            self.assertEqual(text([table.sites["main"][at][2]]), [was])
+            self.assertEqual(text(table.for_module("main", 0x7000000000)[0x7000000000 + at][1]), [now])
+            self.assertIn(f'{{"{key}", "0", "0|1", RESTART}}', meta)
+
     def test_hud_edges_move_the_battle_screens_side_parts(self):
         """hwaoi_hud_edges (GitHub #44): where a pane's matrix is built (main+affbc0), the anchor's x in s3 at
         main+affe80 gets dx to the right or left for a child of the battle screen's root (a NULL_root with 59 parts)
@@ -787,6 +838,201 @@ class DisplaySettingsTests(unittest.TestCase):
             "clz w12, w12", "lsr w12, w12, #5", "add x11, x11, #8", "ldr s22, [x11, x12, lsl #2]", "fmul s6, s6, s22"])
         self.assertEqual(self.wide_block()[3:], [0xd19a5ef1, 1920])
 
+    def test_a_loading_that_ends_at_once_is_not_missed(self):
+        """hwaoi_load_signal: the game starts the task that loads and only then clears the flag the task sets at its end.
+        Here the task ends before the thread that started it goes on: with the game's own order the flag stays 0 and the
+        loading screen for ever; the set clears it before the start, so what the task said stays."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [row[0] for row in table.sets].index("hwaoi_load_signal")
+        self.assertEqual(table.sets[index], ("hwaoi_load_signal", "TOTK_LOAD_SIGNAL", 1))
+        self.assertIn('"LOAD_SIGNAL",', (ROOT / "runtime/cfg.c").read_text(encoding="utf-8"))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+
+        def text(site, words):
+            return [f"{i.mnemonic} {i.op_str}".strip() for n, w in enumerate(words)
+                    for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site)]
+        GLOBALS, POINTER, STATE, TASK = 0x9000000000, 0x9100000000, 0x9200000000, 0x9300000000
+        FLAG = GLOBALS + 0x2036c18
+        starts = {0x154fd20: 0x154fd48, 0x1548448: 0x1548470}     # where the task gets its argument: the late clear
+        self.assertEqual({off for off, row in table.sites["main"].items() if row[0] == index},
+                         {*starts, *starts.values()})
+        for start, late in starts.items():
+            _, before, handed = table.sites["main"][start]
+            _, after, clear = table.sites["main"][late]
+            self.assertEqual((handed, clear), (0xf9002673, 0xb8ff8108))   # str x19, [x19, #0x48]; swpal wzr, w8, [x8]
+
+            def loading(first, second, ends_at_once):
+                """The flag after a loading whose start runs first, whose late clear runs second."""
+                state = bytearray(0x200)
+                memory = {0x700284e590: bytearray(struct.pack("<Q", POINTER)), POINTER: bytearray(struct.pack("<Q", GLOBALS)),
+                          FLAG: bytearray(struct.pack("<I", 1)), STATE: state}     # 1: from the loading before this one
+                cpu = A64(memory, {8: TASK, 19: STATE})
+                cpu.run(text(start, first))
+                self.assertEqual(struct.unpack_from("<Q", state, 0x48)[0], STATE)  # the task has its argument
+                self.assertEqual((cpu.x[8], cpu.x[19]), (TASK, STATE))
+                if ends_at_once:                                   # the task's own `swpal w9 = 1` on another processor
+                    memory[FLAG][:] = struct.pack("<I", 1)
+                cpu.x[8] = FLAG
+                cpu.run(text(late, second))
+                if not ends_at_once:
+                    self.assertEqual(memory[FLAG], bytes(4))       # nobody ends the loading screen before the task does
+                    memory[FLAG][:] = struct.pack("<I", 1)
+                return struct.unpack("<I", memory[FLAG])[0]
+            for at_once in (False, True):
+                self.assertEqual(loading(before, after, at_once), 1)
+            self.assertEqual(loading([handed], [clear], False), 1)
+            self.assertEqual(loading([handed], [clear], True), 0)  # the game's own order: the "finished" is lost
+
+    def set_texts(self, name, env):
+        """{address: (the site's replacement, the game's own instruction)} of a set, as capstone's text."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [row[0] for row in table.sets].index(name)
+        self.assertEqual(table.sets[index], (name, "TOTK_" + env, 1))
+        self.assertIn(f'"{env}",', (ROOT / "runtime/cfg.c").read_text(encoding="utf-8"))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = lambda site, words: [f"{i.mnemonic} {i.op_str}".strip() for w in words
+                                    for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site)]
+        return {site: (text(site, row[1]), text(site, [row[2]])) for site, row in table.sites["main"].items() if row[0] == index}
+
+    def test_the_games_own_races_keep_what_the_other_thread_wrote(self):
+        """hwaoi_races: a worker's order to quit, given while it is being woken, and the bits two threads change in one
+        word at the same time. Each is played with the game's own instruction too, where the other's write is lost."""
+        sites = self.set_texts("hwaoi_races", "GAME_RACES")
+        number = lambda block: struct.unpack("<I", block)[0]
+        wake = sites.pop(0x1e646e8)
+        WORKER, QUIT = 0x9000000000, 3
+
+        def woken(store, before, order_at):
+            """The worker's state after it was woken in `before`; the order to quit comes before step order_at."""
+            state = bytearray(struct.pack("<I", before))
+            cpu = A64({WORKER + 8: state}, {19: WORKER})
+            for n, step in enumerate((["ldr w8, [x19, #8]"], ["mov w8, #2"], store, [])):
+                if n == order_at:
+                    state[:] = struct.pack("<I", QUIT)
+                if n and cpu.x[8] == QUIT:                 # its own test, which skips the store
+                    continue
+                cpu.run(step)
+            return number(state)
+        for before in (1, 2):                              # waiting for its first request, or after one
+            self.assertEqual([woken(wake[0], before, at) for at in (None, 0, 1, 2, 3)], [2, 3, 3, 3, 3])
+            self.assertEqual([woken(wake[1], before, at) for at in (None, 0, 1, 2, 3)], [2, 3, 2, 2, 3])   # lost: it hangs
+        # The flags word: how each place reads it, its bit, and whether it clears it.
+        WORD = 0x9100000000 + 0x1a248c8
+        places = {0x11a3418: ("w10", "x8", "x9", 4, 0), 0x1dc17cc: ("w10", "x8", "x9", 0x10, 0), 0x1dc17ec: ("w10", "x8", None, 0x10, 1),
+                  0x1dcb71c: ("w12", "x10", "x11", 8, 0), 0x1df310c: ("w11", "x10", "x9", 8, 0), 0x1df34ec: ("w11", "x8", "x10", 8, 0)}
+        self.assertEqual(set(places), set(sites))
+        task = {0x1dc17cc, 0x1dc17ec}                      # main+1dc13c0; the others are its starter's thread
+
+        def start(memory, site):
+            value, base, index, bit, clears = places[site]
+            cpu = A64(memory, {int(base[1:]): 0x9100000000} if index else {int(base[1:]): WORD})
+            if index:
+                cpu.x[int(index[1:])] = 0x1a248c8
+            cpu.run([f"ldr {value}, [{base}{', ' + index if index else ''}]",
+                     f"and w9, {value}, #{0xffffffff ^ bit:#x}" if clears else f"orr {value}, {value}, #{bit:#x}"])
+            return cpu
+        for first in sites:
+            for second in sites:
+                if (first in task) == (second in task):
+                    continue
+                for which in (0, 1):
+                    block = bytearray(struct.pack("<I", 0x101 | (0x10 if places[first][4] or places[second][4] else 0)))
+                    want = number(block)
+                    for site in (first, second):
+                        want = want & ~places[site][3] if places[site][4] else want | places[site][3]
+                    cpus = [start({WORD: block}, site) for site in (first, second)]   # both have read the word
+                    for cpu, site in zip(cpus, (first, second)):
+                        cpu.run(sites[site][which])
+                    (self.assertEqual if which == 0 else self.assertNotEqual)(number(block), want, f"{first:#x} {second:#x}")
+
+    def test_nothing_is_left_to_load_only_when_the_last_request_is_done(self):
+        """hwaoi_load_idle: the loading thread takes the last request out of its queue while another thread asks whether
+        everything is loaded. Every order of the two threads' steps is played at every place that asks."""
+        sites = self.set_texts("hwaoi_load_idle", "LOAD_IDLE")
+        MANAGER, RING, FLAG, FUNCTION = 0x9000000000, 0x9100000000, 0x9200000000, 0x7000000000
+        QUEUE, BUSY, COUNT = MANAGER + 0x480c8, MANAGER + 0x30070, RING + 0x10020
+        take, wait = 0x19df32c, 0x14d6044
+        # where the queue is, where the count goes and what holds its place in the ring
+        asks = {0xe0fac4: (22, 22, 9), 0xe49790: (21, 21, 9), 0xe49a38: (22, 22, 9), 0xe49b88: (19, 8, 9), 0xe4aa50: (19, 8, 9),
+                0xe4ab84: (19, 8, 9), wait: (25, 25, 24), 0x14e0c48: (21, 21, 9), 0x154b534: (22, 22, 9), 0x19b4f10: (19, 8, 9),
+                0x1af5a08: (21, 21, 9)}
+        self.assertEqual(set(sites), {take, *asks})
+
+        def orders(threads, memory, facts):
+            """Plays every order of the threads' steps; the results of each order that ends. A step is a list of
+            instructions or a function of (cpu, facts); "lock" and "unlock" are the queue's lock."""
+            ends = []
+
+            def go(at, cpus, memory, facts, owner):
+                moved = False
+                for t, steps in enumerate(threads):
+                    if at[t] == len(steps) or (steps[at[t]] == "lock" and owner is not None):
+                        continue
+                    moved = True
+                    mem = {a: bytearray(b) for a, b in memory.items()}
+                    now = [A64(mem, c.x) for c in cpus]
+                    known, step, held = dict(facts), steps[at[t]], owner
+                    if step == "lock":
+                        held = t
+                    elif step == "unlock":
+                        held = None
+                    elif callable(step):
+                        step(now[t], known)
+                    else:
+                        now[t].run(step)
+                    go([a + (i == t) for i, a in enumerate(at)], now, mem, known, held)
+                if not moved:
+                    ends.append(facts)
+            go([0] * len(threads), [A64({}, c) for c in facts.pop("registers")], memory, facts, None)
+            return ends
+
+        def says(cpu, facts, count):
+            facts["count"] = cpu.x[count] & 0xffffffffffffffff
+            facts["left"] = facts["request"] != "done"     # as it is when the count has been read, under the lock
+
+        def play(place, which, function=FUNCTION):
+            """Orders in which the place says "all loaded" with the request still to be done."""
+            queue, count, index = asks[place]
+            loading = ["lock", sites[take][which], lambda cpu, facts: facts.update(request="taken" if function else "done"),
+                       "unlock"] + ([["mov w8, #0", "casal w8, w25, [x23]"],
+                                     lambda cpu, facts: facts.update(request="done"), ["swpal wzr, w8, [x23]"]] if function else [])
+            asking = [["mov w8, #0", "casal w8, wzr, [x9]"], lambda cpu, facts: facts.update(busy=cpu.x[8]), "lock",
+                      lambda cpu, facts: cpu.x.update({8: RING, index: 0x10020}),
+                      sites[place][which], lambda cpu, facts: says(cpu, facts, count), "unlock"]
+            memory = {COUNT - 8: bytearray(struct.pack("<QQ", 7, 1)), BUSY: bytearray(4), FLAG: bytearray(struct.pack("<I", 1))}
+            ends = orders([loading, asking], memory, {"request": "queued", "registers": [
+                {8: COUNT - 8, 9: 0, 10: 8, 23: BUSY, 25: 1, 26: function}, {9: BUSY, queue: QUEUE, 21: FLAG} if queue != 21 else
+                {9: BUSY, 21: QUEUE}]})
+            self.assertGreater(len(ends), 8)
+            self.assertTrue(any(not e["left"] and not e["count"] and e["busy"] != 1 for e in ends))   # it does say so in the end
+            return [e for e in ends if e["left"] and not e["count"] and e["busy"] != 1]
+        for place in asks:
+            with self.subTest(place=hex(place)):
+                self.assertEqual(play(place, 0), [])
+                self.assertTrue(play(place, 1))            # the game's own order: the request is overlooked
+        # The thread's own site alone closes nothing: a place that read busy before it was raised still misses the request.
+        both = sites[0x19b4f10]
+        sites[0x19b4f10] = (both[1], both[1])
+        self.assertTrue(play(0x19b4f10, 0))
+        # A request without a function is over once it is taken, and does not leave the thread busy for ever.
+        self.assertEqual(play(0xe4aa50, 0, function=0), [])
+
+        # main+14d5fa0 waits for the loading task's flag too, which the task sets after its last request.
+        def last_request(which):
+            task = ["lock", ["ldr x9, [x8, #8]", "add x9, x9, #1", "str x9, [x8, #8]"],
+                    lambda cpu, facts: facts.update(request="queued"), "unlock", ["swpal w21, w8, [x20]"]]
+            waiting = ["lock", lambda cpu, facts: cpu.x.update({8: RING}), sites[wait][which],
+                       lambda cpu, facts: says(cpu, facts, 25), "unlock",
+                       ["mov w8, #0", "casal w8, wzr, [x21]"], lambda cpu, facts: facts.update(flag=cpu.x[8])]
+            memory = {COUNT - 8: bytearray(16), BUSY: bytearray(4), FLAG: bytearray(4)}
+            ends = orders([task, waiting], memory, {"request": "none", "registers": [
+                {8: COUNT - 8, 20: FLAG, 21: 1}, {21: FLAG, 24: 0x10020, 25: QUEUE}]})
+            return [e for e in ends if not e["count"] and e["flag"]]
+        self.assertEqual(last_request(0), [])
+        self.assertTrue(last_request(1))
+
     PAGE, PANE, PARENT, MATRIX, CONTEXT = 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
 
     def map_page(self, canvas_w):
@@ -795,7 +1041,8 @@ class DisplaySettingsTests(unittest.TestCase):
         source = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
         body = source[source.index("static void wide_panes_page("):]
         body = body[:body.index("\n}\n")]
-        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame", "hwaoi_wide_cover", "hwaoi_wide_onscreen"):
+        for name in ("hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame", "hwaoi_wide_menu", "hwaoi_wide_cover",
+                     "hwaoi_wide_onscreen"):
             self.assertIn(f'rt_patch_disable(rt_patch_set("{name}"));', body)   # at 16:9 the game's own code runs
         self.assertIn("struct { float dx, wide; uint32_t frame, covered, corner[4], part[8], parent[4], cover[4], "
                       "strip, side, map, unused; }", body)
@@ -815,6 +1062,22 @@ class DisplaySettingsTests(unittest.TestCase):
         self.assertEqual(len(hashes), 8 + 4)
         struct.pack_into("<8I4f4I", page, 0x8c0, *hashes[:8], (canvas_w / 2 - 168) / 792, (canvas_w / 2 - 360) / 600,
                          0.0, 0.0, *hashes[8:])
+        self.assertIn("struct { uint32_t part[16], under[4], parent[4]; float wide; uint32_t strip, extra, cover; }", body)
+        self.assertIn("(float)canvas_w / 1920.0f, 1920u | 220u << 16, canvas_w - 1920u, 0x900306d6u};", body)
+        self.assertIn("memcpy(page + 0x900, &menu, sizeof menu);", body)
+        block = re.sub(r"//.*", "", body[body.index(" menu = {"):body.index("memcpy(page + 0x900")])
+        lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:3]]
+        self.assertTrue(len(lists[0]) <= 16 and 0 not in lists[0] and [len(names) for names in lists[1:]] == [4, 4])
+        struct.pack_into("<24If3I", page, 0x900, *lists[0], *[0] * (16 - len(lists[0])), *lists[1], *lists[2], canvas_w / 1920,
+                         1920 | 220 << 16, canvas_w - 1920, 0x900306d6)
+        self.assertIn("struct { uint32_t part[4], parent[4]; float side[4], dx; uint32_t strip; }", body)
+        self.assertIn("{1.0f, -1.0f, -1.0f}, ((float)canvas_w - 1920.0f) * 0.5f, 0x8e0fd16cu};", body)
+        self.assertIn("memcpy(page + 0x970, &shade, sizeof shade);", body)
+        block = re.sub(r"//.*", "", body[body.index(" shade = {"):body.index("memcpy(page + 0x970")])
+        lists = [[int(h, 16) for h in re.findall(r"0x([0-9a-f]{8})u", part)] for part in re.findall(r"\{([^{}]*)\}", block)[:2]]
+        self.assertEqual([len(names) for names in lists], [3, 3])
+        struct.pack_into("<8I5fI", page, 0x970, *lists[0], 0, *lists[1], 0, 1.0, -1.0, -1.0, 0.0, (canvas_w - 1920) / 2,
+                         0x8e0fd16c)
         return page, frames
 
     def pane(self, name_hash, parent=None, alpha=255, children=0, width=1920):
@@ -835,7 +1098,14 @@ class DisplaySettingsTests(unittest.TestCase):
            "PIC_fade": 0xd19a5ef1, "NULL_root": 0x3a8b6d26, "PIC_base_header": 0x8f0666da, "PIC_base": 0xe0f89d86,
            "PIC_bg_btl_preparation": 0x0e614eed, "WIN_base_bk": 0xbf0b258c, "PIC_base_green": 0xafd2ec8a,
            "PIC_base_zonau": 0xf5db3c94, "PIC_eff_wave_00": 0xc2b6e189, "PIC_eff_wave_01": 0xa448bf68,
-           "PIC_cmn_bg_gra_l": 0x77ef0219}
+           "PIC_cmn_bg_gra_l": 0x77ef0219, "NULL_top": 0x8755109d, "BLUR_capture": 0x9aad57ae,
+           "PIC_ktglkids_scl_capture_plane_full_rgba8": 0x2a8c059e, "PIC_ktglkids_scl_capture_plane_full_rgba8_2": 0x5000b3cb,
+           "PIC_cmn_parts": 0x1e5d24b0, "PIC_base_tabmenu": 0xa1a24e7b, "PIC_base_keyguide": 0x0f153dea,
+           "pic_downside": 0x88d67ace, "pic_upside": 0x96eda447, "NULL_mask": 0x3e38929c, "NULL_keyguide": 0x9877416b,
+           "NULL_all": 0x11896829, "PIC_bg_star": 0xa58f3329, "PIC_bg_star_eff": 0xf239e583, "BLUR_still_facilities": 0x291e13b0,
+           "PIC_rendertarget_base": 0x33e289ac, "WIN_base": 0xe0fd9e74, "PIC_cmn_parts_black": 0xad193fb0,
+           "PIC_cmn_parts_green": 0x5d6f982c, "NULL_base": 0x3e9b6017, "NULL_inout": 0x627c9b91,
+           "RT_rendertarget_base": 0x8e0fd16c}
 
     def test_the_maps_frame_stands_at_the_edges_of_a_wider_canvas(self):
         """hwaoi_wide_frame (GitHub #104): the parts at the sides of the world map's frame, the corners of letters and
@@ -906,6 +1176,124 @@ class DisplaySettingsTests(unittest.TestCase):
             self.assertAlmostEqual(left + 600 * width("PIC_cmn_bg_gra_l", "NULL_bg", canvas, 600), -360.0, places=3)
         self.assertEqual((place("NULL_lt", "NULL_all", -960.0, 1920), width("PIC_appline_u", "NULL_all", 1920)),
                          (-960.0, 1.0))
+
+    def test_a_menus_background_and_bars_fill_a_wider_canvas(self):
+        """hwaoi_wide_menu (GitHub #139): the copy of the last picture a menu shows blurred behind itself, its shade, the
+        bars above and below, the effect that turns a page and the pictures behind the map's menus get the canvas's
+        width, a shop's its height too; panes of other layouts with the same names, narrower ones and everything else
+        keep theirs."""
+        _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca4, 0xf9001917)
+        self.assertEqual(words[-1], "str x23, [x8, #0x30]")       # the original instruction stays
+        patches_c = (ROOT / "runtime/patches.c").read_text(encoding="utf-8")
+        self.assertIn('"hwaoi_wide_menu", "hwaoi_wide_cover", "hwaoi_wide_onscreen"};', patches_c)   # off with the canvas
+
+        def width(name, parent, canvas, units=1920, scale=1.0):
+            matrix = bytearray(0x40)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x12345679)),
+                       self.PANE: self.pane(self.MAP.get(name, 0x12345678), self.PARENT if parent else None, width=units),
+                       self.MATRIX: matrix},
+                      {8: self.MATRIX, 11: self.PAGE, 19: self.PANE, 23: 0x3f800000},
+                      {6: struct.pack("<f", scale).ljust(16, b"\0"), 21: struct.pack("<f", 0.75).ljust(16, b"\0")})
+            cpu.run(words)
+            self.assertEqual((cpu.x[8], cpu.x[19], cpu.x[23]), (self.MATRIX, self.PANE, 0x3f800000))
+            self.assertEqual(matrix[0x30:0x38], struct.pack("<Q", 0x3f800000))
+            wide, high = (struct.unpack("<f", cpu.v[r][:4])[0] for r in (6, 21))
+            self.assertAlmostEqual(high, 0.75 * (wide / scale if name == "shop" else 1.0), places=5)
+            return wide
+        capture = "PIC_ktglkids_scl_capture_plane_full_rgba8"
+        for canvas in (2560, 2580, 2592, 3840):
+            for name, parent in ((capture, "NULL_top"), ("BLUR_capture", "NULL_top"), ("PIC_cmn_parts", "NULL_top"),
+                                 (capture + "_2", "NULL_top"), ("PIC_base_tabmenu", "NULL_all"),
+                                 ("PIC_base_keyguide", "NULL_keyguide"), ("pic_downside", "NULL_top"), ("pic_upside", "NULL_top"),
+                                 ("PIC_bg_star", "NULL_all"), ("PIC_bg_star_eff", "NULL_all"), ("BLUR_still_facilities", None),
+                                 ("shop", "NULL_all"), ("PIC_rendertarget_base", "NULL_all")):
+                self.assertAlmostEqual(width(name, parent, canvas) * 1920, canvas, places=3)
+                self.assertAlmostEqual(width(name, parent, canvas, scale=0.5) * 1920, canvas / 2, places=3)
+                self.assertEqual(width(name, parent, canvas, units=560), 1.0)
+            # a character panel's mask, the page effect's own copy (its parent is widened), other panes, a root
+            for name, parent in (("PIC_cmn_parts", "NULL_mask"), (capture, "pic_downside"), ("PIC_cmn_parts", None),
+                                 ("PIC_cmn_parts", "NULL_all"), ("another", "NULL_top"), ("another", None),
+                                 ("NULL_top", "NULL_root")):
+                self.assertEqual(width(name, parent, canvas), 1.0)
+        self.assertEqual(width("BLUR_capture", "NULL_top", 1920), 1.0)
+
+    def test_a_shade_that_ends_at_the_screens_edge_goes_on_to_the_canvass(self):
+        """hwaoi_wide_menu (GitHub #139): the aside quests' panel and the gallery's strip, as high as the screen, end where
+        a 16:9 picture ends; their outer end moves to the canvas's edge and the inner one stays, whatever their pivot."""
+        _, scale = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca8, 0xbd003908)
+        _, move = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffe90, 0x4e141fe3)
+        self.assertEqual((scale[-1], move[-1]), ("str s8, [x8, #0x38]", "mov v3.s[2], wzr"))   # the originals stay
+        f = lambda *x: struct.pack("<%df" % len(x), *x).ljust(16, b"\0")
+
+        def ends(name, parent, left, right, canvas, pivot, height=1080, own=1.0):
+            """Where a pane that spans left..right around its pivot (0 left, 1 middle, 2 right) ends on this canvas."""
+            pane = self.pane(self.MAP.get(name, 0x12345678), self.PARENT if parent else None, width=int(right - left))
+            struct.pack_into("<h", pane, 0xf2, height)
+            pane[0x10c] = pivot << 4 | 1
+            memory = {self.PAGE: self.map_page(canvas)[0], self.PARENT: self.pane(self.MAP.get(parent, 0x12345679)),
+                      self.PANE: pane, self.MATRIX: bytearray(0x40)}
+            cpu = A64(memory, {8: self.MATRIX, 11: self.PAGE, 19: self.PANE}, {6: f(own), 8: f(1.0)})
+            cpu.run(scale)
+            wide = struct.unpack("<f", cpu.v[6][:4])[0]
+            at = left + (right - left) * pivot / 2
+            cpu = A64(memory, {11: self.PAGE, 19: self.PANE}, {3: f(at, 7.0, 3.0, 1.0)})
+            cpu.run([*move[:-1], "nop"])
+            at, y = struct.unpack("<2f", cpu.v[3][:8])
+            self.assertEqual(y, 7.0)
+            width = (right - left) * wide
+            return round(at - width * pivot / 2, 2), round(at + width * (2 - pivot) / 2, 2)
+        for canvas in (2560, 2580, 2592, 3840):
+            dx = (canvas - 1920) / 2
+            for pivot in (0, 1, 2):
+                self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, canvas, pivot), (20, 964 + dx))
+                for name in ("PIC_cmn_parts_black", "PIC_cmn_parts_green"):
+                    self.assertEqual(ends(name, "NULL_inout", -960, -672, canvas, pivot), (-960 - dx, -672))
+                # a menu's window of the same name, the same name elsewhere, another pane, a root
+                self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, canvas, pivot, height=600), (20, 964))
+                for name, parent in (("WIN_base", "NULL_all"), ("PIC_cmn_parts_black", "NULL_all"), ("WIN_base", "NULL_inout"),
+                                     ("another", "NULL_base"), ("another", None), ("WIN_base", None)):
+                    self.assertEqual(ends(name, parent, 20, 964, canvas, pivot), (20, 964))
+        self.assertEqual(ends("WIN_base", "NULL_base", 20, 964, 1920, 1), (20, 964))
+
+    def test_the_abilities_strip_has_a_target_as_wide_as_the_canvas(self):
+        """hwaoi_wide_menu (GitHub #139): the layout factory's width of a render target, kept at main+ae64d8 for its
+        texture, is the canvas's for the one of 1920x220, the strip behind the abilities' list. Its pane, set to 1920 again
+        by the layout, gets the same width where its matrix is built, before hwaoi_wide_parked (main+affe84) takes it for a
+        pane parked left of the screen, which had moved the strip."""
+        _, matrix = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xaffca8, 0xbd003908)
+
+        def pane_width(name, width, canvas):
+            pane = self.pane(self.MAP.get(name, 0x12345678), None, width=width)
+            struct.pack_into("<h", pane, 0xf2, 220)
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], self.PANE: pane, self.MATRIX: bytearray(0x40)},
+                      {8: self.MATRIX, 11: self.PAGE, 19: self.PANE},
+                      {6: struct.pack("<f", 1.0).ljust(16, b"\0"), 8: struct.pack("<f", 1.0).ljust(16, b"\0")})
+            cpu.run(line.replace("ldur ", "ldr ") for line in matrix)
+            self.assertEqual(struct.unpack("<f", cpu.v[6][:4])[0], 1.0)      # its scale stays: what it holds follows it
+            return struct.unpack_from("<h", pane, 0xf0)[0]
+        for canvas in (2560, 2580, 2592, 3840):
+            self.assertEqual(pane_width("RT_rendertarget_base", 1920, canvas), canvas)
+            self.assertEqual(pane_width("RT_rendertarget_base", canvas, canvas), canvas)      # built again: once is enough
+            for name, width in (("another", 1920), ("RT_rendertarget_base", 960), ("PIC_rendertarget_base", 1920)):
+                self.assertEqual(pane_width(name, width, canvas), width)
+        self.assertEqual(pane_width("RT_rendertarget_base", 1920, 1920), 1920)
+        _, words = self.wide_set("hwaoi_wide_menu", "TOTK_WIDE_MENU", 0xae64d8, 0xb81b03b8)
+        self.assertEqual(words[-1], "stur w24, [x29, #-0x50]")   # the original instruction stays
+
+        def kept(width, height, canvas):
+            FRAME = 0x60000
+            frame = bytearray(0x100)
+            struct.pack_into("<I", frame, 0xa0, height)      # kept by the instruction nine before; w25 is a pointer by now
+            cpu = A64({self.PAGE: self.map_page(canvas)[0], FRAME: frame},
+                      {11: self.PAGE, 24: width, 25: 0x1eaec3990, 29: FRAME + 0x100})
+            cpu.run(line.replace("ldur ", "ldr ").replace("stur ", "str ") for line in words)
+            self.assertEqual(cpu.x[25], 0x1eaec3990)
+            return struct.unpack_from("<I", frame, 0xb0)[0]
+        for canvas in (2560, 2580, 2592, 3840):
+            self.assertEqual(kept(1920, 220, canvas), canvas)
+            for size in ((1920, 200), (1920, 320), (1740, 200), (1764, 892), (220, 1920), (560, 760)):   # others in the game
+                self.assertEqual(kept(*size, canvas), size[0])
+        self.assertEqual(kept(1920, 220, 1920), 1920)
 
     def test_a_marker_counts_as_on_the_screen_up_to_the_canvass_edges(self):
         """hwaoi_wide_onscreen (GitHub #104): the two bounds of x a marker's place is compared with move out by half the

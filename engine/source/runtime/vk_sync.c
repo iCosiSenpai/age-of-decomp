@@ -299,10 +299,14 @@ WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint
 
 static void completion_main(void *arg) {
     VkCtx *c = arg;
+    uint64_t short_ns = 0;   // when the wait or the counter's read first found no memory; 0 while they work
+    int owed = 0;            // a collection is still to be made
     plat_mutex_lock(&st_lock);
     for (;;) {
-        while (!stop && done == issued && !(qn && queue[qhead].fence <= done))
-            plat_cond_wait(&cv_work, &st_lock);
+        while (!stop && done == issued && !(qn && queue[qhead].fence <= done)) {
+            if (!owed) plat_cond_wait(&cv_work, &st_lock);
+            else if (!plat_cond_wait_ns(&cv_work, &st_lock, 2000000)) break;
+        }
         if (stop) break;
         uint64_t reached = done;
         if (issued > done) {
@@ -311,11 +315,26 @@ static void completion_main(void *arg) {
             VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
                                       .pSemaphores = &c->timeline, .pValues = &want};
             VkResult r = vkWaitSemaphores(c->device, &wi, 100000000ull);   // 100 ms: stop is checked between waits
+            VkResult rc = r == VK_SUCCESS || r == VK_TIMEOUT ? vkGetSemaphoreCounterValue(c->device, c->timeline, &reached) : r;
+            if (rc == VK_ERROR_OUT_OF_HOST_MEMORY || rc == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                // Age of Decomp: the call found no memory for itself, the GPU's work is untouched: again, for 20 s, while
+                // whoever holds the memory gives some back. It ended the game at the first one, as a lost device.
+                uint64_t now = kern_now_ns();
+                if (!short_ns) {
+                    short_ns = now ? now : 1;
+                    rt_log("vk: no memory for the wait for the graphics card (%d): tried again", (int)rc);
+                }
+                if (now > short_ns + 20000000000ull)
+                    rt_fatal("vk: out of memory for 20 s: the wait for the graphics card failed (%d)", (int)rc);
+                plat_sleep_ms(10);
+                plat_mutex_lock(&st_lock);
+                continue;
+            }
+            if (short_ns) rt_log("vk: the graphics card can be waited for again"), short_ns = 0;
             if (r != VK_SUCCESS && r != VK_TIMEOUT) {
                 vk_device_fault_report(r);
-                rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
+                rt_fatal("vk: vkWaitSemaphores failed (%d%s)", (int)r, r == VK_ERROR_DEVICE_LOST ? "; device lost?" : "");
             }
-            VkResult rc = vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
             plat_mutex_lock(&st_lock);
             // Age of Decomp: only vk_sync_submit_record signals the timeline, with issued + 1, so a working device never
             // reads past that. After a lost device the spec lets vkWaitSemaphores return VK_SUCCESS, and in the logs of
@@ -353,13 +372,19 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
-            plat_mutex_unlock(&st_lock);
-            uint64_t diagnostic_start = sync_diagnostics ? kern_now_ns() : 0;
-            vk_mem_collect();
-            if (diagnostic_start) __atomic_fetch_add(&collection_ns, kern_now_ns() - diagnostic_start, __ATOMIC_RELAXED);
-            plat_mutex_lock(&st_lock);
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
+            owed = 1;
+        }
+        if (owed) {
+            // This thread never waits for the upload lock: who holds it and was refused memory waits for the callbacks of
+            // every submission on its way (vk_memory.c stage_settle). While the lock is taken the collection is tried
+            // again, and who needs its memory after a value is done collects itself (finish_and_collect).
+            plat_mutex_unlock(&st_lock);
+            uint64_t diagnostic_start = sync_diagnostics ? kern_now_ns() : 0;
+            owed = !vk_mem_collect_try();
+            if (diagnostic_start) __atomic_fetch_add(&collection_ns, kern_now_ns() - diagnostic_start, __ATOMIC_RELAXED);
+            plat_mutex_lock(&st_lock);
         }
     }
     plat_mutex_unlock(&st_lock);
@@ -428,6 +453,18 @@ static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
     return &slots[cur_slot];
 }
 
+// Ends part cb, or has its recorder end it. 0: the driver had no memory left to. Vulkan makes such a command buffer
+// invalid, so it is left out of its submission, as a picture of gfx_present.c is, and the memory is asked for.
+static int part_end(VkCommandBuffer cb, int crumb, uint64_t n) {
+    VkResult r = vk_mem_refused(rec_end_cb(cb, crumb, n) ? rec_end_result() : vkEndCommandBuffer(cb));
+    if (r == VK_SUCCESS) return 1;
+    static uint64_t lost;
+    if (++lost <= 8 || !(lost & (lost - 1)))
+        rt_log("vk: a part of value %llu did not end (%d): what it draws is left out (%llu so far)",
+               (unsigned long long)cur_fence, (int)r, (unsigned long long)lost);
+    return 0;
+}
+
 // The copies the replay's first accesses to VRAM mirrors queued (vk_memory.c), in a command buffer of their own that is
 // submitted right before the part that needs them and timed like a part; VK_NULL_HANDLE when there are none. After the
 // part was recorded, sub_lock held; may move slots[].
@@ -449,8 +486,13 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     vk_mem_part_sent();
     vk_crumb(cb, VK_CRUMB_MIRROR_END, fence);
     ts_close(cb, pair, fence, NULL);
-    vkEndCommandBuffer(cb);
-    return cb;
+    VkResult r = vk_mem_refused(vkEndCommandBuffer(cb));
+    if (r == VK_SUCCESS) return cb;
+    // The pages count as copied already. A whole mirror is given back now, and what takes its place copies them again;
+    // a partial one would keep the old bytes for good.
+    if (!vk_mem_back_wanted()) rt_fatal("vk: the copies into video memory for value %llu did not end (%d)", (unsigned long long)fence, (int)r);
+    rt_log("vk: the copies into video memory for value %llu did not end (%d)", (unsigned long long)fence, (int)r);
+    return VK_NULL_HANDLE;
 }
 
 static VkCommandBuffer split_impl(int wait) {
@@ -462,12 +504,13 @@ static VkCommandBuffer split_impl(int wait) {
     }
     VkCommandBuffer cb = slots[cur_slot].cb;
     ts_end(cb, cur_fence);
-    if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
+    int ended = part_end(cb, 0, 0);   // every command of the part is in cb, ended by its recorder
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
     VkCommandBuffer pro = prologue(c, cur_fence);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                        .commandBufferInfoCount = (pro ? 1u : 0u) + (ended ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1};
     VkSemaphoreSubmitInfo binds = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
@@ -543,7 +586,7 @@ uint64_t vk_sync_submit_record(VkSyncRecordFn record, void *context, uint64_t su
     if (recorded) ts_end(s->cb, fence);
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
-    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
+    if (!part_end(s->cb, VK_CRUMB_SUBMIT_END, fence)) recorded = 0;
     perf_replay(t0);
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);

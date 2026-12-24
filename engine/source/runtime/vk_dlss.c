@@ -95,8 +95,6 @@ static int cam_from(const double m[16], Cam *c) {
 
 // ---- the setting and the files
 
-static int g_asked;   // TEMPORAL asked for DLSS when the device was made (vk_dlss_started)
-
 static const char *mode_at_start(void) {
     static char mode[16];
     if (!mode[0]) snprintf(mode, sizeof mode, "%s", cfg_value("TOTK_TEMPORAL"));
@@ -111,11 +109,7 @@ const char *vk_dlss_quality(void) {
     return q;
 }
 
-void vk_dlss_started(int asked) { g_asked = asked; }
-
 int vk_dlss_available(void) { return aod_dlss_ready(); }
-
-int vk_dlss_failed(void) { return g_asked && !aod_dlss_ready(); }
 
 int vk_dlss_dir(char *dir, size_t cap) {
     const char *d = cfg_get("TOTK_DLSS_DIR");
@@ -301,12 +295,14 @@ int vk_fg_scene(VkCommandBuffer cb, const VkDlssDispatch *d) {
     return ok;
 }
 
+void vk_dlss_release(int player) { aod_dlss_release(player); }
+
 int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d) {
     static uint32_t frames;
     static int told;
     AodDlssFrame f;
     int cam = frame_of(&f, d);
-    f.frame = ++frames;
+    f.frame = ++frames, f.view = d->player;
     f.color_in = (AodDlssImage){d->color.image, d->color.view, d->color.format, d->color.width, d->color.height,
                                 d->color.usage & ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT};
     f.color_out = (AodDlssImage){d->out.image, d->out.view, d->out.format, d->out.width, d->out.height, d->out.usage,

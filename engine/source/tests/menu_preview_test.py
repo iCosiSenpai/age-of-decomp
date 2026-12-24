@@ -237,6 +237,39 @@ sleep 500
 expect-status 1
 expect-ini FPS_LIMIT=60
 """, {"AOD_RESTART_EXIT": "75"}, 1280, 720, lang
+    # GitHub #152: the "restart" mark of a setting read at start is amber (ffb547) only while the setting has another
+    # value than the one the running game started with. Fourth row down: the graphics card, whose description strip says
+    # when it applies; then the frame rate, a live setting that needs a restart only for 90 and 120.
+    yield "restart-mark", """
+open
+key DownArrow tap
+key DownArrow tap
+key DownArrow tap
+shot restart-mark-nothing
+expect-no-color ffb547 6 0
+set OUTPUT_RES=2560x1440
+frames 2
+shot restart-mark-another-row
+expect-color ffb547 6 100
+set OUTPUT_RES=auto
+key RightArrow tap
+expect GPU_NAME=NVIDIA GeForce RTX 5070 Ti
+shot restart-mark-this-row
+expect-color ffb547 6 100
+key LeftArrow tap
+expect GPU_NAME=
+frames 2
+shot restart-mark-back
+expect-no-color ffb547 6 0
+key E tap
+shot restart-mark-rate-60
+expect-no-color ffb547 6 0
+key RightArrow tap
+expect FPS_LIMIT=90
+frames 2
+shot restart-mark-rate-90
+expect-color ffb547 6 100
+""", {"AOD_RESTART_EXIT": ""}, 1920, 1080, "en"
     # The narrowest bar: the longest words (Russian) at 720p, with the Restart button beside Quit and Continue.
     for lang in ("ru", "it"):
         yield "restart-" + lang + "-720p", """
@@ -247,6 +280,33 @@ frames 2
 expect-status 2
 shot restart-""" + lang + """-720p
 """, {"AOD_RESTART_EXIT": "75"}, 1280, 720, lang
+    # The same at 200 %, where the key hints have no room: the status line keeps its own (the menu says when it is cut).
+    for lang in ("en", "it", "ru", "zh-Hans"):
+        yield "restart-" + lang + "-720p-dpi192", """
+open
+set OUTPUT_RES=2560x1440
+frames 2
+expect-status 2
+shot restart-""" + lang + """-720p-dpi192
+expect-color ffb547 8 60
+""", {"AOD_RESTART_EXIT": "75"}, 1280, 720, lang, 192
+
+
+def fitting():
+    """Every description has room in the strip under its page (it is as high as the page's longest needs), and no page
+    of a window at 100 % needs more than the usual three lines: shorten a text rather than taking rows away. With pads,
+    FSR, HDR, and frame generation there are the most rows."""
+    env = {"AOD_PREVIEW_PADS": "ps5,xbox", "MENU_PREVIEW_FG": "4", "AOD_RESTART_EXIT": "75"}
+    for lang in ("en", "it", "ru", "zh-Hans"):
+        for w, h, dpi, lines in ((1280, 720, 96, 3), (1280, 800, 96, 3), (1920, 1080, 96, 3), (3840, 2160, 96, 3),
+                                 (1920, 1080, 192, 100), (1280, 720, 144, 100), (1280, 720, 192, 100),
+                                 (1024, 768, 96, 100)):
+            page = f"frames 2\nexpect-strip {lines}\n"
+            yield (f"fits-{lang}-{w}x{h}-dpi{dpi}",
+                   "set TEMPORAL=fsr\nset HDR=1\nopen\n" + page + ("key E tap\n" + page) * 5, w, h, dpi, lang, env)
+        # HDR rows greyed: a two-line reason beside the description
+        yield (f"fits-{lang}-no-hdr", "open\nframes 2\nexpect-strip 3\n", 1280, 720, 96, lang,
+               {"MENU_PREVIEW_NO_HDR": "1"})
 
 
 def shots():
@@ -318,9 +378,11 @@ def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, e
             if text in result.stderr:
                 print(f"FAIL {name}: the log has {text!r}; {scratch / 'run.log'}", flush=True)
                 return False
-        if "side bar's tabs run under the version line" in result.stderr:   # menu.cpp's own layout check
-            print(f"FAIL {name}: the side bar's tabs run under the version line; {scratch / 'run.log'}", flush=True)
-            return False
+        for text in ("side bar's tabs run under the version line", "menu: a description is cut",
+                     "menu: the status line is cut"):   # the menu's own layout checks
+            if text in result.stderr:
+                print(f"FAIL {name}: {text}; {scratch / 'run.log'}", flush=True)
+                return False
     except subprocess.TimeoutExpired as e:
         (scratch / "run.log").write_text(str(e), encoding="utf-8")
         print(f"FAIL {name}: timeout; {scratch / 'run.log'}", flush=True)
@@ -484,6 +546,20 @@ set PERF_OVERLAY=fps
 sleep 650
 shot state-frame-gen-overlay-{lang}
 """, 1920, 1080, 96, lang, {"MENU_PREVIEW_FG": "6"}, False)
+    # An upscaler asked for at start that does not run: its row and frame generation's say "in use: Off". With the console's
+    # own 3D path the quality row takes no change and says why.
+    for lang, mode in (("en", "fsr"), ("it", "dlss"), ("ru", "fsr"), ("zh-Hans", "dlss")):
+        yield (f"state-upscaler-off-{lang}", f"""
+set TEMPORAL={mode}
+set FRAME_GEN=4
+set RENDER_SCALE=game
+open
+""" + "key DownArrow tap\n" * 8 + f"""
+key RightArrow tap
+expect TEMPORAL={mode}
+expect {mode.upper()}_QUALITY=native
+shot state-upscaler-off-{lang}
+""", 1920, 1080, 96, lang, {"MENU_PREVIEW_UPSCALER_OFF": "1", "MENU_PREVIEW_FG": "4"}, False)
     # Greyed rows: Window size in fullscreen ("in use" the screen's size, 2560x1440 in the stubs), and the HDR rows on a
     # screen without HDR (MENU_PREVIEW_NO_HDR=1). A greyed row takes the cursor (its note shows) but no change. The HDR
     # case goes down past the page's last row to the action bar, then up once onto that row.
@@ -542,6 +618,8 @@ def main():
                            extra_env={"AOD_PREVIEW_PAD_TYPE": value}))
     if not args.shots_only:
         results.extend(run(exe, out, name, script) for name, script in scenarios())
+        results.extend(run(exe, out, name, script, w, h, dpi, lang, extra_env=env)
+                       for name, script, w, h, dpi, lang, env in fitting())
         results.append(run(exe, out, "menu-test-hook", "frames 80\nexpect-open 0\n", hook=True))
         # A set-up fails as when video memory is short (GitHub #71): the menu closes at once (the game keeps its input),
         # the window's title says it could not open, and it stays closed (round 6: it used to open by itself about 2 s
@@ -681,6 +759,21 @@ fail-draws 6
 frames 12
 expect-open 0
 """, log_has=("its notice could not be drawn either",), log_lacks=("frame rate overlay",)))
+        # A notice another part of the runtime asks for (menu_notice): before the first picture, without the menu, until
+        # its time is up or the player opens the menu.
+        results.append(run(exe, out, "menu-notice-asked", """
+notice 2
+frames 20
+expect-open 0
+shot menu-notice-asked
+sleep 2200
+frames 3
+shot menu-notice-asked-gone
+notice 60
+frames 3
+open
+expect-open 1
+""", log_has=("menu: notice in the picture: ",), log_lacks=("could not be drawn",)))
         # Round 9: the window title's note goes when its time is up (30 s in play; 1.5 s here), not at the end of the run.
         results.append(run(exe, out, "menu-title-note-expires", """
 open
@@ -745,8 +838,8 @@ sleep 1500
 expect-open 0
 """, extra_env={"TOTK_MENU_DRAW_FAIL": "3"}, log_has=("frame rate overlay in a row could not be drawn",),
             log_lacks=("closed", "window note")))
-        results.extend(run(exe, out, name, script, w, h, 96, lang, extra_env=env)
-                       for name, script, env, w, h, lang in restart_scenarios())
+        results.extend(run(exe, out, name, script, w, h, *(dpi or [96]), lang, extra_env=env)
+                       for name, script, env, w, h, lang, *dpi in restart_scenarios())
         results.extend(run(exe, out, name, script, w, h, dpi, lang, extra_env=env, block_ini=blocked)
                        for name, script, w, h, dpi, lang, env, blocked in states())
     return 0 if all(results) else 1

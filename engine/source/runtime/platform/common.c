@@ -15,6 +15,13 @@ void plat_rmutex_lock(PlatRMutex *m) {
     m->depth = 1;
 }
 
+int plat_rmutex_trylock(PlatRMutex *m) {
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) != plat_thread_id() && !plat_mutex_trylock(&m->m)) return 0;
+    if (m->depth++) return 1;   // the holder's
+    __atomic_store_n(&m->owner, plat_thread_id(), __ATOMIC_RELAXED);
+    return 1;
+}
+
 void plat_rmutex_unlock(PlatRMutex *m) {
     if (--m->depth) return;
     __atomic_store_n(&m->owner, 0, __ATOMIC_RELAXED);

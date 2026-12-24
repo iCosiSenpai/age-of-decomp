@@ -1,8 +1,11 @@
+import ast
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
+import struct
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -17,6 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_content
 import engine
+import engine_tests
 import release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +72,46 @@ def translator_fixture(root: Path, xlate: Path) -> dict:
     return report
 
 
+def program_fixture(cet: bool, wide: bool = True) -> bytes:
+    """The headers of a Windows program with one section and a debug directory of two entries: a CodeView one, and the
+    extended DLL characteristics (kind 20) with the shadow stack mark set or not."""
+    optional = 240 if wide else 224
+    head = bytearray(0x400)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x80)
+    struct.pack_into("<4sHHIIIHH", head, 0x80, b"PE\0\0", 0x8664, 1, 0, 0, 0, optional, 0)
+    struct.pack_into("<H", head, 0x98, 0x20B if wide else 0x10B)
+    struct.pack_into("<II", head, 0x98 + (112 if wide else 96) + 48, 0x1010, 56)
+    struct.pack_into("<8sIIII", head, 0x98 + optional, b".rdata", 0x200, 0x1000, 0x200, 0x400)
+    data = bytearray(0x200)
+    struct.pack_into("<IIHHIIII", data, 0x10, 0, 0, 0, 0, 2, 4, 0x1100, 0x500)
+    struct.pack_into("<IIHHIIII", data, 0x10 + 28, 0, 0, 0, 0, 20, 4, 0x1104, 0x504)
+    struct.pack_into("<II", data, 0x100, 0xFFFFFFFF, 1 if cet else 0)
+    return bytes(head + data)
+
+
 class StageGuardTests(unittest.TestCase):
+    def test_a_net_program_marked_for_shadow_stacks_is_named(self):
+        """.NET 10's programs carry that mark by default and then end at their start on a Windows 10 without later
+        updates: the translator did, so no shader was ever drawn there (the audit of 2026-12-23)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            (bundle / "translator").mkdir()
+            (bundle / "nintendo").mkdir()
+            program, helper = bundle / "translator/totk_xlate.exe", bundle / "nintendo/AgeOfDecomp.Nintendo.exe"
+            helper.write_bytes(program_fixture(False, wide=False))
+            for cet, wide in ((False, True), (True, True), (True, False)):
+                program.write_bytes(program_fixture(cet, wide))
+                self.assertEqual(engine.cet_programs(bundle), ["translator/totk_xlate.exe"] if cet else [])
+                self.assertEqual(release.marked_programs(bundle), engine.cet_programs(bundle))
+            helper.write_bytes(b"not a program")
+            with self.assertRaises(SystemExit):
+                engine.cet_programs(bundle)
+        # The two builds that would set it again.
+        self.assertIn('"-p:CETCompat=false"', (ROOT / "engine/source/tools/build_xlate_hwaoi.py").read_text(encoding="utf-8"))
+        self.assertIn("<CETCompat>false</CETCompat>",
+                      (ROOT / "apps/nintendo-bridge/AgeOfDecomp.Nintendo.csproj").read_text(encoding="utf-8"))
+
     def test_dirty_engine_is_refused_before_stage_is_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -327,9 +370,25 @@ class ReleaseGuardTests(unittest.TestCase):
     def test_manifest_says_what_the_pc_needs_for_the_builds_we_ship(self):
         # RecompLauncher's `system` (SDK guide after beta 66): one part per system a release ships a build for. Linux's
         # glibc is the floor `release.py linux` checks every program of the AppImage against.
-        self.assertEqual(release.manifest()["system"], {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
-                                                        "linux": {"glibc": "2.34", "graphics": {"vulkan": "1.3"}}})
+        system = release.manifest()["system"]
+        self.assertEqual({k: system[k] for k in ("windows", "linux")},
+                         {"windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
+                          "linux": {"glibc": "2.34", "graphics": {"vulkan": "1.3"}}})
+        self.assertEqual(system["minimum"]["cpu_features"], ["avx2"])   # build_game.py's -march=x86-64-v3
+        self.assertEqual((system["minimum"]["ram"], system["recommended"]["ram"]), ("16 GB", "32 GB"))
         self.assertEqual(release.LINUX_GLIBC, (2, 34))
+
+    def test_every_exit_code_players_can_meet_has_its_text(self):
+        codes = release.manifest()["exit_codes"]
+        source = ROOT / "engine/source/runtime/dispatch.h"
+        lost = re.search(r"#define RT_EXIT_DEVICE_LOST (\d+)", source.read_text(encoding="utf-8")).group(1)
+        rust = (ROOT / "apps/launcher/src-tauri/src/game.rs").read_text(encoding="utf-8")
+        restart = re.search(r"pub const RESTART_EXIT: i32 = (\d+);", rust).group(1)
+        self.assertLessEqual({"0", "64", "65", "70", "71", lost, restart}, set(codes))
+        # the words RecompLauncher's crash window looks for to offer the setup button, which has this name
+        for code, start in (("64", "The game is not built yet"), ("65", "Game files not found")):
+            self.assertTrue(codes[code].startswith(start), codes[code])
+            self.assertIn("Press Set Up Your Game Copy", codes[code])
 
     def test_release_notes_join_the_changelogs_wrapped_lines(self):
         # GitHub keeps a release body's line breaks: `release.py notes` puts each list item and paragraph on one line.
@@ -553,7 +612,83 @@ class ReleaseGuardTests(unittest.TestCase):
 
 
 
+class CaseNameTests(unittest.TestCase):
+    """The Linux bundle on a file system that ignores case (exFAT on a handheld's card)."""
+
+    def test_the_sysroot_leaves_the_netfilter_headers_out(self):
+        for rel in ("usr/include/linux/netfilter/xt_MARK.h", "usr/include/linux/netfilter/xt_mark.h",
+                    "usr/include/linux/netfilter_ipv4/ipt_TTL.h", "usr/include/linux/netfilter_ipv6/ip6t_hl.h",
+                    "usr/include/linux/netfilter.h"):
+            self.assertIsNone(engine.sysroot_keep(rel), rel)
+        self.assertEqual(engine.sysroot_keep("usr/include/linux/fs.h"), "usr/include/linux/fs.h")
+
+    def test_names_that_differ_only_in_case_are_found(self):
+        self.assertEqual(engine.case_clashes(["a/Xt.h", "a/xt.h", "a/b.h", "c/xt.h"]), ["a/Xt.h", "a/xt.h"])
+
+
+class EngineTestSummaryTests(unittest.TestCase):
+    def state(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test_made_up.py"
+            path.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n" + body +
+                            "unittest.main()\n", encoding="utf-8")
+            return engine_tests.run(path)["state"]
+
+    def test_a_file_that_skipped_most_of_its_subtests_is_not_counted_as_passed(self):
+        loop = ("        for n in range(4):\n            with self.subTest(n=n):\n"
+                "                if n: self.skipTest('no GPU')\n")
+        self.assertEqual(self.state(loop), "partly")
+        self.assertEqual(self.state("        pass\n"), "passed")
+        self.assertEqual(self.state("        self.skipTest('no GPU')\n"), "skipped")
+
+
+class OutsideTestsTests(unittest.TestCase):
+    def test_the_engine_tests_named_outside_hwaoi_exist_and_are_run(self):
+        files = engine_tests.test_files()
+        self.assertTrue(all(f.is_file() for f in files), [f.name for f in files if not f.is_file()])
+        self.assertIn("check_content_test.py", [f.name for f in files])
+
+
+class ReleaseInputTests(unittest.TestCase):
+    def test_the_release_build_runs_nothing_that_can_change_under_it(self):
+        script = (ROOT / "packaging/linux/build-launcher.sh").read_text(encoding="utf-8")
+        self.assertNotRegex(script, r"\|\s*(ba)?sh\b")   # nothing from the web into a shell
+        self.assertRegex(script, r"RUSTUP_SHA256=[0-9a-f]{64}\s")
+        self.assertIn("sha256sum -c", script)
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        for image in re.findall(r"^\s*container:\s*(\S+)", workflow, re.M):
+            self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+
+
 class ContentGuardTests(unittest.TestCase):
+    def found(self, name, data):
+        blobs = SimpleNamespace(read=lambda _blob: (len(data), data))
+        return check_content.problems(name, "blob", blobs)
+
+    def test_what_the_generator_writes_is_refused(self):
+        # header() as engine/source/recomp/gen.py has it, run without the rest of the generator (which needs numpy),
+        # with the engine guard's mark, the one gen.py imports
+        source = (ROOT / "engine/source/recomp/gen.py").read_text(encoding="utf-8")
+        engine_guard = (ROOT / "engine/source/tools/check_content.py").read_text(encoding="utf-8")
+        scope = {}
+        for text, name in ((engine_guard, "GENERATED_MARKER"), (source, "header")):
+            node = next(n for n in ast.parse(text).body
+                        if getattr(n, "name", None) == name
+                        or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == name))
+            exec(compile(ast.Module([node], []), name, "exec"), scope)
+        written = scope["header"]("part 1 of main").encode()
+        for name in ("main_0001.c", "functions.h", "table.txt", "src/anything"):
+            self.assertIn("generated game code", self.found(name, written), name)
+        # deep in a file too
+        self.assertIn("generated game code", self.found("a.c", b"// x\n" * 2000 + written))
+
+    def test_keys_and_switch_executables_are_refused_by_what_they_hold(self):
+        key = b"header_" + b"key = " + b"0" * 64 + b"\n"
+        self.assertIn("a key in prod.keys format", self.found("notes.txt", b"# mine\n" + key))
+        for data in (b"NSO0" + bytes(32), bytes(16) + b"NRO0" + bytes(32)):
+            self.assertIn("Switch executable", self.found("blob.bin", data))
+        self.assertEqual(self.found("notes.txt", b"The key of the map is in the menu.\n"), [])
+
     def test_build_folders_are_refused_at_the_top_and_in_the_engine(self):
         # A name alone (no blob): only the path rules run.
         for name in ("work/game/main_0001.c", "out/release/a.zip", "engine/source/work/build/hwaoi.ini",

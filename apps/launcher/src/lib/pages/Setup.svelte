@@ -3,7 +3,7 @@
   // progress bar while building. Every step works with a controller.
   import { api, PREPARE_STAGES } from '../api';
   import { bestGpu, gpuInUse } from '../gpus';
-  import { tr } from '../i18n.svelte';
+  import { said, tr } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import Icon from '../components/Icon.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
@@ -11,7 +11,7 @@
   import type { DiskInfo, NupReport } from '../types';
 
   let STEPS = $derived([tr('Welcome'), tr('Game file'), tr('Checks'), tr('Location'), tr('Build'), tr('Done')]);
-  const NEED_GB = 25;
+  const NEW_GAME_GB = 25;   // a first setup, with room to play; what a folder needs at least comes with its free space
 
   // A finished build opens on the last step; one whose game file is no longer where it was opens on the file step.
   let step = $state(app.prepare.running ? 4 : app.launcher?.game.status !== 'complete' ? 0 : app.launcher.game.nup_present ? 5 : 1);
@@ -104,10 +104,11 @@
   async function startBuild() {
     if (!nup || submitting) return;
     submitting = true;
+    // This step shows what goes wrong from here on, also when the choice of the files cannot be saved.
+    app.prepare = { running: true, stage: 1, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null, code: null };
+    step = 4;
     try {
       app.launcher = await api.setGame(nup, updateNup, dlcNup, output);
-      app.prepare = { running: true, stage: 1, fraction: 0, elapsed: 0, eta: null, log: [], result: null, error: null, code: null };
-      step = 4;
       await api.startPrepare();
     } catch (e) {
       app.prepare.running = false;
@@ -150,7 +151,7 @@
     return m ? `${m} min ${sec.toString().padStart(2, '0')} s` : `${sec} s`;
   }
   let pct = $derived(Math.round(app.prepare.fraction * 100));
-  let diskOk = $derived(disk ? disk.free_gb >= NEED_GB : true);
+  let diskOk = $derived(!disk || disk.free_gb === null || disk.free_gb >= disk.need_gb);
 
   // The right game in a copy that is damaged or stopped before its end (aod-nup profile.rs, step "end").
   let badCopy = $derived(!!report && !report.ok && report.steps.every((s) => s.ok || s.id === 'end'));
@@ -188,7 +189,7 @@
       <p class="lead">{tr('Age of Decomp turns your own copy of Hyrule Warriors: Age of Imprisonment into a native PC game. Nothing from the game is included: it is built here, from your file, and stays on this PC.')}</p>
       <ul class="facts">
         <li><Icon name="file" size={18} /> {tr('You need your game as a .nup file with update 1.0.3 (NCM 196608), dumped from your own console.')}</li>
-        <li><Icon name="disk" size={18} /> {tr('About {gb} GB free on the drive you choose; about 10 minutes on a fast PC.', { gb: NEED_GB })}</li>
+        <li><Icon name="disk" size={18} /> {tr('About {gb} GB free on the drive you choose; about 10 minutes on a fast PC.', { gb: NEW_GAME_GB })}</li>
         <li><Icon name="file" size={18} /> {tr('Your game file is only read, never changed. Keep it where it is: the game reads from it.')}</li>
       </ul>
       <h3 class="sec">{tr('This PC')}</h3>
@@ -246,14 +247,14 @@
       {#if checking}
         <div class="checking"><span class="spinner"></span> {tr('Reading your file…')}</div>
       {:else if checkError}
-        <div class="result bad"><Icon name="cross" size={20} /> {checkError}</div>
+        <div class="result bad"><Icon name="cross" size={20} /> {said(checkError)}</div>
       {:else if report}
         <ul class="checks">
           {#each report.steps as s (s.id)}
             <li class:ok={s.ok} class:bad={!s.ok}>
               <Icon name={s.ok ? 'check' : 'cross'} size={18} />
               <span class="cl">{checkLabel(s.id)}</span>
-              <span class="cd faint">{s.detail}</span>
+              <span class="cd faint">{said(s.detail)}</span>
             </li>
           {/each}
         </ul>
@@ -276,11 +277,16 @@
         <button class="btn" onclick={chooseOutput}>{tr('Change…')}</button>
       </div>
       {#if disk}
-        <div class="diskline" class:bad={!diskOk}>
-          <Icon name={diskOk ? 'check' : 'warn'} size={18} />
-          {tr('{free} GB free of {total} GB', { free: disk.free_gb.toFixed(0), total: disk.total_gb.toFixed(0) })}
-          {#if !diskOk}· {tr('At least {gb} GB are needed', { gb: NEED_GB })}{/if}
-        </div>
+        {@const need = tr('At least {gb} GB are needed', { gb: Math.ceil(disk.need_gb) })}
+        {#if disk.free_gb === null}
+          <div class="diskline warn"><Icon name="warn" size={18} /> {tr('The free space there cannot be read')} · {need}</div>
+        {:else}
+          <div class="diskline" class:bad={!diskOk}>
+            <Icon name={diskOk ? 'check' : 'warn'} size={18} />
+            {tr('{free} GB free of {total} GB', { free: Math.floor(disk.free_gb), total: Math.round(disk.total_gb ?? 0) })}
+            {#if !diskOk}· {need}{/if}
+          </div>
+        {/if}
       {/if}
       <h3 class="sec">{tr('Options')}</h3>
       <div class="opt">
@@ -289,7 +295,7 @@
           label={tr('Build speed')}
           options={[{ value: '0', label: tr('Automatic') }, { value: '2', label: '2' }, { value: '4', label: '4' }, { value: '8', label: '8' }]}
           value={String(app.launcher?.ui.jobs ?? 0)}
-          onchange={async (v) => (app.launcher = await api.setUi({ jobs: Number(v) }))}
+          onchange={(v) => app.setUi({ jobs: Number(v) })}
         />
       </div>
       <div class="actions">
@@ -327,10 +333,10 @@
         <div class="result warn">
           <Icon name="warn" size={20} />
           <span class="msg">{app.prepare.error}</span>
-          <button class="btn" onclick={() => api.openFolder('kept').catch(() => {})}><Icon name="folder" size={16} /> {tr('Open the folder')}</button>
+          <button class="btn" onclick={() => app.openFolder('kept')}><Icon name="folder" size={16} /> {tr('Open the folder')}</button>
         </div>
       {:else if app.prepare.result === 'error'}
-        <div class="result bad"><Icon name="warn" size={20} /> {app.prepare.error ?? tr('The build stopped.')}</div>
+        <div class="result bad"><Icon name="warn" size={20} /> {app.prepare.error ? said(app.prepare.error) : tr('The build stopped.')}</div>
       {:else if app.prepare.result === 'cancelled'}
         <div class="result warn"><Icon name="warn" size={20} /> {tr('Stopped. Finished steps are kept: continuing picks up from there.')}</div>
       {/if}
@@ -636,6 +642,9 @@
   }
   .diskline.bad {
     color: var(--err);
+  }
+  .diskline.warn {
+    color: var(--warn);
   }
   .opt {
     display: flex;

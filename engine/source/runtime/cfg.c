@@ -37,13 +37,13 @@ static const char *const known[] = {
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MENU", "BIND_MINUS",
     "BIND_PLUS", "BIND_R", "BIND_RCLICK", "BIND_RIGHT", "BIND_RSTICK_DOWN", "BIND_RSTICK_LEFT", "BIND_RSTICK_RIGHT", "BIND_RSTICK_UP",
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y", "CONFIRM_BUTTON", "CONFIRM_SWAP",
-    "BIND_ZL", "BIND_ZR", "BINDS_PLAYER", "BLOCK_VIEWS_3D", "BUTTON_PROMPTS", "CAMERA_SPEED", "CHEAT_BATTERY", "CHEAT_HEALTH", "CHEAT_RUPEES", "CLOTH_REALTIME", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_GAMMA", "COLOR_PRESET", "COLOR_SATURATION", "CORE_DIAG", "CRIT", "CRIT_OUT", "DESC_TEMPLATE", "DEVICE_PROFILE", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG",
-    "EXEFS", "EXPERIMENTAL_GEOMETRY", "FEEDBACK", "FIX_C0", "FIX_INDIRECT_RESET", "FIX_VS_FAULT", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FLIGHT_FRAMES", "FLIGHT_SPIKE_MS",
+    "BIND_ZL", "BIND_ZR", "BINDS_PLAYER", "BLOCK_VIEWS_3D", "BUTTON_PROMPTS", "CAMERA_SPEED", "CHEAT_BATTERY", "CHEAT_HEALTH", "CHEAT_RUPEES", "CLOTH_REALTIME", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_GAMMA", "COLOR_PRESET", "COLOR_SATURATION", "COOP_60", "COOP_ENEMIES", "CORE_DIAG", "CRIT", "CRIT_OUT", "DESC_TEMPLATE", "DEVICE_PROFILE", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG",
+    "EXCLUSIVE_FULLSCREEN", "EXEFS", "EXPERIMENTAL_GEOMETRY", "FEEDBACK", "FIX_C0", "FIX_INDIRECT_RESET", "FIX_VS_FAULT", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FLIGHT_FRAMES", "FLIGHT_SPIKE_MS",
     "HDR", "HDR_GAME_NITS", "HDR_PEAK_NITS", "HDR_UI_NITS", "HUD_POSITION",
     "FLIGHT_THUMBS", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FREEZE_IDLE", "FREE_CORES", "FULLSCREEN", "GPL", "GPL_DRAW_BUILD", "GPU",
     "HANG_SECONDS", "HANG_TEST", "SWAPCHAIN_TEST", "DRAW_CRUMBS", "DRAW_CRUMBS_TEST", "DRAW_CRUMBS_WATCH", "CS_TEST", "CS_TEST_MODE",
-    "EXPERIMENTAL_RATE", "RATE_DIAG", "RATE_UNLOCK", "FS_DIAG", "GPU_INDEX", "GPU_NAME", "GPU_WRITE_DIAG", "HIGHFPS_FIX", "INPUT", "INPUT_FEED", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LIB_PREBUILD",
-    "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LINKED_SAVES", "LOCALE", "LOD_GUARD", "MEMORY", "MENU_LANG", "MENU_TEST",
+    "EXPERIMENTAL_RATE", "RATE_DIAG", "RATE_UNLOCK", "SLOW_TEST", "FS_DIAG", "GAME_RACES", "GPU_INDEX", "GPU_NAME", "GPU_WRITE_DIAG", "HIGHFPS_FIX", "INPUT", "INPUT_FEED", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LIB_PREBUILD",
+    "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LINKED_SAVES", "LOAD_IDLE", "LOAD_SIGNAL", "LOCALE", "LOD_GUARD", "MEMORY", "MENU_LANG", "MENU_TEST",
     "KSPIN_US", "REC_SPIN_US",
     "MEMX",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MODS_DIR", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE", "MOVIE_SMOOTH", "MUTE_UNFOCUSED", "NX2_READ_NOWAIT",
@@ -56,12 +56,12 @@ static const char *const known[] = {
     "REPLAY_CHECK", "RESOLVE_CHECK", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
     "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SHADER_CACHE",
     "SCENE_SHARPNESS", "SHADER_MEMO", "SHARED_FONTS", "SPIRV_TRIM", "CS_PREBUILD", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SHOTS_LATEST", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SPLIT_US", "STICK_DEADZONE", "SWKBD_ANSWER",
-    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_MEMO", "TEX_VRAM_PRESSURE", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UI_CANVAS", "UI_QUADS", "UI_SHAPES", "UI_TEXT", "UPSCALER", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
+    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_MEMO", "TEX_VRAM_PRESSURE", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UI_CANVAS", "UI_QUADS", "UI_SHAPES", "UI_TEXT", "UPSCALER", "UPSCALE_LOD", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
     "VK_PRESENT", "VK_RECORDER", "VK_SHARED_UNIFORM", "VK_SSBO_ALIGN", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "SMALL_MEMORY_POOLS", "ALLOC_REFUSE", "VRAM_BUDGET", "HOST_BUDGET", "IMPORT_PART_MB", "IMPORT_REFUSE_MB", "COPY_RECLAIM", "SOURCE_COMPRESS", "KNOWN_MAP", "KNOWN_SHADERS", "LAZY_HEAP", "LAZY_HEAP_KIB", "LAZY_HEAP_AUTO_FREE_MB", "MIRROR_MAX_MB", "STAGED_MIRROR", "VS_OUTS",
-    "TEMPORAL", "TEMPORAL_CHARS", "TEMPORAL_DROP", "TEMPORAL_JITTER", "TEMPORAL_MV", "TEMPORAL_DEBUG", "TEMPORAL_LOG", "FSR_QUALITY", "FSR_JITTER_SIGN",
+    "TEMPORAL", "TEMPORAL_CHARS", "TEMPORAL_DROP", "TEMPORAL_JITTER", "TEMPORAL_MV", "TEMPORAL_REACTIVE", "TEMPORAL_DEBUG", "TEMPORAL_LOG", "FSR_QUALITY", "FSR_JITTER_SIGN",
     "FSR_DEBUG", "FSR_MODEL", "FSR_VERSION",
     "DLSS_BIAS", "DLSS_DIR", "DLSS_EXPOSURE", "DLSS_JITTER_SIGN", "DLSS_LOG", "DLSS_NGX", "DLSS_QUALITY", "FRAME_GEN", "FRAME_GEN_NGX",
-    "WB_EXACT", "WB_FENCE_LIMIT", "WIDE_COVER", "WIDE_CULL", "WIDE_FADE", "WIDE_FRAME", "WIDE_ONSCREEN", "WIDE_PARKED", "WINDOW_SIZE", "WRITE_CENSUS", "XLATE", "XLATE_AHEAD", "XLATE_ID", "XLATE_PREFETCH", "XLATE_PROCS", "ZSTD_CHECK", "ZSTD_NATIVE",
+    "WB_EXACT", "WB_FENCE_LIMIT", "WIDE_COVER", "WIDE_CULL", "WIDE_FADE", "WIDE_FRAME", "WIDE_MENU", "WIDE_ONSCREEN", "WIDE_PARKED", "WINDOW_SIZE", "WRITE_CENSUS", "XLATE", "XLATE_AHEAD", "XLATE_ID", "XLATE_PREFETCH", "XLATE_PROCS", "ZSTD_CHECK", "ZSTD_NATIVE",
 };
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
@@ -69,6 +69,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"}, {"MOVIE_SMOOTH", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
+    {"EXCLUSIVE_FULLSCREEN", "display"},
     {"GPU_NAME", "display"}, {"OUTPUT_RES", "display"}, {"HUD_POSITION", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
     {"TEMPORAL", "display"}, {"FSR_QUALITY", "display"}, {"FSR_VERSION", "display"}, {"SCENE_SHARPNESS", "display"},
     {"DLSS_QUALITY", "display"}, {"FRAME_GEN", "display"},
@@ -78,7 +79,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"COLOR_GAMMA", "display"},
     {"HDR", "display"}, {"HDR_PEAK_NITS", "display"}, {"HDR_GAME_NITS", "display"}, {"HDR_UI_NITS", "display"},
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"}, {"LINKED_SAVES", "language"}, {"CHEAT_RUPEES", "cheats"}, {"CHEAT_HEALTH", "cheats"},
-    {"CHEAT_BATTERY", "cheats"},
+    {"CHEAT_BATTERY", "cheats"}, {"COOP_60", "frame rate"}, {"COOP_ENEMIES", "display"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"OPERATION_MODE", "language"},
     {"VOLUME", "audio"}, {"MUTE_UNFOCUSED", "audio"}, {"AUDIO_LATENCY", "audio"}, {"AUDIO_CHANNELS", "audio"},
     {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
@@ -122,6 +123,9 @@ static const CfgMeta metas[] = {
     // Screen
     {"FULLSCREEN", "0", "0|1", LIVE}, {"WINDOW_SIZE", "1280x720", NULL, LIVE},
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE},
+    // GitHub #145: whether the graphics driver may take the whole screen for a full-screen window by itself (Windows;
+    // off: VK_EXT_full_screen_exclusive says no, gfx_present.c create_swapchain)
+    {"EXCLUSIVE_FULLSCREEN", "auto", "auto|off", RESTART},
     // the card by its name (vk_card.h); GPU_INDEX, its number up to 0.4.3, is read once more and becomes the name
     {"GPU_NAME", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
@@ -173,7 +177,7 @@ static const CfgMeta metas[] = {
     {"LINKED_SAVES", "1", "0|1", LIVE},   // other games' save data for the data-link bonuses, read when the game asks (fs_host.c)
     // Cheats (GitHub #65): patch sets of recomp/patches-hwaoi196608-display.txt, switched when the game starts
     {"CHEAT_RUPEES", "0", "0|1", RESTART}, {"CHEAT_HEALTH", "0", "0|1", RESTART},
-    {"CHEAT_BATTERY", "0", "0|1", RESTART},
+    {"CHEAT_BATTERY", "0", "0|1", RESTART}, {"COOP_60", "0", "0|1", RESTART}, {"COOP_ENEMIES", "0", "0|1", RESTART},
     // Sound, Controls, Menu
     {"VOLUME", "100", "0..300", LIVE}, {"MUTE_UNFOCUSED", "0", "0|1", LIVE},
     {"AUDIO_LATENCY", "low", "low|normal|high", RESTART},
@@ -543,7 +547,10 @@ int cfg_int(const char *name) {
     return end == v || *end ? (int)default_number(name) : (int)l;
 }
 
-int cfg_bool(const char *name) { return strcmp(cfg_value(name), "0") != 0; }
+int cfg_bool(const char *name) {
+    const char *v = cfg_value(name);   // the menu and the launcher write 0 and 1, people off, false and no too
+    return strcmp(v, "0") && strcasecmp(v, "off") && strcasecmp(v, "false") && strcasecmp(v, "no");
+}
 
 // ---- cfg_save: the file as lines, each with its line ending
 typedef struct { const char *s; size_t n; } Line;   // n includes the '\n' (and '\r') when present

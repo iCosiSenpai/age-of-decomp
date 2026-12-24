@@ -26,7 +26,7 @@ class HwaoiRateTests(unittest.TestCase):
 const int rt_game_version=0;
 uint64_t rt_guest_start_ns;unsigned rt_trace;
 static uint8_t page[4096];static unsigned version=1;static const char *rate="60";
-static int has_step=1,has_ticks=1,rate_on=1,player=0,at60=0;
+static int has_step=1,has_ticks=1,rate_on=1,player=0,at60=0,coop=0;
 static void ticks(float lo,float hi,float fixed){ // the words the scheduler's step and the tick latch read
  float w[3];memcpy(w,page+0x108,sizeof w);assert(w[0]==lo&&w[1]==hi&&w[2]==fixed);
 }
@@ -36,6 +36,7 @@ const char *cfg_get(const char *key){
  return NULL;
 }
 const char *cfg_value(const char *key){const char *v=cfg_get(key);return v?v:"60";}
+int cfg_bool(const char *key){assert(!strcmp(key,"TOTK_COOP_60"));return coop;}
 unsigned cfg_version(void){return version;}
 int rt_patch_set(const char *name){
  if(player)return -1;
@@ -55,7 +56,7 @@ int main(int argc,char **argv){
  if(!strcmp(argv[1],"no_ticks"))has_ticks=0;
  if(!strcmp(argv[1],"step_only"))rate_on=0;
  if(!strcmp(argv[1],"player"))player=1; // a game built before the rate profile was in every game
- if(!strcmp(argv[1],"at60"))at60=1;     // built with it and started at 30 or 60: the sets are off
+ if(!strcmp(argv[1],"at60"))at60=1;     // built with it, and a developer turned the sets off (RATE_UNLOCK=0)
  memset(page,0xa5,sizeof page);frame_step_init();
  if(player||at60){ // 30 or 60; a faster limit waits for a restart, an unknown value plays at 60: nothing stops the game
   assert(!frame_step_native_rate());assert(frame_step_fast_rates()==at60);
@@ -81,6 +82,25 @@ int main(int argc,char **argv){
  // Presents and loading gaps never write a guessed step into another game's
  // patch words. Only the native scheduler's target word and the three tick words are host-controlled.
  now+=1000000000;frame_step_present(now,1);
+ for(unsigned i=0;i<sizeof page;i++)if((i<0xb0||i>=0xb4)&&(i<0x108||i>=0x114))assert(page[i]==0xa5);
+ // COOP_60 (GitHub #140): with two players at 60 an update lasts as long as it took, 1 to 2 ticks; with one player, or
+ // without the choice, it is the game's own interval. At 30 and above 60 the players change nothing.
+ ticks(0,0,1);frame_step_players(2);ticks(0,0,1);frame_step_players(1);
+ coop=1;frame_step_players(1);ticks(0,0,1);frame_step_players(2);ticks(1,2,0);frame_step_players(2);ticks(1,2,0);
+ rate="30";version++;frame_step_cap_ns();ticks(2,2,0);rate="120";version++;frame_step_cap_ns();ticks(0.5f,2,0);
+ rate="60";version++;frame_step_cap_ns();ticks(1,2,0);frame_step_players(1);ticks(0,0,1);
+ // A PC that does not make 60 pictures a second (GitHub #155): the updates follow the clock while it lasts. now: the
+ // display times as the pacer gives them.
+ #define SHOW(n,ms) for(int i=0;i<(n);i++){now+=(uint64_t)((ms)*1e6);frame_step_present(now,1);}
+ coop=0;frame_step_players(1);SHOW(300,16.6667);ticks(0,0,1);
+ for(int i=0;i<20;i++){SHOW(1,25);SHOW(1,8.3334);SHOW(40,16.6667);}ticks(0,0,1);  // late pictures that are made up for
+ SHOW(3,400);ticks(0,0,1);SHOW(100,16.6667);ticks(0,0,1);     // a loading's gaps
+ SHOW(40,25);ticks(1,2,0);                                   // 40 a second
+ SHOW(200,16.6667);ticks(1,2,0);SHOW(100,16.6667);ticks(0,0,1);  // 60 again: for four seconds first
+ SHOW(40,17.3);ticks(1,2,0);SHOW(400,16.8);ticks(1,2,0);SHOW(400,16.6667);ticks(0,0,1); // 58 a second is less than 60
+ SHOW(40,55);ticks(1,2,0);frame_step_players(2);ticks(0,0,1);frame_step_players(1);ticks(1,2,0); // two at the game's own 30
+ rate="30";version++;frame_step_cap_ns();ticks(2,2,0);rate="120";version++;frame_step_cap_ns();ticks(0.5f,2,0);SHOW(50,25);ticks(0.5f,2,0);
+ rate="60";version++;frame_step_cap_ns();SHOW(500,16.6667);ticks(0,0,1);
  for(unsigned i=0;i<sizeof page;i++)if((i<0xb0||i>=0xb4)&&(i<0x108||i>=0x114))assert(page[i]==0xa5);
  puts("native step guard and live rate word passed");return 0;
 }
@@ -147,7 +167,7 @@ int main(void){
                 run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
                 self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
-    def test_rate_sets_follow_the_limit_the_game_starts_with(self):
+    def test_every_game_starts_with_the_rate_sets(self):
         source=r'''
 #include <assert.h>
 #include <stdarg.h>
@@ -166,9 +186,11 @@ static void check(const char *u,const char *l,int on){
  assert(rt_patch_enabled(rt_patch_set("other"))==1);
 }
 int main(void){
- check(NULL,"30",0);check(NULL,"60",0);check(NULL,"90",1);check(NULL,"120",1);check(NULL,"144",0);check(NULL,"",0);check("","120",1);
+ // at every limit: without them a PC that misses 60 plays in slow motion (GitHub #155)
+ check(NULL,"30",1);check(NULL,"60",1);check(NULL,"90",1);check(NULL,"120",1);check(NULL,"144",1);check(NULL,"",1);check("","120",1);
  check("1","60",1);check("1","120",1);check("0","120",0);check("0","60",0);   // a developer's choice wins
- assert(logged==11);puts("rate sets passed");return 0;
+ assert(logged==11);
+ puts("rate sets passed");return 0;
 }
 '''
         with tempfile.TemporaryDirectory(prefix="hwaoi-rate-sets-") as temp:

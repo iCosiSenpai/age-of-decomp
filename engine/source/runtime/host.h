@@ -271,7 +271,9 @@ void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene
 int res_is_16x9(unsigned w, unsigned h);                   // within 1% of 16:9 (the test res_init and romfs.c share)
 int res_wants_wide_overlay(const unsigned out[2]);         // not 16:9 on a game version with the camera aspect patch
 void res_wanted(unsigned out[2]);                          // the output size TOTK_OUTPUT_RES asks for
-void rt_hang_watch_start(void);                            // main.c: reports where the threads are when frames stop
+void rt_hang_watch_start(void);                            // main.c: reports where the threads are when frames stop, or
+                                                           // when the start stands at one step
+void rt_boot_step(const char *what);                       // main.c: the step the start is at now (a constant text)
 void res_auto_size(unsigned out[2]);                       // HWAoI: what OUTPUT_RES=auto gives on this PC
 void res_frame(uint64_t present);                         // the frame number for the code patches; at every present
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
@@ -287,9 +289,11 @@ void *rt_patch_page(void);                                 // the page the patch
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
 void hwaoi_rate_diagnostic_frame(uint64_t frame);            // optional guest clock-consumer attribution
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
+void frame_step_slow_test(void);                           // HWAoI, a test: every update takes TOTK_SLOW_TEST ms longer
 int frame_step_native_rate(void);                          // HWAoI native scheduler-rate profile is enabled
 int frame_step_fast_rates(void);                           // HWAoI: this game was built with it (90 and 120 exist)
 int frame_step_restart_needed(void);                       // HWAoI: the limit set now needs it and the game runs without
+void frame_step_players(int players);                       // two players: COOP_60's updates follow the clock
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before

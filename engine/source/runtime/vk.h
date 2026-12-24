@@ -38,7 +38,8 @@ typedef struct VkCtx {
         has_demote,                         // shaderDemoteToHelperInvocation (Vulkan 1.3; KIL is translated as a demote)
         has_maximal_reconvergence;          // VK_KHR_shader_maximal_reconvergence, on only for CS_TEST_MODE=reconverge
     int has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace on the instance (TOTK_HDR=1 only)
-        has_hdr_metadata;                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata, TOTK_HDR=1 only)
+        has_full_screen_exclusive;          // VK_EXT_full_screen_exclusive (TOTK_EXCLUSIVE_FULLSCREEN=off only)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. TOTK_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -275,7 +276,8 @@ void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes);
     do { if ((rt_trace & RT_TRACE_MEM) && (sp).pool) vk_mem_bound_note((sp).pool, (sp).offset, (n)); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
+// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection, or at a submission's start once an
+// integrated GPU's driver has not taken a pool (vk_mem_mirror_begin). The replay (submitting thread
 // under vk_sync_submit's lock) calls:
 // - VK_MEM_USE at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the pool's
 //   mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its buffer.
@@ -291,11 +293,12 @@ void vk_mem_use(VkMemSpan *sp);
 void vk_mem_pick(VkMemSpan *sp);
 // A pool without a host buffer of its own (vk_memory.c "staged mirror") has none in the span vk_mem_resolve returns:
 // VK_MEM_USE and VK_MEM_PICK put its mirror or its shadow storage there, and leave it NULL only when there was memory for
-// neither (logged): the access is then left out like one to an unbacked address. vk_mem_backed tells such a span from an
+// neither (logged), or for any pool when its command runs again once the pool has gone over to another buffer
+// (partial_refused): the access is then left out like one to an unbacked address. vk_mem_backed tells such a span from an
 // unbacked one before that.
 static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_NULL_HANDLE || sp->pool; }
 // n: the bytes from the span's offset that the binding, copy or fill covers; a partial mirror (GitHub #74) makes them
-// resident, and keeps the imported buffer for the span when it cannot.
+// resident; when it cannot, the whole pool is read from its own buffer for a while.
 #define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_use(&(sp)); } while (0)
 #define VK_MEM_PICK(sp, n) do { if (vk_mirror_on && (sp).pool) (sp).want = (n), vk_mem_pick(&(sp)); } while (0)
 // A read whose length only the GPU knows (an indexed indirect draw's indices); guess: the bytes it likely covers. A
@@ -303,6 +306,9 @@ static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_N
 void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess);
 #define VK_MEM_USE_UNSIZED(sp, guess) do { if (vk_mirror_on && (sp).pool) vk_mem_use_unsized(&(sp), (guess)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
+// The offset in its pool of a span that has one (sp->pool), whichever of the pool's buffers it is on: the parts of an import
+// (GitHub #94) overlap, so the same bytes have two buffers there.
+uint64_t vk_mem_pool_offset(const VkMemSpan *sp);
 // TOTK_WRITE_CENSUS=1 (write_census.h): the storage binding the next vk_mem_gpu_wrote is for; cbuf -1: none.
 typedef struct { uint64_t origin; int32_t cbuf, handle; } VkMemWriter;
 extern VkMemWriter vk_mem_writer;
@@ -346,6 +352,7 @@ VkResult vk_mem_refused(VkResult r);
 int vk_mem_refused_here(void);           // 1 when an allocation of this thread was refused since the last call
 int vk_mem_refused_yet(void);            // the same without forgetting it
 int vk_mem_back_wanted(void);            // one was refused and there is a whole mirror to give back
+int vk_mem_crowded(void);                // the VRAM budget or Windows' commit is nearly used up right now (it asks the driver)
 void vk_mem_give_back(const char *why);  // no recorded command may name a mirror, and the GPU must be done with all that did
 int vk_mem_make_room(void);              // not for the thread that records: 1 when the allocation may be tried again
 void vk_exec_draw_buffer_gone(VkBuffer buf);   // vk_exec_draw.c: the buffer is about to be destroyed
@@ -420,6 +427,7 @@ void vk_astc_release(void);             // vk_device.c, before the device goes: 
 // this is a destruction frontier, not a report that the value was submitted or issued.
 void vk_mem_protect_until(uint64_t timeline_value);
 void vk_mem_collect(void);                         // frees what has completed
+int vk_mem_collect_try(void);                      // the same without waiting for the upload lock: 0 when it is taken
 typedef struct { uint64_t imported_pools, physical_pools, virtual_pools, import_failures, upload_batches; } VkMemStats;
 void vk_mem_stats(VkMemStats *s);
 void vk_mem_shutdown(void);                        // before vk_shutdown: waits idle, frees every memory and texture object
@@ -448,6 +456,7 @@ typedef struct {
     uint8_t fb_usage;              // created with ATTACHMENT_FEEDBACK_LOOP usage (VK_FEEDBACK_LAYOUT, attachable images)
     uint8_t fb_learned;            // a draw sampled it while it was a written attachment of the open pass: its passes
                                    // attach it in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT (vk_exec.c vk_exec_pass_begin)
+    uint64_t drawn;                // the presented frame (gfx_counters.frames + 1) a pass first drew into it; 0: none yet
 } VkTexImage;
 // A sampled view of an image of format `from` may read it as `to`: the pairs the game was seen to ask for (HWAoI scene-23
 // pass 0475/0476 samples sRGB storage as linear; material draws ask the reverse for RGBA8, BC1 RGBA, BC3 and BC7). Each
@@ -478,6 +487,10 @@ VkSampler vk_sampler_by_id_locked(const dpool_ref *pool, int id);
 // on the Switch although the game binds a linear sampler, and MacNativeGames samples it the same way. VK_NULL_HANDLE
 // for an empty slot.
 VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id);
+// The slot's sampler with bias added to the game's own LOD bias, for a scene drawn smaller than an upscaler shows it
+// (vk_temporal_lod_bias); one without mips or with a compare (vk_sampler_takes_bias) as it is.
+VkSampler vk_sampler_biased_by_id_locked(const dpool_ref *pool, int id, float bias);
+int vk_sampler_takes_bias(const samp_par *p);
 uint32_t vk_texture_slots_gen(void);
 // What vk_texture_by_id(id) returns can change only when this does: the slot is registered again, or a texture entry at
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it
@@ -660,6 +673,9 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // GitHub #64's test switches (vk_pipeline.c, chosen in vk_exec_draw.c compute_ready from CS_TEST / CS_TEST_MODE).
 enum { VK_CS_TEST_NOOPT = 1, VK_CS_TEST_RECONVERGE = 2, VK_CS_TEST_SKIP = 4 };
 VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info);
+// info: what a lookup returned without a pipeline. 1: the driver said it had no memory for it and it is made again later
+// (vk_pipeline.c pipe_built); when a whole mirror's memory is on its way for it, the command being replayed runs again.
+int vk_pipeline_no_memory(const VkPipeInfo *info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay

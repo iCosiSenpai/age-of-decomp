@@ -374,17 +374,17 @@ class TemporalMotionGpuTests(unittest.TestCase):
     def test_the_exposure_goes_from_the_bloom_to_dlss(self):
         temporal = (ROOT / "runtime/vk_temporal.c").read_text(encoding="utf-8")
         self.assertIn("t->format == VK_FORMAT_R32_SFLOAT && t->width == 4 && t->height == 1", temporal)
-        self.assertIn("const VkTexImage *e = hdr && exposure_told() ? game_exposure(ex) : NULL;", temporal)
+        self.assertIn("const VkTexImage *e = hdr && (exposure_told() || reactive()) ? game_exposure(ex) : NULL;", temporal)
         # an upscaling mode: the tone-mapped picture, decoded from sRGB by the blit into T.cin, with the exposure 1
         self.assertIn("int decoded = copy && cf == VK_FORMAT_R8G8B8A8_SRGB && exposure_told();", temporal)
-        self.assertIn(".expo = {decoded || (!copy && T.expo_ok) ? T.expo.img : VK_NULL_HANDLE,", temporal)
+        self.assertIn(".expo = {decoded || (!copy && run->expo_ok) ? run->expo.img : VK_NULL_HANDLE,", temporal)
         self.assertIn(".hdr = !copy || decoded,", temporal)
         self.assertIn("pc.expo = ev ? 1 : one ? 2 : 0;", temporal)
-        self.assertIn("mv_pass(ex, zv, sv, ev, !hdr, w, h, T.ux, T.uy);", temporal)
+        self.assertIn("mv_pass(ex, run, zv, sv, ev, !hdr, w, h, run->ux, run->uy);", temporal)
         dlss = (ROOT / "runtime/aod_dlss.cpp").read_text(encoding="utf-8")
         self.assertIn("o.useAutoExposure = expo ? sl::Boolean::eFalse : sl::Boolean::eTrue;", dlss)
         self.assertIn("sl::kBufferTypeExposure", dlss)
-        self.assertIn("|| expo != own_expo) {", dlss)   # the options follow when the texture comes or goes
+        self.assertIn("|| expo != set.expo) {", dlss)   # the options follow when the texture comes or goes
 
 
 if __name__ == "__main__":

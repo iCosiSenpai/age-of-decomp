@@ -113,7 +113,8 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
 ```
 AGENTS.md CLAUDE.md README.md LICENSE THIRD_PARTY_NOTICES.md VERSION .gitignore .gitattributes .githooks/ .claude/
 .github/           CI (ci.yml: launcher + crate on Windows/Linux, content guard, scripts' tests), release.yml (draft
-                   release on v* tags), triage.yml + scripts/triage.js (issue/PR labels, game-file and missing-log notes),
+                   release on v* tags), triage.yml + scripts/triage.js (issue/PR labels, game-file and missing-log notes)
+                   and scripts/lure.js (hides comments that ask players to paste a command, warns once),
                    recomplauncher.yml (daily schema check + guide-change issue from packaging/recomplauncher-guide.txt),
                    codeql.yml, stale.yml (needs-info only), dependabot.yml, FUNDING.yml (the Sponsor button)
 apps/launcher/     Tauri 2 launcher (pnpm). src/ = Svelte 5 UI (settings catalogue: src/lib/settings/catalog.json),
@@ -157,114 +158,10 @@ The engine is ours and lives in `engine/source/` (`engine/ORIGIN.md`: imported f
 5. `tools/build_xlate_hwaoi.py` applies its patches with `git apply` to plain folders: it sets
    `GIT_CEILING_DIRECTORIES` so that git does not take the paths from this repository's top.
 
-What we added to the engine before and after the import, with the switches a developer may need: Linux x86-64 build in
-`compiler/backend.py`; SDL HIDAPI hints for every supported pad; the menu on a synthetic Vulkan scene
-(`tests/menu_preview*`, no game needed); the menu redesign "Seal of the Imprisoned" (`runtime/ui/`, Inter + Cinzel
-embedded) in English, Italian, Russian and Simplified Chinese (`MENU_LANG`); Age of Decomp's name in everything a player
-reads; the integrated Windows Bluetooth input (`runtime/aod_nintendo.c` + `apps/nintendo-bridge`); controller button
-images and each maker's button names; foreground-only input; volume up to 300 %, mute in the background, audio latency,
-the silent sample clock without an audio device; 30, 60 and, experimental, 90 and 120 FPS for players (every game is built with the rate profile; its patch sets are on when the game starts at 90 or 120: `patches.c`, `frame_rate.c`, `recomp/patches-hwaoi196608-rate.txt`); the setup step's shader preparation (`compiler/backend.py prepare_shaders`: `hwaoi --prepare-shaders` on the shader-answers.bin / shader-programs.bin the game recorded in play, kept across builds; a first build has none); compute pipelines and stage libraries that take the driver 250 ms or more named in the log wherever they are built (`vk_pipeline.c build_slow`; a dispatch's own wait: `cs_slow`; GitHub #83, #85) and `TOTK_PIPELINE_COLD=1`, which gives every shader module an unused constant new to the process so the driver compiles it as on a player's first start after an update (`runtime/spirv_cold.h`, `tests/hwaoi/test_spirv_cold.py`; with `--prepare-shaders` it times every prepared variant, and pipeline-cache.bin is left alone); two guesses prefetched for a compute program at its registration, all buffers and typed (slots 0 and 1 unsigned buffers, 2 a 3D texture, 29 a signed buffer), the second only when the first translation read a slot where they differ, and two shaders per code in the alternate table (`vk_exec_program_registered`, `gfx_shader.c` `alt_put` / `alt_get` / `also_needed`, `tests/hwaoi/test_prefetch_variants.py`; GitHub #83, #85); a shader met for the first time without a stop (RecompLauncher report 171357, GitHub #129): the stages of programs a command list binds for the first time go to the translators when its recording ends, with the vertex formats, targets and textures the list gives them (`runtime/vk_ahead.c`: `vk_ahead_new` at nvnCommandBufferBindProgram, `vk_ahead_recording` at EndRecording; `gfx_shader_ahead`, behind what draws ask for and before the guesses: `XQ_DEMAND`, `XQ_AHEAD`, `XQ_GUESS`), then their stage libraries (`gfx_shader_ahead_ready`) or their compute pipeline, before the other compute pipelines, which are built the largest first (`csp_next`); `xlate_prefetch = 0` or `XLATE_AHEAD=0` off. The shaders real play is known to use are made while the title loads: `runtime/vk_known.c` knows them by a hash of
-what the game registers (`vk_known_list.h`, 830 stages in 1,408 uses: numbers and state only, no game code), with the
-answers their translation asked for, so also a compute program that fits neither guess is right (`KNOWN_SHADERS=0` off).
-The list is made by `tools/known_shaders.py --map <KNOWN_MAP files> --build <build folders>` from what the game records
-beside its executable in play: add to it after playing something new, and after a change of the translator's input hash
-start it again with `--fresh` (`tests/hwaoi/test_known_shaders.py`). A prepared shader also serves answers that differ only in name (`types_agree`; when none fits the log names the slots: "was prepared with other answers"), and those it was made with are what is recorded as met. A translator the game waits for runs at normal priority (`svc_raise`, `plat_child_priority`), up to three are started and warmed at boot (`gfx_shader_ready_start`), and a thread of its own writes a translation's cache files (`files_queue`; the exit gives it 3 s, `gfx_shader_files_flush`): eight disk waits a shader. The scene's size is that of the largest colour target with a depth target as large (the 2048x2048 shadow map took its place at 1080p and 1440p), and a new pass at a quarter of it or more shares the 250 ms of waiting a frame (`runtime/vk_oneshot.h`). `tests/hwaoi/test_shader_first_use.py`, `test_recorded_draws_ahead.py`, `test_oneshot_passes.py`; automatic builds with all processors but one in eight (`tools/hostmem.py build_threads`, used by `recomp/gen.py` and `tools/build_game.py`; the memory checks still lower it) below normal priority (the setup's job object in `prepare.rs`, `nice 10` on Linux), and generated units of 4 MiB or more compiled with LLVM's loop rotation, machine sinking and block placement turned down (`build_game.py LARGE_UNIT_FLAGS`: 1.0.3's main_0163.c is one cold game function of 100,473 lines, 278 s at plain -O1, 107 s so); the Ampere lowering's additions for GitHub #13 (`runtime/third_party/eglantine/.../ampere/lower_to_maxwell.h`, each marked "Age of Decomp": the warp state save 0xf55 / write 0xf56 around quad shuffles, F2F from a constant or a uniform register, .NDV on FSWZADD and on a general TEX, MOV with a quad lane mask through the lane id; `tests/hwaoi_ampere_lowering.cpp`; a census of all 101,235 NVN 2 stages of the game's G2S packs through the lowering takes 22 s: `plan&activity/research/tools/shader-census/`); keyboard and mouse defaults for a PC (`input_map.c DEFAULT_KEYS`, mirrored in the launcher's `controls.ts`: left button Y, right button X, Space B, Left Shift and Z ZL, middle button and C the right stick's click); the character wheel's arrow discs redrawn as keys (`hud_prompts.c G_ARROWS`); the rumble rows' preview (`input_rumble_preview`, the launcher's `rumblePreview`); the motion row greyed without a gyro; a GPU QUADS indirect record left unconverted is logged and drawn as nothing instead of rt_fatal (`vk_quad.c block_done`, GitHub #16); the GPU pool's VRAM mirror weighed against Windows' commit with the page files' growth room (`plat_commit_growth_mb`, GitHub #15: device-local memory is charged to the commit 1:1) and the player's choice `memory = auto|mirror|import` (catalogue "Memory for the game's graphics data"); a pool whose whole mirror does not fit (the game's 4.6 GiB pool on a 6 GB card, GitHub #74) gets a partial mirror instead, a sparse buffer with device-local pages of at least 64 KiB (RADV's are 4 KiB) bound where VK_MEM_USE / VK_MEM_PICK say an access reads or writes (both take its size), unbound least recently used when the VRAM room is full (what is left over is bound anyway: a submission never mixes the mirror and the imported buffer for one pool, but where a page cannot be allocated or for the indices of an indexed indirect draw that lie in no NVNbuffer, `vk_mem_use_unsized`, which read the imported buffer unless the GPU wrote into the mirror there in that submission); an access that names no length (an indexed indirect draw's indices, a storage or vertex buffer bound with size 0) ends with the live NVNbuffer its address lies in (`nvn_live_bufs.h`, fed by nvnBufferInitialize / Finalize, `nvn_buffer_reach`: the game makes one of exact size for every buffer in its 4.6 GiB pool, about 16,000 in a battle), no longer with the pool or with arguments the GPU has not written yet (GitHub #102, AUDIT A-137; `tests/hwaoi/test_buffer_reach.py`), the binds sent before each part by `vk_mem_sparse_flush` (`vk_memory.c` "partial mirror"; `TOTK_PARTIAL_MIRROR=0` off, `TOTK_PARTIAL_MB` the room, `TOTK_MIRROR_MAX_MB=4000` simulates a 6 GB card, `TOTK_VERIFY_RANGE=<lo>-<hi>` makes `TOTK_MEMORY=verify` compare one range at every submission; `tests/hwaoi/test_partial_mirror.py`); a CPU-visible pool whose host import the driver refuses (the game's 4.6 GiB pool on an RX 6800 XT with 8 GB of RAM and on an Arc B580, GitHub #93) gets the shadow storage of Linux's shadow mode instead of no GPU buffer, and the shadow bookkeeping runs for it alone (`vk_pool_init`, `shadow_any`); with a device-local mirror such a pool, and in shadow mode (Linux) every CPU-visible one, has no shadow at all ("staged mirror", GitHub #99: on Linux the 4.6 GiB pool was three times in memory): the pool waits without a buffer until its first GPU use (`PoolRec.staged` ST_WAIT; `vk_mem_resolve` then gives a span with a pool and no buffer, `vk_mem_backed`, and VK_MEM_USE / VK_MEM_PICK fill it in, so code tests `.buffer` only after them), then the pages the write watch names go into the mirror through transient host memory of 8 MiB chunks (`staged_up`; more than 64 MiB at once, while loading, through one chunk in upload batches, `staged_bulk`), the GPU's writes come back the same way and the submission's first completion callback copies them into guest memory (`stage_done`), and a pool that gets no mirror, or a partial one that cannot hold an access, gets its shadow storage then (`shadow_late`); `TOTK_STAGED_MIRROR=0` = a shadow at once, as up to 0.4.3; on an integrated GPU without imports (a Steam Deck) Automatic now uses mirrors too, partial ones for pools of 64 MiB or more (`UMA_PARTIAL`, GitHub #92: its GPU took 51 to 113 ms a frame reading the shadow and 17 to 30 ms with a partial mirror); `TOTK_SHADOW=1` gives Windows Linux's layout, with `TOTK_MEMORY_CLASS=uma` a Steam Deck's; a shadow is synced from the submission's write-watch snapshots like a mirror, so idle regions freeze (`shadow_sync_pool`), and a copy into a shadow or a staged mirror leaves out the GPU writes of earlier parts alone, not those of the part it is made for (`spend_part`, `vk_mem_part_sent`: the CPU's bytes there were lost up to 0.4.3); a staged mirror's write-back puts only the bytes that differ into guest memory and stamps only their pages (`bring_changed`; the texture cache still hears of the whole range, in a table of its own that the mirror's syncs do not read, `gpu_told`: over 99 % of what came back in a battle was unchanged, the game's append lists of 4 to 8 MiB, and all of it went up again), with `TOTK_WRITE_CENSUS=1` logging per shader what it marks as written and what differs (`write_census.h`); the translator's written flag is right and stays (`tests/hwaoi/test_storage_written_flag.py`); `tests/hwaoi/test_staged_mirror.py`, `test_shadow_sync.py`; a shadow is one host-visible allocation whose mapping must be writable to its end (`plat_mem_writable`: on an RTX 5070 Ti with 621.47 a 5306 MiB mapping of cached system memory had only 4314 to 4794 MiB writable, uncached all of it), made again in each other host-visible memory type when it is not (`shadow_single`), and a shadow over `shadow_chunk` (1 GiB) is first tried as 1 GiB chunks bound to a sparse buffer (`shadow_chunked`: NVIDIA's sparse buffers take device-local memory only, so it falls back there to one allocation); `TOTK_IMPORT_REFUSE_MB=<n>` or `<lo>-<hi>` refuses every pool of n MiB or more (or in [lo, hi) MiB) on any card, `TOTK_SHADOW_DEVICE=1` prefers video memory the CPU can map for it (`tests/hwaoi/test_import_refused.py`; measured on the PC with its 5306 MiB pool refused, under the pool's device-local mirror: the right picture at 60 fps, about 4 MiB a frame copied in and as much written back; an uncached shadow is read back with SSE4.1 streaming loads, `copy_from_wc` after Mesa's util_streaming_load_memcpy: with plain loads that read-back took 12 ms a frame, 41 fps); a pool larger than the device's largest allocation (maxMemoryAllocationSize: 4 GiB less 2 MiB on NVIDIA's drivers up to 590, no limit from 595, as 621.47 on the RTX 5070 Ti here; 2 GiB on AMD's for Windows: 0.4.3 ignored that and gave Radeon cards a whole mirror again, and an RX 6750 XT's driver cut the game's budget and then refused every allocation, GitHub #71) is imported in parts of at most that size, one every half part, so that an access of up to half a part lies in one, or, where those halves leave the card less than 768 MiB of the system memory it may use or the driver refuses one, with 256 MiB in common, and not at all where even those leave less (`import_pool`, `import_layout`: a pool in halves counts nearly twice, 7,727 MiB for 4,655 at AMD's 2 GiB, of 8,153 on a PC with 16 GB; `TOTK_HOST_BUDGET=<MiB>` gives the imports that much, as such a PC), and gets a partial mirror instead of one allocation over the limit (`mirror_create`): `vk_mem_resolve` gives the part an address picks (`import_part`, its offsets its own), the mirror's copies are cut where the part changes (`copy_parts`), and a span on a part goes back to pool offsets on the mirror (`import_span`, `on_mirror`; GitHub #94 and #26: a GTX 1070 Ti and a GTX 1060 lost the device with the game's pool imported whole, and NVIDIA's and Khronos' forums report its drivers of that limit keeping a host import over 4 GiB modulo 4 GiB; `TOTK_IMPORT_PART_MB=<n>` takes n MiB for the limit, 0 none; `tests/hwaoi/test_import_parts.py`), and the copies into the mirrors before a part of a submission have GPU breadcrumbs of their own (VK_CRUMB_MIRROR); a whole mirror has to leave 3 GiB of the VRAM budget (`whole_fits`: 8 GB cards get a partial one) and is given back, a partial one in its place, when the budget or Windows' commit is nearly used up for a second (`whole_crowded`) or an allocation is refused (`vk_mem_refused`, which every allocation made in play passes its result to): the replay does it between two commands and runs the refused one once more (`vk_exec.c give_back`; a draw or dispatch is left out before it is recorded the first time, `vk_exec_leave_out`, and a texture whose upload was put off is not a checked one, `tests/hwaoi/test_refused_command.py`), another thread through `vk_mem_make_room`; `TOTK_ALLOC_REFUSE=<MiB>@<frame>` refuses every allocation from that frame on while more than that is allocated, `TOTK_VRAM_BUDGET=<MiB>@<frame>` cuts the budget (`tests/hwaoi/test_mirror_give_back.py`); VMA's blocks are 256 MiB on AMD's own driver whatever `SMALL_MEMORY_POOLS` says; Streamline's repeated messages limited and the DLSS history mask sent only with `TOTK_DLSS_MASK` (Streamline 2.14 cannot describe R8_UNORM: four errors a frame); colour profiles chosen outside the
-game (`runtime/color_presets.h`, with OLED); the menu's Restart (exit code from `AOD_RESTART_EXIT`,
-`TOTK_MENU_TEST_SET=<frame>:RESTART=1` in tests); `RENDER_SCALE=game` = the game's own 1600x900 path (elsewhere the scene is as large as
-the output, and a menu's 3D picture is then read through its sRGB view, main+1c98b68 in set `hwaoi_display`, GitHub #98); NVIDIA DLSS and
-DLAA through Streamline on the temporal path (`TEMPORAL=dlss`, `DLSS_QUALITY`; `runtime/vk_dlss.c`, `aod_dlss.cpp`, MIT
-headers in `runtime/third_party/streamline/`; the signed Streamline DLLs in `<exe>/streamline`, the player's
-`nvngx_dlss.dll` there, in `<exe>/ngx` or at `TOTK_DLSS_NGX`; never ship nvngx; on the linear picture DLSS gets the game's
-own exposure, GitHub #128: `vk_temporal.c game_exposure`, `TOTK_DLSS_EXPOSURE=auto` without); NVIDIA DLSS frame generation up to
-6x with Reflex through the same Streamline (`FRAME_GEN=off|2..6`, with or without an upscaler; the swapchain and the
-present are Streamline's then, each game frame has a number for its token, depth and motion vectors come from the
-temporal path, the player's `nvngx_dlssg.dll` is found like the DLSS file or at `TOTK_FRAME_GEN_NGX`; frames are
-generated only while the game's window is in front, so a test brings it there; `TOTK_DLSS_LOG=verbose` logs what DLSS-G
-does every two seconds; never ship `NvLowLatencyVk.dll`, NVIDIA's SDK licence); `OUTPUT_RES=auto` (the screen's size
-when the graphics card has the memory, `runtime/resolution.c`); the swapchain made again when the window changed size
-while it was created (`gfx_present.c`); the game window's own icon; Intel's pipeline cache copied only between
-pipeline builds; a fault outside the executable reported with module and frames (exit 71) and a report of every
-thread when frames stop, with who holds and who waits for each virtual core first (`TOTK_HANG_SECONDS`,
-`TOTK_HANG_TEST=<frame>`); no job of ours makes the game wait in play: idle recording copies are packed without a
-lock held and a ring of them is given back on the reclaim thread (`nvn_api_cmd.c pack_one`, `garbage_free`,
-`nvn_reclaim.c`, `tests/hwaoi/test_copy_pack_lock.py`), and the state of the game's pages comes from a table in
-`platform/win32.c` as on Linux, never from VirtualQuery, which walks the whole run of equal pages, 10 ms a GiB
-(`plat_mem_state`, `plat_mem_readable`, `tests/hwaoi/test_mem_state.py`); to find such a wait: `TOTK_PROFILE=<path>` with
-`TOTK_PROFILE_SLOW=25`, one dump of every thread's stacks per slow picture; a rebuild from a moved NUP that is the same
-copy; other games' save data answered for the data-link bonuses (`linked_saves`); the account of the profile
-folder's only save taken when `account.uid` is missing or names an account without one (`runtime/save_identity.c`,
-`ov_system.c` `load_uid`); the frame rate overlay under the
-game's corner label; the Controls page's connected devices and the device in use (`runtime/input.c` `input_pads`,
-`runtime/ui/menu.cpp` `devices_rows`, and its row for `BUTTON_PROMPTS`); every button where a Switch controller has it
-on every maker's pad (`PAD_LAYOUT=auto`, `input_pad_layout_pick`; `xbox` = A at the bottom: the game shows positions
-in its combo list, dots and skill wheel, so only the first makes the button drawn the one to press); the menus'
-confirm on the bottom button of a pad of another maker than Nintendo (`CONFIRM_BUTTON=auto|bottom|right`; patch set
-`hwaoi_confirm`: the game's button check main+141debc answers its confirm action 9 with back's row 10 and the other
-way, and its button guide main+15d52c0 swaps the ^00 / ^01 icons except under the battle labels (set `hwaoi_guide`: the
-icon code read through the menus' or the battle's table, `ov_input.c guide_icons`, which also shows moved battle
-buttons in the battle's hints), the map's
-cursor hints main+18eaa1c take icon ^01 and the controls panels' "button of an action" main+155c6ac swaps 9 and 10 too;
-`input.c input_confirm_bottom` switches it at every controller read; `plan&activity/research/confirm-back.md`); battle
-buttons of their own (`BATTLE_A|B|X|Y|L|R|ZL|ZR`, GitHub #20: patch set `hwaoi_battle` at main+141dfa4 reads a battle
-row's pad button, groups 0x2d and 0x2f of table #46, through 32 bytes at page +0x200 that `ov_input.c battle_table`
-writes; `input.c input_battle_button` is the one reading of those keys, and `hud_prompts.c plan_battle` draws a moved
-button's picture on the battle-only sheets, the HUD's and the skill wheel's; the glyph set keeps its own); the infinite rupees cheat (`CHEAT_RUPEES`, GitHub #65: set `aod_cheat_rupees` leaves out the store of the 9 inlined rupee spends, `str w9, [x8, #8]` after a clamp to 9,999,999; the 6 adds stay); the infinite health cheat (`CHEAT_HEALTH`, GitHub #65: set `aod_cheat_health` makes the health setter main+11c59a0 store the maximum (+0x54 of the unit's 0x74-byte entry) at +0x4c for a unit a player controls and, at its other exit, for a kind of 3 or less in the team's list, w10, chosen without flags; enemies are kind 4); the infinite battery cheat (`CHEAT_BATTERY`, GitHub #65: set `aod_cheat_battery` makes the device cost function main+11c9c90 store max(new, the battery it read into s1) at main+11c9e94, the battery a f32 per player at +0xfc of a battle object, 300 a cell); the camera speed (`CAMERA_SPEED` 60..300 %, GitHub #19: patch
-set `hwaoi_camera_speed` multiplies the turn rate the battle cameras give their stick readers main+1e9d320 / 1e9d700
-by the float at page +0x220, `ov_input.c camera_rate`; the stick itself is not scaled); the game's own
-button pictures drawn again for the device in use and its
-bindings (`runtime/hud_prompts.c`: the game's three textures with button pictures, each known by its SHA-256 (its
-glyph set, the battle HUD's sheet, the skill wheel's sheet, whose letters are colour in the wheel's discs), are redrawn when
-`vk_texture.c` uploads them and again when the device, a binding or `BUTTON_PROMPTS=auto|xbox|playstation|nintendo|game`
-changes; the tutorials' 1024x512 screenshots with button discs in them too, 159 pictures by SHA-256 with 625 discs and
-plain letters and 50 dark ZL / ZR badges (found from three of them, `badges.py`) in `runtime/hud_prompts_shots.h`, made by the TUTORIAL-SHOTS research tools from the player's dump
-(`plan&activity/research/tools/tutorial-shots/`), painted over in colour and their BC3 colour blocks encoded again; our own drawings and Roboto Medium only; `tests/hwaoi/test_hud_prompts.py` draws them without the game, and
-`TOTK_TEST_PAD=0,0,0,0` gives a real start a gamepad (`TEST_PAD=` empty: the keyboard); the rules are in `docs/CONTROLLERS.md`); the 2D layer above
-1080p (`recomp/patches-hwaoi196608-display.txt`, set `hwaoi_ui_canvas`: the game's 2D recorder gets its quads,
-rectangles and lines scaled by the output's height over 1080 (sets `hwaoi_ui_quads`, `hwaoi_ui_shapes`), and the text
-texture the menus share is laid out at the canvas's own scale (set `hwaoi_ui_text`, GitHub #23: main+b2cedc / b2cee4);
-`docs/hwaoi/ui-canvas-notes.md`); a picture made between each two of a 30 fps movie (`MOVIE_SMOOTH=1`, GitHub #36: `runtime/movie_smooth.c`, block matching
-both ways on the processor, handed over by `ov_movie.c`; `tests/hwaoi/test_movie_smooth.py`; measure a change by leaving
-out every second picture of a real movie and making it again); 21:9 and 32:9 game resolutions (2560x1080, 3440x1440,
-3840x1600, 5120x2160, 5120x1440; GitHub
-#8: the canvas is 1080 high and of the output's shape, `hwaoi_display_canvas`, the map's quads move right by
-`hwaoi_display_quad_offset` at page +0xc0, the HUD stays in the 16:9 middle unless `HUD_POSITION=edges`: set `hwaoi_hud_edges` at main+affe80, where a pane's
-matrix is built (main+affbc0), moves the battle screen root's parts (a NULL_root with 59 children) and the minimap's frames by side, dx at page
-+0x700 from `resolution.c res_hud_live`, GitHub #44; the presented window's three textures,
-3840x2160 in the game, are as wide as a wider output, `hwaoi_display_window` at page +0x90, read where the graphics
-system's descriptor gets its largest window, main+6fd25c, 6fd974 and 19eb054);
-what the game culls with on a wider picture (set `hwaoi_wide_cull`, GitHub #103 and #85: its scene view has a constant 16:9
-aspect, so the six calls that build its frustum through main+952c44 get the view's matrix with clip x times page +0x740),
-the menus' render-target panes parked left of a 16:9 screen moved out of the wider one (`hwaoi_wide_parked`, GitHub #104:
-class vtable main+2762370, at main+affe84, page +0x750) and the fade's pane as wide as the canvas (`hwaoi_wide_fade`,
-main+affc9c, page +0x770), the world map's frame at the wider picture's edges (`hwaoi_wide_frame`, GitHub #104: panes known
-by their name hashes, moved at main+affe8c and widened at main+affca0, page +0x780), in the same set the bars and the
-shade of the preparations before a battle and the shade behind the map's lists (page +0x8c0) and the map left out while a shop's
-or the dispenser's full-screen picture covers it (`hwaoi_wide_cover`: main+b04548 marks the frame, main+afe400 gives the
-map's pane no children, the frame count from `res_frame`), and the bounds between which a marker counts as on the screen
-(`hwaoi_wide_onscreen`, main+160fd1c and main+161056c), all six off at 16:9 (`docs/hwaoi/ui-canvas-notes.md`); the field
-of view (set `fov`, GitHub #21: the factor at page +0x3c times the angle where the frustum reads it, main+2cf234, and in
-the FOV setter, main+2cf474; the camera update's copy for the projection, main+2e74bc, is scaled only for the cameras
-the battle view main+1e98f9c updates (the return address of the update's caller's frame in main+1e99bcc..1e9a330,
-page +0xd8), so the Plus menu's 3D model keeps its size; the units' labels have a projection of their own, scaled at
-main+84acf8 only when the caller's frame returns to the scene view update, page +0xd0; both take {factor, 1.0} at page
-+0xe0); `TOTK_DUMP_TEX` writes
-a block-compressed texture's own bytes as `..._blocks.bin`; `TOTK_SWAPCHAIN_TEST=1` resizes the window while its
-swapchain is made, to check that case in the log; the recorder thread off on AMD's own driver for every card
-generation and an `sfence` before it publishes its progress (`runtime/vk_rec.c`: `VK_RECORDER=auto|0|1`, catalogue
-`vk_recorder`; the fence is MKW Recomp's pull request #281, the default DKB Recomp's; not run on a Radeon here); a GPU
-breadcrumb per draw and per compute dispatch for the report of a lost device (`DRAW_CRUMBS=1`, catalogue `draw_crumbs`;
-`runtime/vk_crumbs.c` keeps a note of the last 65536 and the report lists the unfinished ones with their shaders; a
-crumb goes before its command, so one that names N for both codes puts the hang in N or right after it;
-`TOTK_DRAW_CRUMBS_TEST=<frame>` writes that list once, with the count of marked dispatches and the last one's line
-(`DRAW_CRUMBS_TEST=<frame>` to `smoke_game.py`, which adds `HWAOI_`); VK_AMD_buffer_marker is there on NVIDIA's driver too, so it
-runs on this PC); compute modules for AMD's LLPC compiler (RDNA 3 and 4 on Windows, AMDVLK) with each load of a fixed word
-of shared memory behind OpGroupNonUniformBroadcastFirst (`runtime/spirv_shared_uniform.h`, GitHub #81: its LLVM loses a
-condition that rests on one, llvm/llvm-project#215745; `VK_SHARED_UNIFORM=0` off, and never on for an NVIDIA card: one
-program loses the device there); GitHub #64's test switches `CS_TEST=<NVN 2 names as the crumbs print them>` with
-`CS_TEST_MODE=noopt|reconverge|skip` (joined with +): those compute stages' pipelines built again without the driver's
-optimiser or with MaximallyReconvergesKHR (`runtime/spirv_reconverge.h`; VK_KHR_shader_maximal_reconvergence is turned on
-only in that mode), or their dispatches left out (`vk_exec_draw.c compute_ready`, `vk_pipeline_compute_test`). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder
-default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Linux client).
+**What we added to the engine**, with the switches a developer may need, why something is as it is and which test keeps
+it, is in `engine/source/docs/hwaoi/additions.md` (one long list, 25 KB): search it for the file, setting or issue you
+work on before you change it, and add an entry when a change adds a switch, a rule another part relies on or a finding
+that must not be lost. The 2D layer and wide pictures have `engine/source/docs/hwaoi/ui-canvas-notes.md`.
 
 Toolchain (`py tools/engine.py toolchain` → `.cache/toolchain/windows/`; never system-wide, never `C:\msys64`):
 llvm-mingw 20261020, Ninja 1.13.2, Python 3.14.9 (NuGet layout) + `numpy lz4 zstandard capstone`, SDL 3.4.20 mingw
@@ -317,10 +214,15 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   log `<dir>/logs/game-*.log`) and return its exit code (64 = not built, 65 = NUP missing or another file).
   `--game`: where the player's NUP is now; it must have the build's identity and goes to the game as `HWAOI_NUP_PATH`.
   Restart: the game ends with 75 (`game::RESTART_EXIT`, menu Restart, shown only when `AOD_RESTART_EXIT` is set) and
-  the caller starts it again in the same process (not when the window closes on Play without diagnostics).
+  the caller starts it again in the same process. The launcher stays, out of sight if the player wants that, until the
+  game has ended, and shows a card with a sentence per way it ended (`game.rs end_text`); its last line in the game's
+  log has the exit code and the seconds the game ran. Both starts fetch AMD's FSR DLLs first when they are missing
+  (`fsr.rs`, at most 90 s; the list is `vk_ffx_fetch_win.c`'s, a test compares them).
   `RECOMPLAUNCHER_MODE=bigpicture` → fullscreen. A Play that fails writes `<dir>/logs/launch-*.log` (RecompLauncher
   sends the newest .log under the install folder with a report); a game that ends with an error gets its log's end on
-  stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler.
+  stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler, 72 = the graphics driver stopped (`rt_fatal_code`), 73 =
+  another copy of the game has the save folder, 75 = Restart. Each needs a sentence in `game.rs`, `it.ts`, `zh.ts` and
+  `release.py` (`exit_codes`).
 - Paths: data = `AOD_DATA_DIR` > `RECOMPLAUNCHER_DATA` (RecompLauncher's `{data}`) > `data/` next to the exe if
   `portable.txt` > `%LOCALAPPDATA%\AgeOfDecomp`; engine bundle = `AOD_ENGINE_DIR` > `<exe dir>/engine` > repo
   `out/engine/<os>` (development).
@@ -392,7 +294,9 @@ is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide afte
 the folder when it opens it, and the setup moves it aside with the saves before a first build. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
 `{"graphics": "vulkan"}` since 2026-11-23, for a first test: the start program is the launcher's window, so
 RecompLauncher cannot work the API out by itself; with a look that fails here, go back to `allowed: false` + a reason. "Mods" needs a Thunderstore or GameBanana section with one of RecompLauncher's loaders (`nrm`,
-`otr`, `hmm`), and the game has no mod loader of that kind: add no such source just to get the tick.
+`otr`, `hmm`, `folder`). GameBanana has the game (id 26392), but on 2026-12-24 only a save and a ReShade add-on in it,
+nothing for the `mods` folder: look again now and then, `{"stores": {"gamebanana": 26392}, "loader": "folder"}` would do;
+add no source just to get the tick.
 
 ## Controllers
 
@@ -425,14 +329,17 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 ## Testing
 
 - `cargo test` / `cargo clippy --all-targets -- -D warnings` in `crates/aod-nup` and `apps/launcher/src-tauri`;
-  `pnpm check` in `apps/launcher` (svelte-check + i18n: every `tr()` literal and catalogue text needs Italian).
+  `pnpm check` in `apps/launcher` (svelte-check; i18n: every `tr()` literal, every catalogue text and every message of
+  the Rust sources and `compiler/backend.py` that starts with a capital letter needs Italian and Chinese; the state
+  modules' own checks). `src-tauri/tests/setup.rs` runs a whole setup with a stand-in engine.
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
   upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
   `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`) after building the shader
   translator (`engine.py translator`; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
   skipping without it, `aod_toolchain.XLATE`); a GPU test whose fixture cannot create a Vulkan instance there skips
-  and says so (`aod_toolchain.skip_without_vulkan`).
+  and says so (`aod_toolchain.skip_without_vulkan`). The runner also takes the files of `tests/` it names in `OUTSIDE`;
+  the others there are stale or need tools (docs/AUDIT.md, tenth audit).
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go

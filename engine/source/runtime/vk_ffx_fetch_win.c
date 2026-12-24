@@ -54,14 +54,17 @@ static int have(const char *dir, int i) {
 static int download(const char *dir, int i) {
     char dst[PLAT_PATH_MAX + 64], tmp[PLAT_PATH_MAX + 80], hex[65];
     snprintf(dst, sizeof dst, "%s/%s", dir, FILES[i].name);
-    snprintf(tmp, sizeof tmp, "%s.part", dst);
+    // Age of Decomp: a name of this process alone. A game that is restarted while its download runs leaves curl writing
+    // the last one's (drop_parts deletes it once it can).
+    snprintf(tmp, sizeof tmp, "%s.%lu.part", dst, GetCurrentProcessId());
     wchar_t sys[MAX_PATH], cmd[2 * PLAT_PATH_MAX + 512], wtmp[PLAT_PATH_MAX + 80], wurl[256];
     if (!GetSystemDirectoryW(sys, MAX_PATH)) return 0;
     if (!MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, (int)(sizeof wtmp / sizeof wtmp[0]))) return 0;
     char url[256];
     snprintf(url, sizeof url, SDK_RAW "%s", FILES[i].name);
     MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, (int)(sizeof wurl / sizeof wurl[0]));
-    swprintf(cmd, sizeof cmd / sizeof cmd[0], L"\"%ls\\curl.exe\" -fsSL --retry 2 -o \"%ls\" \"%ls\"", sys, wtmp, wurl);
+    swprintf(cmd, sizeof cmd / sizeof cmd[0], L"\"%ls\\curl.exe\" -fsSL --connect-timeout 8 --max-time 280 --retry 2 "
+             L"-o \"%ls\" \"%ls\"", sys, wtmp, wurl);
     STARTUPINFOW si = {.cb = sizeof si};
     PROCESS_INFORMATION pi;
     rt_log("fsr: downloading %s from the FidelityFX SDK repository", FILES[i].name);
@@ -69,7 +72,10 @@ static int download(const char *dir, int i) {
         rt_log("fsr: cannot start curl.exe (error %lu)", GetLastError());
         return 0;
     }
-    WaitForSingleObject(pi.hProcess, 300000);
+    if (WaitForSingleObject(pi.hProcess, 300000) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1);   // else it goes on writing after its file was given up
+        WaitForSingleObject(pi.hProcess, 5000);
+    }
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
@@ -82,13 +88,43 @@ static int download(const char *dir, int i) {
     }
     remove(dst);
     if (rename(tmp, dst)) {
+        rt_log("fsr: %s was downloaded and could not take its place (error %lu)", FILES[i].name, GetLastError());
         remove(tmp);
         return 0;
     }
     return 1;
 }
 
+// What downloads that were cut off left beside the executable. One that curl still writes stays.
+static void drop_parts(const char *dir) {
+    wchar_t w[PLAT_PATH_MAX + 80];
+    if (!MultiByteToWideChar(CP_UTF8, 0, dir, -1, w, PLAT_PATH_MAX)) return;
+    size_t n = wcslen(w);
+    wcscpy(w + n, L"\\amd_fidelityfx_*_vk.dll*.part");
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(w, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (n + 1 + wcslen(f.cFileName) < sizeof w / sizeof w[0]) wcscpy(w + n + 1, f.cFileName), DeleteFileW(w);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+
+// Two threads of a start need the files, the one that makes the device (vk_ffx.c) and the one that sizes the picture
+// (resolution.c): one of them downloads, and the other takes its answer. Before, both wrote one .part file, and the one
+// that failed left FSR off for the run with the scene already drawn small for it.
+static int fetch(void);
 int vk_ffx_fetch_blocking(void) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static int failed;
+    AcquireSRWLockExclusive(&lock);
+    int ok = !failed && fetch();
+    failed = !ok;
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
+}
+
+static int fetch(void) {
     char exe[PLAT_PATH_MAX];
     if (!plat_exe_path(exe, sizeof exe)) return 0;
     char *last = plat_last_sep(exe);
@@ -96,6 +132,7 @@ int vk_ffx_fetch_blocking(void) {
     *last = 0;
     InterlockedExchange(&g_state, VK_FFX_FETCH_RUNNING);
     int ok = 1;
+    drop_parts(exe);
     for (int i = 0; i < 2 && ok; i++)
         if (!have(exe, i)) ok = download(exe, i);
     InterlockedExchange(&g_state, ok ? VK_FFX_FETCH_DONE : VK_FFX_FETCH_FAILED);

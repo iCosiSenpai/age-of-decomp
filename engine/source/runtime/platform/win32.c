@@ -194,8 +194,11 @@ void plat_fiber_unself(void) {
     self_fiber.h = NULL;
 }
 
+static void stack_guarantee(void);
+
 static void WINAPI fiber_start(void *p) {
     PlatFiber *f = p;
+    stack_guarantee();
     f->fn(f->arg);
 }
 
@@ -274,7 +277,25 @@ uint64_t plat_counter(void) {
 uint64_t plat_counter_hz(void) { return qpc_freq(); }
 
 // The default timer tick is 15.6 ms; a 1 ms wait would cost a full tick.
-void plat_timer_1ms(void) { timeBeginPeriod(1); }
+// Windows 11 takes a process' 1 ms timer away while none of its windows can be seen: with the window minimised a wait of
+// 1 ms took 15.5 to 16.2 ms here, and the guest's timed waits are made of those (kernel.c block_inner). It may also give
+// such a process the slower "eco" share of the processor. A mask with its state left 0 refuses both: 1.2 to 1.4 ms again.
+// Windows 10 does not know the first flag and then refuses the call.
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+void plat_timer_1ms(void) {
+    timeBeginPeriod(1);
+    PROCESS_POWER_THROTTLING_STATE s = {.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION};
+    // looked up: the headers show it only to a build for Windows 8 or later, and the tests build this file without that
+    BOOL (WINAPI *set)(HANDLE, int, LPVOID, DWORD) =
+        (BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation");
+    if (set && !set(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s)) {
+        s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        set(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+    }
+}
 
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
@@ -645,6 +666,8 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 
 // Adapted from LAS Recomp runtime/platform/windows.c:40-63 @ da35b83 (MIT, Copyright (c) 2026 Peiikai): GetWriteWatch
 // with the reset flag.
+int plat_mem_watch(void) { return PLAT_WATCH_ON; }
+
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
     if (!max || !n) return 0;
     ULONG_PTR got = (ULONG_PTR)max;
@@ -682,7 +705,8 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
 
 static void (*crash_fn)(const PlatCrash *c);
 
-static const char *crash_what(DWORD code) {
+// The faults of the processor and the memory: in this executable's code nothing takes them.
+static const char *fault_what(DWORD code) {
     return code == EXCEPTION_ACCESS_VIOLATION ? "access violation"
          : code == EXCEPTION_ILLEGAL_INSTRUCTION ? "illegal instruction"
          : code == EXCEPTION_INT_DIVIDE_BY_ZERO ? "integer division by zero"
@@ -691,66 +715,79 @@ static const char *crash_what(DWORD code) {
          : code == EXCEPTION_IN_PAGE_ERROR ? "in-page error" : NULL;
 }
 
-static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
-    DWORD code = ep->ExceptionRecord->ExceptionCode;
-    const char *what = crash_what(code);
-    if (!what) return EXCEPTION_CONTINUE_SEARCH;
-    uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
-    MODULEINFO mi;
-    if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi) ||
-        rip - (uintptr_t)mi.lpBaseOfDll >= mi.SizeOfImage)
-        return EXCEPTION_CONTINUE_SEARCH;   // not our code: leave it to the handler that expects it
-    PlatCrash c = {what, (uint32_t)code, rip, rip - (uintptr_t)mi.lpBaseOfDll, -1, 0};
-    if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
-        c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
-    crash_fn(&c);
-    return EXCEPTION_CONTINUE_SEARCH;
+#define HEAP_CORRUPTION 0xc0000374u   // STATUS_HEAP_CORRUPTION
+static const char *crash_what(DWORD code) {
+    const char *what = fault_what(code);
+    return what ? what
+         : code == HEAP_CORRUPTION ? "heap corruption"
+         : code == EXCEPTION_BREAKPOINT ? "breakpoint"
+         : code == 0xe06d7363u || code == 0x20474343u ? "C++ exception"   // the compiler's own codes: "msc", "GCC "
+         : code == EXCEPTION_INVALID_HANDLE ? "invalid handle"
+         : code == 0xc06d007eu || code == 0xc06d007fu ? "a library or a function in it that is missing"   // delay loading
+         : "unhandled exception";
 }
 
-// A fault outside this executable (a GPU driver, the C runtime, SDL) that no handler of that code takes would end the
-// process with its exception code and no line in the log, as Intel's Vulkan driver did on its first pipeline cache
-// copy. The top-level filter, called only for such an unhandled exception, reports it like the faults above, naming
-// the module, the thread and the frames of this executable that led there (unwound from the fault's context).
-static LPTOP_LEVEL_EXCEPTION_FILTER crash_prev_filter;
+// Room for the crash report on a stack that has overflowed: without it a stack overflow outside this executable ended
+// the process without a word. Not on a small stack, which would lose too much of it (a driver's helper threads).
+static void stack_guarantee(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    ULONG n = 64 << 10;
+    if (VirtualQuery(&n, &mbi, sizeof mbi) &&   // the stack is one reservation, from AllocationBase to StackBase
+        (uintptr_t)((NT_TIB *)NtCurrentTeb())->StackBase - (uintptr_t)mbi.AllocationBase >= (512u << 10))
+        SetThreadStackGuarantee(&n);
+}
 
-static LONG WINAPI crash_unhandled(EXCEPTION_POINTERS *ep) {
+static void crash_brief(const EXCEPTION_POINTERS *ep) {
+    PlatCrash c = {.brief = 1, .code = ep->ExceptionRecord->ExceptionCode, .rip = (uintptr_t)ep->ContextRecord->Rip,
+                   .access = -1};
+    crash_fn(&c);
+}
+
+// The file name of the module at addr into name, its load address into *base.
+static void module_name(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
+    *base = 0;
+    if (!plat_module_of(addr, name, cap, base)) snprintf(name, cap, "an unknown module");
+}
+
+// frames as text, "module+0xoffset < ..." into a buffer of the one report.
+static const char *stack_text(const uintptr_t *frames, int n) {
+    static char text[1600];
+    size_t at = 0;
+    for (int i = 0; i < n && at < sizeof text - 1; i++) {
+        char name[96];
+        uintptr_t base;
+        module_name(frames[i], name, sizeof name, &base);
+        at += (size_t)snprintf(text + at, sizeof text - at, "%s%s+%#llx", i ? " < " : "", name,
+                               (unsigned long long)(frames[i] - base));
+    }
+    return n ? text : NULL;
+}
+
+// The whole report of an exception nothing takes, wherever it was raised: the module, the thread and the frames that
+// led there (unwound from its context).
+static void crash_whole(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
-    const char *what = crash_what(code);
-    MODULEINFO mi;
-    if (!what || !crash_fn || !GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi))
-        return crash_prev_filter ? crash_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
-    uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip, base = (uintptr_t)mi.lpBaseOfDll;
-    PlatCrash c = {what, (uint32_t)code, rip, rip - base, -1, 0};
-    c.base = base;
+    uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip, base = (uintptr_t)GetModuleHandleW(NULL);
+    PlatCrash c = {.what = crash_what(code), .code = code, .rip = rip, .offset = rip - base, .access = -1, .base = base};
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
         c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
     static char module[MAX_PATH * 3], thread[192];
-    HMODULE m = NULL;
-    if (rip - base >= mi.SizeOfImage) {
-        snprintf(module, sizeof module, "an unknown module");
-        wchar_t w[MAX_PATH];
-        DWORD n;
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               (LPCWSTR)rip, &m) && (n = GetModuleFileNameW(m, w, MAX_PATH)) && n < MAX_PATH) {
-            const wchar_t *leaf = w;
-            for (const wchar_t *p = w; *p; p++)
-                if (*p == L'\\' || *p == L'/') leaf = p + 1;
-            if (!WideCharToMultiByte(CP_UTF8, 0, leaf, -1, module, sizeof module, NULL, NULL))
-                snprintf(module, sizeof module, "an unknown module");
-            c.offset = rip - (uintptr_t)m;
-        }
-        c.module = module;
+    MODULEINFO mi;
+    int size = GetModuleInformation(GetCurrentProcess(), (HMODULE)base, &mi, sizeof mi) ? (int)mi.SizeOfImage : 0;
+    if (rip - base >= (uintptr_t)size) {
+        uintptr_t at;
+        module_name(rip, module, sizeof module, &at);
+        c.module = module, c.offset = rip - at;
     }
-    PWSTR desc = NULL;
-    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc && *desc &&
-        WideCharToMultiByte(CP_UTF8, 0, desc, -1, thread, sizeof thread, NULL, NULL))
-        c.thread = thread;
-    if (desc) LocalFree(desc);
-    // The frames in this executable, innermost first: unwound from the fault's context, which a leaf function (no
-    // unwind data) leaves with its return address at rsp.
+    // The frames, innermost first: unwound from the exception's context, which a leaf function (no unwind data) leaves
+    // with its return address at rsp.
+    static uintptr_t all[24];
+    int n = 0;
     CONTEXT ctx = *ep->ContextRecord;
-    for (int depth = 0; depth < 96 && ctx.Rip && c.nframes < (int)(sizeof c.frames / sizeof *c.frames); depth++) {
-        if (ctx.Rip - base < mi.SizeOfImage && ctx.Rip != rip) c.frames[c.nframes++] = ctx.Rip;
+    for (int depth = 0; depth < 96 && ctx.Rip; depth++) {
+        if (n < (int)(sizeof all / sizeof *all)) all[n++] = (uintptr_t)ctx.Rip;
+        if (ctx.Rip - base < (uintptr_t)size && ctx.Rip != rip && c.nframes < (int)(sizeof c.frames / sizeof *c.frames))
+            c.frames[c.nframes++] = ctx.Rip;
         DWORD64 image = 0;
         PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(ctx.Rip, &image, NULL);
         if (fe) {
@@ -763,18 +800,100 @@ static LONG WINAPI crash_unhandled(EXCEPTION_POINTERS *ep) {
             break;
         }
     }
+    c.stack = stack_text(all, n);
+    PWSTR desc = NULL;   // from the heap: not when that is what broke
+    if (code != HEAP_CORRUPTION && SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc && *desc &&
+        WideCharToMultiByte(CP_UTF8, 0, desc, -1, thread, sizeof thread, NULL, NULL))
+        c.thread = thread;
+    if (desc) LocalFree(desc);
     crash_fn(&c);   // ends the process (71)
+}
+
+// Registered last. A fault in this executable's code is reported at once; one in another module may be that module's
+// own business (it goes on to the handlers there, and to crash_unhandled when none takes it). A broken heap never is:
+// Windows ends the process without asking the top-level filter.
+static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const char *what = fault_what(code);
+    if (code == HEAP_CORRUPTION) {
+        crash_brief(ep);
+        crash_whole(ep);
+    }
+    if (!what) return EXCEPTION_CONTINUE_SEARCH;
+    uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
+    MODULEINFO mi;
+    if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi) ||
+        rip - (uintptr_t)mi.lpBaseOfDll >= mi.SizeOfImage)
+        return EXCEPTION_CONTINUE_SEARCH;   // not our code: leave it to the handler that expects it
+    crash_brief(ep);
+    PlatCrash c = {.what = what, .code = code, .rip = rip, .offset = rip - (uintptr_t)mi.lpBaseOfDll, .access = -1};
+    if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
+        c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
+    crash_fn(&c);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// An exception that no handler takes, in whatever module (a GPU driver, the C runtime, SDL, an overlay), would end the
+// process with its code and no line in the log, as Intel's Vulkan driver did on its first pipeline cache copy. The
+// top-level filter is called only for such a one. Another module can put its own in its place: plat_crash_keep.
+static LPTOP_LEVEL_EXCEPTION_FILTER crash_prev_filter;
+
+static LONG WINAPI crash_unhandled(EXCEPTION_POINTERS *ep) {
+    if (!crash_fn) return crash_prev_filter ? crash_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+    crash_brief(ep);
+    crash_whole(ep);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void plat_crash_keep(void) {
+    LPTOP_LEVEL_EXCEPTION_FILTER other = crash_fn ? SetUnhandledExceptionFilter(crash_unhandled) : NULL;
+    if (other && other != crash_unhandled) crash_prev_filter = other;
+}
+
+// Called by the loader on every thread that starts, whoever started it, and when the process ends in an orderly way.
+// The second never happens to a running game (plat_exit is TerminateProcess) unless a library calls exit or
+// ExitProcess: the game was gone then with that library's code and no line in the log. The other threads are gone
+// already.
+static volatile LONG exit_watched;
+void plat_crash_watch_exit(void) { exit_watched = 1; }
+
+static void NTAPI on_thread(PVOID image, DWORD why, PVOID reserved) {
+    (void)image, (void)reserved;
+    if (why == DLL_THREAD_ATTACH) stack_guarantee();
+    if (why != DLL_PROCESS_DETACH || !exit_watched || !crash_fn) return;
+    void *f[32];
+    uintptr_t frames[32];
+    USHORT n = RtlCaptureStackBackTrace(1, 32, f, NULL);
+    PlatCrash c = {.what = "a library ended the process (exit)", .access = -1, .alone = 1, .base = plat_exe_base()};
+    static char module[96];
+    for (USHORT i = 0; i < n; i++) {
+        frames[i] = (uintptr_t)f[i];
+        if (c.module) continue;   // who called it: the first module that is not Windows' own
+        uintptr_t base;
+        module_name(frames[i], module, sizeof module, &base);
+        if (!_stricmp(module, "ntdll.dll") || !_stricmp(module, "kernel32.dll") || !_stricmp(module, "KERNELBASE.dll") ||
+            !_stricmp(module, "ucrtbase.dll") || !_stricmp(module, "msvcrt.dll"))
+            continue;
+        c.module = module, c.rip = frames[i], c.offset = frames[i] - base;
+    }
+    c.stack = stack_text(frames, n);
+    c.outside = !c.module;   // Windows' own thread: Ctrl+C, Ctrl+Break, the console closed
+    crash_fn(&c);
+}
+__attribute__((section(".CRT$XLE"), used)) static const PIMAGE_TLS_CALLBACK on_thread_entry = on_thread;   // the loader's
+                                                                                          // list: .CRT$XLA to .CRT$XLZ
+
 // abort() and an invalid parameter to a C runtime function raise no exception: the C runtime ends the process with
 // 0xc0000409 after calling the SIGABRT or invalid-parameter handler. The report names the host frames in this
-// executable; the innermost is the caller of abort (assert) or of the C runtime function. Skipped frames: this function
-// and the handler that called it.
+// executable; the innermost is the caller of abort (assert) or of the C runtime function, or of the library that called
+// it (stack). Skipped frames: this function and the handler that called it.
 __attribute__((noinline)) static void crash_from_runtime(const char *what, uint32_t code) {
-    PlatCrash c = {what, code, 0, 0, -1, 0};
+    PlatCrash c = {.what = what, .code = code, .access = -1};
     void *f[62];
+    uintptr_t all[24];
     USHORT n = RtlCaptureStackBackTrace(2, 62, f, NULL);
+    for (USHORT i = 0; i < n && i < 24; i++) all[i] = (uintptr_t)f[i];
+    c.stack = stack_text(all, n < 24 ? n : 24);
     MODULEINFO mi;
     if (GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi)) {
         uintptr_t base = (uintptr_t)mi.lpBaseOfDll;
@@ -796,7 +915,7 @@ static void invalid_parameter(const wchar_t *expr, const wchar_t *func, const wc
 // While a thread is suspended nothing here may take a lock it could hold (the heap's, the C runtime's): only its
 // context is read and its stack unwound, into memory that exists already. Names and the callback come after it runs
 // again.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
@@ -807,7 +926,7 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE,
                               te.th32ThreadID);
         if (!h) continue;
-        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
         static CONTEXT ctx;
         memset(&t, 0, sizeof t);
         t.id = te.th32ThreadID;
@@ -846,8 +965,23 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
     return n;
 }
 
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables, and each could suspend the other for ever. So one after the other. One that ends in a crash never gives it
+// back: after 5 s the other goes without. The crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
+    return n;
+}
+
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     crash_fn = fn;
+    stack_guarantee();   // this thread started before on_thread could see it
     AddVectoredExceptionHandler(0, crash_veh);
     crash_prev_filter = SetUnhandledExceptionFilter(crash_unhandled);
     signal(SIGABRT, abort_signal);
@@ -910,6 +1044,53 @@ void plat_exit(int code) {
     fflush(NULL);
     TerminateProcess(GetCurrentProcess(), (UINT)code);
     ExitProcess((UINT)code);   // not reached
+}
+
+void plat_exit_now(int code) {
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    ExitProcess((UINT)code);   // not reached
+}
+
+void plat_stderr_write(const char *p, size_t n) {
+    DWORD put;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), p, (DWORD)n, &put, NULL);
+}
+
+// A mutex named after the folder's place on its volume, however its path is written: Windows gives it up when its
+// process is gone. "Global": also between two users of one PC.
+int plat_folder_claim(const char *path) {
+    wchar_t w[WPATH], name[80];
+    static HANDLE mutex;
+    if (!mutex) {
+        if (!widen(path, w, WPATH)) return -1;
+        HANDLE dir = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        BY_HANDLE_FILE_INFORMATION i;
+        int ok = dir != INVALID_HANDLE_VALUE && GetFileInformationByHandle(dir, &i);
+        if (dir != INVALID_HANDLE_VALUE) CloseHandle(dir);
+        if (!ok || !(i.nFileIndexHigh | i.nFileIndexLow)) return -1;   // a server that does not number its folders
+        swprintf(name, 80, L"Global\\AgeOfDecomp-%08lx-%08lx%08lx", i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow);
+        mutex = CreateMutexW(NULL, FALSE, name);
+        if (!mutex) return GetLastError() == ERROR_ACCESS_DENIED ? 0 : -1;   // denied: another user's
+    }
+    DWORD r = WaitForSingleObject(mutex, 0);
+    return r == WAIT_OBJECT_0 || r == WAIT_ABANDONED ? 1 : r == WAIT_TIMEOUT ? 0 : -1;
+}
+
+static DWORD WINAPI message_main(void *arg) {
+    wchar_t **w = arg;
+    MessageBoxW(NULL, w[1], w[0], MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+    return 0;
+}
+
+void plat_message(const char *title, const char *text, unsigned seconds) {
+    static wchar_t t[128], b[1024];
+    static wchar_t *both[] = {t, b};
+    if (!widen(title, t, 128) || !widen(text, b, 1024)) return;
+    HANDLE h = CreateThread(NULL, 0, message_main, both, 0, NULL);
+    if (!h) return;
+    WaitForSingleObject(h, seconds * 1000);
+    CloseHandle(h);
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
@@ -999,6 +1180,8 @@ int plat_random(void *out, size_t n) {
     return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 
+static __thread DWORD fs_last;   // plat_fs_why
+
 // FILE_FLAG_OVERLAPPED handles: a read names its offset, and each thread waits on an event of its own, so concurrent
 // reads on one handle do not share the file pointer or the event.
 PlatFile *plat_file_open(const char *path) {
@@ -1033,6 +1216,7 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         if (GetOverlappedResult((HANDLE)f, &ov, &got, TRUE)) return got;
         e = GetLastError();
     }
+    if (e != ERROR_HANDLE_EOF) fs_last = e;
     return e == ERROR_HANDLE_EOF ? 0 : e == ERROR_NOACCESS ? -2 : -1;
 }
 
@@ -1054,13 +1238,28 @@ const void *plat_file_map(PlatFile *f) {
 }
 
 static int fs_err(DWORD e) {
+    fs_last = e;
     switch (e) {
     case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_DIRECTORY: return PLAT_FS_NOT_FOUND;
     case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return PLAT_FS_EXISTS;
     case ERROR_DIR_NOT_EMPTY: return PLAT_FS_NOT_EMPTY;
     case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return PLAT_FS_BUSY;
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_DISK_QUOTA_EXCEEDED: return PLAT_FS_FULL;
     default: return PLAT_FS_ERROR;
     }
+}
+
+int plat_fs_why(char *out, size_t cap) {
+    wchar_t w[256];
+    DWORD e = fs_last, how = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    DWORD n = FormatMessageW(how, NULL, e, MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), w, 256, NULL);
+    if (!n) n = FormatMessageW(how, NULL, e, 0, w, 256, NULL);   // a Windows without English texts: its own language
+    while (n && (w[n - 1] == L'\n' || w[n - 1] == L'\r' || w[n - 1] == L' ')) n--;
+    char text[768];
+    int k = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, text, sizeof text - 1, NULL, NULL);
+    text[k > 0 ? k : 0] = 0;
+    snprintf(out, cap, "%s (%lu)", *text ? text : "error", e);
+    return fs_err(e);
 }
 
 int plat_fs_space(const char *path, uint64_t *total, uint64_t *available) {
@@ -1083,19 +1282,19 @@ int plat_fs_kind(const char *path) {
 
 int plat_fs_mkdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateDirectoryW(w, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_rmdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return RemoveDirectoryW(w) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_unlink(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
         SetFileAttributesW(w, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
@@ -1104,13 +1303,13 @@ int plat_fs_unlink(const char *path) {
 
 int plat_fs_rename(const char *from, const char *to, int durable) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return MoveFileExW(a, b, durable ? MOVEFILE_WRITE_THROUGH : 0) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_link(const char *existing, const char *path) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateHardLinkW(b, a, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
@@ -1226,7 +1425,7 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
 
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
     wchar_t wd[WPATH], pat[WPATH + 4];
-    if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(dir, wd, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     swprintf(pat, WPATH + 4, L"%ls\\*", wd);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -1246,16 +1445,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
 
 static PlatFile *fs_open(const char *path, DWORD access, DWORD share, DWORD how, int *err) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) {
-        if (err) *err = PLAT_FS_ERROR;
-        return NULL;
-    }
-    HANDLE h = CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        if (err) *err = fs_err(GetLastError());
-        return NULL;
-    }
-    return (PlatFile *)h;
+    int ok = widen(path, w, WPATH);
+    HANDLE h = ok ? CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL)
+                  : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) return (PlatFile *)h;
+    int e = fs_err(ok ? GetLastError() : ERROR_FILENAME_EXCED_RANGE);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
 }
 
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
@@ -1273,6 +1469,7 @@ int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off)
     DWORD put = 0;
     if (WriteFile((HANDLE)f, buf, n, &put, &ov)) return put;
     if (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult((HANDLE)f, &ov, &put, TRUE)) return put;
+    fs_last = GetLastError();
     return -1;
 }
 
@@ -1282,7 +1479,11 @@ int plat_file_set_size(PlatFile *f, uint64_t size) {
                                                                                       : fs_err(GetLastError());
 }
 
-int plat_file_fsync(PlatFile *f) { return FlushFileBuffers((HANDLE)f) != 0; }
+int plat_file_fsync(PlatFile *f) {
+    if (FlushFileBuffers((HANDLE)f)) return 1;
+    fs_last = GetLastError();
+    return 0;
+}
 
 int plat_temp_dir(char *out, size_t cap) {
     wchar_t w[MAX_PATH + 1];
@@ -1734,9 +1935,8 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     }
     SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-    HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in_r, .hStdOutput = out_w,
-                       .hStdError = nul != INVALID_HANDLE_VALUE ? nul : out_w};
+                       .hStdError = out_w};
     PROCESS_INFORMATION pi;
     // Below normal: the shader translators work through a new scene's backlog on cores the game leaves idle, and
     // never take the CPU from its threads.
@@ -1744,7 +1944,6 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     DWORD e = GetLastError();
     CloseHandle(in_r);
     CloseHandle(out_w);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     ReleaseSRWLockExclusive(&spawn);
     if (!ok) {
         CloseHandle(in_w), CloseHandle(out_r);
@@ -1769,6 +1968,26 @@ void plat_child_stop(PlatChild *c) {
     TerminateProcess(c->proc, 1);
     CloseHandle(c->proc);
     free(c);
+}
+
+void plat_child_kill(PlatChild *c) { TerminateProcess(c->proc, 1); }   // its ends of the pipes go with it
+
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
+    DWORD e = 0;
+    if (WaitForSingleObject(c->proc, ms) != WAIT_OBJECT_0 || !GetExitCodeProcess(c->proc, &e)) return 0;
+    *code = e;
+    return 1;
+}
+
+uint64_t plat_child_work(PlatChild *c) {
+    FILETIME made, ended, kernel = {0}, user = {0};
+    PROCESS_MEMORY_COUNTERS pm = {.cb = sizeof pm};
+    IO_COUNTERS io = {0};
+    GetProcessTimes(c->proc, &made, &ended, &kernel, &user);
+    K32GetProcessMemoryInfo(c->proc, &pm, sizeof pm);
+    GetProcessIoCounters(c->proc, &io);
+    return ((uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime) +
+           pm.PageFaultCount + io.ReadOperationCount + io.WriteOperationCount + io.OtherOperationCount;
 }
 
 void plat_child_priority(PlatChild *c, int prio) {

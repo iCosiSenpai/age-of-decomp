@@ -233,6 +233,29 @@ static CbRes *cb_res(VkExec *ex) {
     return cur;
 }
 
+// The command being recorded needs something there was no memory for, and nothing took its place: it must not be recorded
+// (left_out). Up to 0.4.5 the game ended there, also when a whole mirror could have been given back.
+static int no_memory;
+
+// A command left out for good, for what there was no memory for: when it runs again (vk_exec.c give_back) it is none.
+static void left_out_note(const char *what) {
+    if (vk_exec_leave_out()) return;
+    static uint64_t n;
+    vk_exec_frame.left_memory++;
+    if (++n <= 8 || !(n & (n - 1)))
+        rt_log("vk: no memory for %s: the command that needs it is left out (%llu so far)", what, (unsigned long long)n);
+}
+
+// Right before a draw or dispatch is recorded: 1 when it must not be.
+static inline int left_out(VkExec *ex) {
+    if (__builtin_expect(!no_memory, 1)) return vk_exec_leave_out();
+    no_memory = 0;
+    vk_exec_draw_new_cb();   // what is remembered as bound names what was never made
+    ex->dirty = VK_EXEC_DIRTY_ALL;
+    left_out_note("what a draw or a dispatch binds");
+    return 1;
+}
+
 // No memory for a new chunk, and the command that needs it cannot be put off: one of a submission the GPU finishes.
 static int chunk_back(Chunk *c, uint64_t n) {
     if (n != CHUNK_BYTES || !vk_sync_fence_wait(vk_sync_issued(), 5000000000ull)) return 0;
@@ -241,6 +264,22 @@ static int chunk_back(Chunk *c, uint64_t n) {
     if (ok) *c = spare_chunk[--nspare_chunk], c->used = 0;
     plat_mutex_unlock(&spare_lock);
     return ok;
+}
+
+static VkBuffer zero_buffer(void);
+
+// Room for the caller's bytes when there is no chunk: the zero buffer stands for it, and the command is left out.
+static uint8_t *scratch_none(uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
+    static uint8_t *sink;
+    static uint64_t have;
+    if (size > have) {
+        free(sink);
+        if (!(sink = malloc(size))) rt_fatal("vk: out of memory");
+        have = size;
+    }
+    no_memory = 1;
+    *buf = zero_buffer(), *off = 0;
+    return sink;
 }
 
 static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
@@ -276,7 +315,7 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
         int before = vk_mem_refused_here();
         VkResult res = vk_mem_refused(vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &c->buf, &c->alloc, &info));
         if (res == VK_SUCCESS) c->map = info.pMappedData, c->size = n, c->used = 0;
-        else if (!chunk_back(c, n)) rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
+        else if (!chunk_back(c, n)) return scratch_none(size, buf, off);
         vk_mem_refused_here();   // the command has its chunk: only what it was refused before makes it run again
         if (before) vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
         r->nchunks++;
@@ -330,7 +369,7 @@ int vk_exec_reset_indirect(VkExec *ex, uint64_t list_addr, uint32_t descriptor_b
     if (!nvn_indirect_reset_list(list_addr, descriptor_bytes, first, count, &list)) return 0;
     uint64_t *pointers = malloc(list.bytes);
     if (!pointers) rt_fatal("vk: out of memory reading an indirect-reset pointer list");
-    if (!vk_exec_read_buffer(ex, list.begin, list.bytes, pointers) ||
+    if (vk_exec_read_buffer(ex, list.begin, list.bytes, pointers) <= 0 ||
         !nvn_indirect_reset_targets(&list, pointers, reset_mapped, NULL)) {
         free(pointers);
         return 0;
@@ -339,6 +378,7 @@ int vk_exec_reset_indirect(VkExec *ex, uint64_t list_addr, uint32_t descriptor_b
     VkDeviceSize source_offset;
     static const uint32_t record[5] = {0, 1, 0, 0, 0};
     memcpy(scratch(ex, sizeof record, &source, &source_offset), record, sizeof record);
+    if (no_memory) return free(pointers), no_memory = 0;
     CbRes *resources = cb_res(ex);
     Chunk *chunk = &resources->chunks[resources->nchunks - 1];
     if (vmaFlushAllocation(vk_ctx()->vma, chunk->alloc, source_offset, sizeof record) != VK_SUCCESS)
@@ -897,8 +937,11 @@ static VkImageView rgba8_compare_view(VkExec *ex, const VkTexImage *img, const v
         entry = calloc(1, sizeof *entry);
         if (!entry) rt_fatal("vk: out of memory for RGBA8 comparison conversion");
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL)) != VK_SUCCESS)
-            rt_fatal("vk: D16 comparison image creation failed");
+        if (vk_mem_refused(vmaCreateImage(c->vma, &ci, &ai, &entry->pub.image, &entry->allocation, NULL)) != VK_SUCCESS) {
+            free(entry);
+            no_memory = 1;
+            return VK_NULL_HANDLE;
+        }
         entry->pub.format = ci.format, entry->pub.type = ci.imageType, entry->pub.view_type = img->view_type;
         entry->pub.width = img->width, entry->pub.height = img->height;
         entry->pub.depth = entry->pub.levels = entry->pub.samples = 1;
@@ -907,7 +950,15 @@ static VkImageView rgba8_compare_view(VkExec *ex, const VkTexImage *img, const v
         memcpy(entry->rgba, rgba, (size_t)count * 4);
         VkCommandBuffer cb = vk_upload_begin();
         VkBuffer buffer;
-        memcpy(vk_staging(count * sizeof *depth, &buffer, NULL), depth, count * sizeof *depth);
+        void *staging = vk_staging_try(count * sizeof *depth, &buffer, NULL);
+        if (!staging) {
+            vk_upload_end();
+            vmaDestroyImage(c->vma, entry->pub.image, entry->allocation);   // no command names it yet
+            free(entry);
+            no_memory = 1;
+            return VK_NULL_HANDLE;
+        }
+        memcpy(staging, depth, count * sizeof *depth);
         VkImageMemoryBarrier2 bar = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
             .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
             .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1319,6 +1370,8 @@ static int nvn_stage_of(int gfx_stage) {
            gfx_stage == GFX_STAGE_GS ? NVN_STAGE_GS : gfx_stage == GFX_STAGE_CS ? NVN_STAGE_CS : -1;
 }
 
+static VkBuffer zero_buffer(void) { return Z.zbuf; }
+
 static VkDescriptorBufferInfo zero_info(uint64_t max) {
     return (VkDescriptorBufferInfo){Z.zbuf, 0, max < ZERO_BYTES ? max : ZERO_BYTES};
 }
@@ -1575,6 +1628,7 @@ static VkDescriptorBufferInfo hwaoi_scene_sharpness_copy(VkExec *ex, const VkDes
         rt_fatal("scene sharpness: invalid RCAS uniform copy scope or range");
     VkDescriptorBufferInfo destination = {.range = source->range};
     (void)scratch(ex, source->range, &destination.buffer, &destination.offset);
+    if (no_memory) return *source;   // the dispatch is left out
     if (!destination.buffer || (destination.offset & 3) || destination.offset > UINT64_MAX - destination.range ||
         (destination.buffer == source->buffer && destination.offset < source->offset + source->range &&
          source->offset < destination.offset + destination.range))
@@ -2174,9 +2228,27 @@ static struct {
     uint32_t gen, epoch, sgen;
     uint16_t type;
     uint8_t separate, valid;
+    float lod;                      // the upscaled scene's bias it was made with (samples_with_bias), 0: none
     VkImage image;
     VkDescriptorImageInfo out;
 } TD[TD_N];
+
+// Age of Decomp: with DLSS or FSR below the output size the graphics card picks each texture's level for the small
+// picture, and the upscaler never got the detail the output could show. The scene's draws add vk_temporal_lod_bias to
+// the game's own LOD bias then, in their fragment stage and for 2D textures: a cube is the surroundings' light, whose
+// level the game's shader picks by the surface's roughness.
+static int g_tjit;                       // (below) VK_TEMPORAL_LOD: the draw being recorded is one of those
+static int lod_stage;                    // bind_resources: the binding is of the fragment stage
+static int samples_with_bias(const GfxShaderRes *r) {
+    if (__builtin_expect(!(g_tjit & VK_TEMPORAL_LOD), 1) || !lod_stage) return 0;
+    VkImageViewType vt = res_view_type(r->type);
+    return vt == VK_IMAGE_VIEW_TYPE_2D || vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+}
+
+float vk_exec_lod_bias(const GfxShaderRes *r, int stage, const samp_par *s) {
+    lod_stage = stage == NVN_STAGE_FS;
+    return samples_with_bias(r) && vk_sampler_takes_bias(s) ? vk_temporal_lod_bias() : 0;
+}
 
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
                             VkDescriptorImageInfo *out) {
@@ -2185,8 +2257,10 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     VkImage image;
     if (!h || storage || !td_on) return tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
-    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
-    if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
+    float lod = samples_with_bias(r) ? vk_temporal_lod_bias() : 0;   // a slot of its own: shadows and scene alternate
+    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51 ^ (lod ? TD_N / 2 : 0)];
+    if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->lod == lod &&
+        m->sgen == sg &&
         slot_still(ex, &m->gen, m->tok, h, gen)) {
         if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
             vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), NULL, NULL);
@@ -2207,7 +2281,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     uint64_t tok = token_of(ex, h);   // before the lookup
     tex_info_full(ex, r, h, storage, separate, out, &image);
     *m = (typeof(*m)){.context = descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .image = image, .out = *out};
+                      .separate = (uint8_t)separate, .valid = 1, .lod = lod, .image = image, .out = *out};
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
@@ -2231,7 +2305,9 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
             int sid = (int)(h >> 20 & 0xfff);
             int point = img && (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && !(r->type & 0x400) &&
                         vk_exec_view_aspect(img, &v, hv) != VK_IMAGE_ASPECT_STENCIL_BIT;
-            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid) : vk_sampler_by_id_locked(&ex->samp_pool, sid);
+            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid)
+                   : samples_with_bias(r) ? vk_sampler_biased_by_id_locked(&ex->samp_pool, sid, vk_temporal_lod_bias())
+                                          : vk_sampler_by_id_locked(&ex->samp_pool, sid);
         }
     }
     VkImageView raw = view;
@@ -2413,8 +2489,8 @@ static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage,
     if (source && source->format == VK_FORMAT_R8G8B8A8_UNORM) {
         samp_par sampler;
         int has_sampler = vk_sampler_params_locked(&ex->samp_pool, (int)(h >> 20 & 0xfff), &sampler);
-        out->imageView = rgba8_compare_view(ex, source, &registered_view, has_view, r->type, has_sampler ? &sampler : NULL);
-        out->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkImageView view = rgba8_compare_view(ex, source, &registered_view, has_view, r->type, has_sampler ? &sampler : NULL);
+        if (view) out->imageView = view, out->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         return;
     }
     if (!twin_dispatch) return;
@@ -2426,6 +2502,16 @@ static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage,
     if (v) out->imageView = v, out->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 }
 
+// No memory for a new descriptor pool: one of a submission the GPU finishes, as chunk_back.
+static VkDescriptorPool pool_back(void) {
+    if (!vk_sync_fence_wait(vk_sync_issued(), 5000000000ull)) return VK_NULL_HANDLE;
+    plat_mutex_lock(&spare_lock);
+    VkDescriptorPool pool = nspare_pool ? spare_pool[--nspare_pool] : VK_NULL_HANDLE;
+    plat_mutex_unlock(&spare_lock);
+    return pool;
+}
+
+// VK_NULL_HANDLE (no_memory) when there is none.
 static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
     CbRes *r = cb_res(ex);
     VkCtx *c = vk_ctx();
@@ -2435,9 +2521,7 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
                                               .descriptorPool = r->pools[r->npools - 1], .descriptorSetCount = 1,
                                               .pSetLayouts = &layout};
             VkDescriptorSet set;
-            VkResult res = vkAllocateDescriptorSets(c->device, &ai, &set);
-            if (res == VK_SUCCESS) return set;
-            if (res != VK_ERROR_OUT_OF_POOL_MEMORY && res != VK_ERROR_FRAGMENTED_POOL) rt_fatal("vk: descriptor set allocation failed (%d)", (int)res);
+            if (vk_mem_refused(vkAllocateDescriptorSets(c->device, &ai, &set)) == VK_SUCCESS) return set;
         }
         static const VkDescriptorPoolSize sizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},
@@ -2451,10 +2535,15 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
         plat_mutex_lock(&spare_lock);
         if (nspare_pool) pool = spare_pool[--nspare_pool];
         plat_mutex_unlock(&spare_lock);
-        if (!pool && vkCreateDescriptorPool(c->device, &pi, NULL, &pool) != VK_SUCCESS) rt_fatal("vk: descriptor pool failed");
+        if (!pool) {
+            int before = vk_mem_refused_here();
+            if (vk_mem_refused(vkCreateDescriptorPool(c->device, &pi, NULL, &pool)) != VK_SUCCESS && !(pool = pool_back())) break;
+            vk_mem_refused_here();   // the command has its pool, as in scratch
+            if (before) vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+        }
         r->pools[r->npools++] = pool;
     }
-    rt_fatal("vk: descriptor set allocation failed twice");
+    no_memory = 1;
     return VK_NULL_HANDLE;
 }
 
@@ -2547,7 +2636,7 @@ static int push_skip_on(void) {   // TOTK_PUSH_SKIP=0: every graphics draw pushe
 // - the info (bindings, layouts), the program and its serial (the compiler-constant range of UBO slot 1);
 // - vk_texture_slots_gen, vk_texture_epoch (a slot's image, view and once-per-submit storage check), vk_sampler_gen;
 // - vk_mem_gen (buffer and offset of a span, mirror creation and per-submission sync);
-// - the images in the feedback layout (the sampled layout);
+// - the images in the feedback layout (the sampled layout), and the LOD bias the scene's textures take;
 // - per binding: the support inputs, c0's storage table and base instance, the bound uniform and storage ranges, the
 //   texture and image handles (RsList; compared only when a bind op ran since the last draw, bind_gen);
 // - storage buffer addresses read from user uniform blocks (RsList.p, ubo_ptr): compared on every draw, since the
@@ -2648,7 +2737,13 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT(ex->samp_pool.addr);
     PUT(ex->samp_pool.count);
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
-    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl);
+    PUT((uint64_t)vk_sampler_gen() << 32 | !!(g_tjit & VK_TEMPORAL_LOD) << 16 | (uint32_t)ex->nfbl);
+    if (g_tjit & VK_TEMPORAL_LOD) {   // its value too: a scene of another size has another one
+        float bias = vk_temporal_lod_bias();
+        uint32_t bits;
+        memcpy(&bits, &bias, 4);
+        PUT(bits);
+    }
     PUT(vk_mem_gen() + vk_usnap_gen());   // both only grow
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
     if (l->sup) {
@@ -2786,6 +2881,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                 }
             } else {
                 kind = 1;
+                lod_stage = st == NVN_STAGE_FS;
                 vk_texture_lock();   // tex_info looks up with the texture lock held
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
@@ -2809,6 +2905,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         }
         nd += cnt;
     }
+    if (__builtin_expect(no_memory, 0)) return (void)(RS.rec = 0);   // left_out follows
     // Set 1's first descriptor is noted when the loop reaches its first binding. A set 1 without bindings (a fragment
     // stage with no resources) starts at the end instead, so set 0's byte count (d0[1] - d0[0]) covers its descriptors.
     // Left at 0, it pushed set 0's template with 0 bytes copied into the recording, and the driver read the
@@ -2833,6 +2930,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         if (s && i1 == i0) {               // no fragment stage: set 1 is empty and unused
             if (set1_first) {              // bound only to drop the layer's push set (comment above)
                 VkDescriptorSet set = alloc_set(ex, info->set_layout1);
+                if (!set) return (void)(RS.rec = 0);
                 vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, 1, 1, &set, 0, NULL);
                 B.ds_bound[1] = set, B.ds_pushed[1] = 0;
                 RS.cmds++;
@@ -2855,13 +2953,14 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
             }
         } else if (!gfx || s > 1) {
             VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
+            if (!set) return (void)(RS.rec = 0);
             write_set(info, s, set, ds, w, i0, i1);
             vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
             VkDescriptorSet set = B.ds_last[s];
             if (!set || B.ds_last_layout[s] != sl || DS.n[s] != dbytes || MX_NE(DS.sig[s], ds, dbytes)) {
-                set = alloc_set(ex, sl);
+                if (!(set = alloc_set(ex, sl))) return (void)(RS.rec = 0);
                 write_set(info, s, set, ds, w, i0, i1);
                 B.ds_last[s] = set, B.ds_last_layout[s] = sl, DS.n[s] = dbytes;
                 MX_CPY(DS.sig[s], ds, dbytes);
@@ -2912,7 +3011,7 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     if (!k) B.st_valid = 0;
 }
 
-static int g_tjit, g_tjit_prev;         // the draw being recorded takes the temporal jitter (vk_temporal_draw)
+static int g_tjit, g_tjit_prev;         // what vk_temporal_draw said of the draw being recorded: VK_TEMPORAL_*
 
 static void record_fixed(VkExec *ex) {
     VkCommandBuffer cb = ex->cb;
@@ -2923,7 +3022,7 @@ static void record_fixed(VkExec *ex) {
         if (ex->has_vp) x = ex->vp[0][0], y = ex->vp[0][1], w = ex->vp[0][2], h = ex->vp[0][3];
         if (w < 1) w = 1;
         if (h < 1) h = 1;
-        if (g_tjit) vk_temporal_viewport(&x, &y);
+        if (g_tjit & VK_TEMPORAL_JITTER) vk_temporal_viewport(&x, &y);
         VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
         vkCmdSetViewportWithCount(cb, 1, &v);
         ex->recorded++;
@@ -3285,6 +3384,8 @@ static void dispatch_crumb(VkExec *ex, const int32_t *groups) {
     rec_crumb(ex->cb, VK_CRUMB_DISPATCH, vk_crumbs_draw(&n));
 }
 
+static int os_fresh;                     // the draw being prepared: vk_exec_targets_recent said -1
+
 // A one-shot pass that looks like a camera view: a colour and a depth target of 640x360 or a quarter of the scene's size
 // or more (vk_oneshot.h). The Sync Strike's
 // cut-in draws into a new 1600x900 colour + depth pair, and on its first frame each of its draws waited in turn for its
@@ -3294,6 +3395,7 @@ static void dispatch_crumb(VkExec *ex, const int32_t *groups) {
 // second frame on). 0: no budget, every one-shot draw waits as before. Volumes, LUTs and shadow layers (no colour or no
 // depth target, or smaller) wait as before: skipped, they would stay empty for the session.
 static int oneshot_scene(const VkExec *ex) {
+    if (os_fresh) return 1;              // up to 0.4.5 its draws were left out without a wait: none of 30 s now
     if (!ex->depth.image || !vk_exec_scene_view(ex->pass_w, ex->pass_h)) return 0;
     for (int i = 0; i < 8; i++)
         if (ex->color[i].image) return 1;
@@ -3407,8 +3509,12 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame.
     int oneshot = -1, skip = pipe_skip_mode();   // -1: not looked up
     if (vs_wait || fs_wait || gs_wait) {
-        if (!(oneshot = !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
-        if (!oneshot_wait_ms(ex)) return oneshot_skip_note(ex), perf_count(PERF_CNT_SHADER_SKIP), 0;   // budget spent
+        int recent = vk_exec_targets_recent(ex, skip >= 1);
+        oneshot = recent <= 0, os_fresh = recent < 0;
+        if (!oneshot)
+            return vk_exec_frame.left_wait++, perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
+        if (!oneshot_wait_ms(ex))
+            return vk_exec_frame.left_wait++, oneshot_skip_note(ex), perf_count(PERF_CNT_SHADER_SKIP), 0;   // budget spent
         perf_count(PERF_CNT_ONESHOT_WAIT);
         uint64_t s0 = kern_now_ns();
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
@@ -3417,7 +3523,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         oneshot_spent(ex, kern_now_ns() - s0);
     }
     if (light_quad_fault_skip(ex, vs, fs)) return 0;
-    if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return 0;
+    if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return vk_exec_frame.left_shader++, 0;
     if (!geometry_feedback_safe(ex, vs, gs)) return 0;
     g_tjit = vk_temporal_draw(ex, fs, count);   // may run FSR here (the pass is ended and begun again)
     uint64_t fb_restarts = vk_exec_frame.fb_restarts;   // for the draw crumb: did feedback_prepare restart the pass
@@ -3470,7 +3576,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             if (pending && !wait_ms) oneshot_skip_note(ex);
         }
         why = oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
+        int recent = pending && oneshot < 0 ? vk_exec_targets_recent(ex, skip >= 1) : 1;
+        if (recent <= 0) {
+            os_fresh = recent < 0;
             perf_count(PERF_CNT_ONESHOT_WAIT);
             why = "one-shot";
             uint32_t ms = oneshot_wait_ms(ex);
@@ -3496,8 +3604,12 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
                (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, waited / 1e6, why,
                pending ? ", skipped after all" : "", count, ex->pass_w, ex->pass_h, tg);
     }
-    if (pending) return 0;   // a background worker is building it: the draw is skipped until it is ready
-    if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+    if (pending) return vk_exec_frame.left_wait++, 0;   // a background worker is building it: the draw is skipped until it is ready
+    if (!p || !info) {
+        if (vk_pipeline_no_memory(info)) return vk_exec_left_memory(), 0;
+        return vk_exec_frame.left_pipe++,
+               warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+    }
     draw_storage_writes = pipeline_storage_writes(info);
     uint32_t cache_streams = 0;
     if (RT_TARGET_HWAOI && !want_gs && !draw_storage_writes && vk_vertex_cache_active()) {
@@ -3526,7 +3638,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (fbl & ex->fb_dirty) feedback_barrier(ex), crumb_after |= VK_DRAW_AFTER_FB_BARRIER;
     feedback_written(ex, &s);
     bind_vertex_buffers(ex);
-    if (vk_exec_leave_out()) return 0;
+    if (left_out(ex)) return 0;
     if (vk_dump_armed) vk_dump_draw(ex, &s, p, info);
     vk_exec_oq_draw(ex);
     if (indirect_batch_on()) ex->pass_storage_writes |= pipeline_storage_writes(info);
@@ -3550,12 +3662,15 @@ static void note_work(const VkExec *ex, int kind, uint64_t work) {
     vk_sync_note(kind, a, b, work);
 }
 
-static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
+// 0: no memory for them, the draw is left out.
+static int bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
     VkBuffer b;
     VkDeviceSize o;
     MX_CPY(scratch(ex, bytes, &b, &o), data, bytes);
+    if (no_memory) return left_out(ex), 0;
     vkCmdBindIndexBuffer(ex->cb, b, o, type);
     ex->recorded++;
+    return 1;
 }
 
 // The Bananza reset vertex program loses stores through pointers loaded from a list. Match both locally confirmed
@@ -3585,7 +3700,6 @@ static void op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
     if (indirect_reset_draw(ex, d)) return;
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return;
-    vk_exec_frame.draws++;
     uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1, first = (uint32_t)d->first, n = (uint32_t)d->count;
     if (d->prim == NVN_DRAW_PRIMITIVE_QUADS && n >= 4) {   // quads become two triangles each
         uint32_t q = n / 4;
@@ -3595,20 +3709,23 @@ static void op_draw(VkExec *ex, const p_draw *d) {
             uint32_t v = first + 4 * i, k[6] = {0, 1, 2, 0, 2, 3};
             for (int j = 0; j < 6; j++) ix[6 * i + j] = v + k[j];
         }
-        bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
+        int bound = bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
         free(ix);
+        if (!bound) return;
         vkCmdDrawIndexed(ex->cb, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
     } else if (d->prim == NVN_DRAW_PRIMITIVE_LINE_LOOP && n >= 2) {   // a strip that returns to its first vertex
         uint32_t *ix = malloc(sizeof *ix * (n + 1));
         if (!ix) rt_fatal("vk: out of memory");
         for (uint32_t i = 0; i < n; i++) ix[i] = first + i;
         ix[n] = first;
-        bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
+        int bound = bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
         free(ix);
+        if (!bound) return;
         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
     } else {
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
     }
+    vk_exec_frame.draws++;
     ex->recorded++;
     note_work(ex, 0, (uint64_t)n * inst);
 }
@@ -3638,10 +3755,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return;
-    vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
-    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
+    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return vk_exec_left_memory(), warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
     if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
@@ -3652,13 +3768,14 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
             uint8_t v = ((const uint8_t *)(uintptr_t)d->ibuf)[i];
             ix[i] = restart && v == 0xff ? 0xffff : v;
         }
-        bind_index(ex, ix, sizeof *ix * (size_t)d->count, VK_INDEX_TYPE_UINT16);
+        int bound = bind_index(ex, ix, sizeof *ix * (size_t)d->count, VK_INDEX_TYPE_UINT16);
         free(ix);
+        if (!bound) return;
     } else if (sp.offset % isize[d->itype]) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
         VK_MEM_USE(sp, bytes);
-        if (!sp.buffer) return;
+        if (!sp.buffer) return vk_exec_left_memory();
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
@@ -3666,6 +3783,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
+    vk_exec_frame.draws++;
     ex->recorded++;
     note_work(ex, 0, (uint64_t)d->count * (uint64_t)(d->instances > 0 ? d->instances : 1));
 }
@@ -3694,11 +3812,10 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDEX, "indirect draw with index type %d: skipped", d->itype);
     VkMemSpan ib, ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndexedIndirectCommand), &ip) || ip.offset % 4)
-        return warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
+        return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
     if (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4))
-        return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
+        return vk_exec_left_memory(), warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
-    vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
     // The count is the GPU's, but the indices end with the game's index buffer at the latest. Up to 0.4.3 the count was
     // guessed from the arguments' guest copy alone: 3.7 GB on a 4 GB card (GitHub #102), and on an RX 6750 XT 1.3 to 2
@@ -3706,7 +3823,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     uint64_t reach = nvn_buffer_reach(d->ibuf);
     if (reach && reach <= ib.avail) VK_MEM_USE(ib, reach);
     else VK_MEM_USE_UNSIZED(ib, indirect_index_bytes(d, &ip, &ib));
-    if (!ip.buffer || !ib.buffer) return;
+    if (!ip.buffer || !ib.buffer) return vk_exec_left_memory();
+    vk_exec_frame.draws++;
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     ex->recorded += 2;
@@ -3894,8 +4012,9 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
         if (gpu_quads_draw(ex, d)) return;
         __atomic_fetch_add(&vk_exec_frame.quads_cpu, 1, __ATOMIC_RELAXED);
         VkDrawIndirectCommand a;
-        if (!vk_exec_read_buffer(ex, d->ind, sizeof a, &a))
-            rt_fatal("vk: cannot read GPU-visible array indirect arguments at %#llx", (unsigned long long)d->ind);
+        int got = vk_exec_read_buffer(ex, d->ind, sizeof a, &a);
+        if (got < 0) return left_out_note("the arguments of an indirect draw");
+        if (!got) return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
         uint32_t count = a.vertexCount & ~3u; // incomplete quads emit no primitive
         if (!count || !a.instanceCount) return;
         // The direct adapter is signed and allocates six u32 indices per quad.
@@ -3921,9 +4040,9 @@ static void op_draw_ind(VkExec *ex, const p_draw_ind *d) {
     VkMemSpan ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndirectCommand), &ip) || !vk_mem_backed(&ip) ||
         ip.avail < sizeof(VkDrawIndirectCommand) || (ip.offset & 3) || ip.offset > UINT64_MAX - sizeof(VkDrawIndirectCommand))
-        rt_fatal("vk: array indirect arguments at %#llx are not backed or not aligned", (unsigned long long)d->ind);
+        return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
     VK_MEM_USE(ip, sizeof(VkDrawIndirectCommand));
-    if (!ip.buffer) return;
+    if (!ip.buffer) return vk_exec_left_memory();
     if (!indirect_batch_on() || !indirect_can_stay_in_pass(ex, d->ind, sizeof(VkDrawIndirectCommand)))
         vk_exec_barrier(ex); // producers and mirror uploads precede indirect-command reads
     else __atomic_fetch_add(&vk_exec_frame.indirect_batches, 1, __ATOMIC_RELAXED);
@@ -3980,7 +4099,7 @@ static unsigned cs_test(VkExec *ex) {
 static VkPipeline compute_ready(VkExec *ex, const GfxShader **cs, const VkPipeInfo **info) {
     int present;
     *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);
-    if (!*cs) return VK_NULL_HANDLE;
+    if (!*cs) return vk_exec_frame.left_shader += present != 0, VK_NULL_HANDLE;
     unsigned test = cs_test(ex);
     if (test & VK_CS_TEST_SKIP) {
         warn_once(W_CS_TEST_SKIP, "CS_TEST: dispatches of the chosen compute stages are left out (CS_TEST_MODE=skip)");
@@ -3992,6 +4111,8 @@ static VkPipeline compute_ready(VkExec *ex, const GfxShader **cs, const VkPipeIn
     }
     VkPipeline p = vk_pipeline_compute(*cs, info);
     if (!p || !*info) {
+        if (vk_pipeline_no_memory(*info)) return vk_exec_left_memory(), VK_NULL_HANDLE;
+        vk_exec_frame.left_pipe++;
         warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
         return VK_NULL_HANDLE;
     }
@@ -4019,7 +4140,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     twin_dispatch = 1;
     bind_resources(ex, info);
     twin_dispatch = 0;
-    if (vk_exec_leave_out()) return;
+    if (left_out(ex)) return;
     if (vk_crumbs_draws()) dispatch_crumb(ex, groups);
     vkCmdDispatch(ex->cb, (uint32_t)d->x, (uint32_t)d->y, (uint32_t)d->z);
     ex->recorded++;
@@ -4034,7 +4155,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
     VkMemSpan ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDispatchIndirectCommand), &ip) || ip.offset % 4)
-        return warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);
+        return vk_exec_left_memory(), warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);
     cb_res(ex);
     dummies_init();
     const VkPipeInfo *info = NULL;
@@ -4043,7 +4164,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     if (!p) return;
     vk_exec_barrier(ex);
     VK_MEM_USE(ip, sizeof(VkDispatchIndirectCommand));
-    if (!ip.buffer) return;
+    if (!ip.buffer) return vk_exec_left_memory();
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     c0_dim[0] = c0_dim[1] = c0_dim[2] = 0;
     c0_lay_set(ex, cs);
@@ -4051,7 +4172,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     twin_dispatch = 1;
     bind_resources(ex, info);
     twin_dispatch = 0;
-    if (vk_exec_leave_out()) return;
+    if (left_out(ex)) return;
     if (!c0_lay && B.c0_valid[2]) {   // the NVN 1 shader binds c0
         VkBufferCopy cp = {ip.offset, B.c0_off[2] + 0x200, sizeof(VkDispatchIndirectCommand)};
         vkCmdCopyBuffer(ex->cb, ip.buffer, B.c0_buf[2], 1, &cp);
@@ -4078,6 +4199,7 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
     VkBuffer b;
     VkDeviceSize o;
     MX_CPY(scratch(ex, u->size, &b, &o), u->data, u->size);
+    if (no_memory) return no_memory = 0, left_out_note("an update of a uniform buffer");
     VK_MEM_PICK(sp, u->size);
     if (!sp.buffer) return;
     VkBufferCopy cp = {o, sp.offset, u->size};

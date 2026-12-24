@@ -130,6 +130,7 @@ void plat_cond_broadcast(PlatCond *c);
 typedef struct { PlatMutex m; uint32_t owner, depth; } PlatRMutex;
 #define PLAT_RMUTEX_INIT {PLAT_MUTEX_INIT, 0, 0}
 void plat_rmutex_lock(PlatRMutex *m);
+int plat_rmutex_trylock(PlatRMutex *m);   // 1 when acquired
 void plat_rmutex_unlock(PlatRMutex *m);
 
 // One-time initialisation: the first caller runs fn(arg), every other caller waits until it returned. Zero-initialised
@@ -198,6 +199,10 @@ uint64_t plat_mem_writable(uint64_t addr, uint64_t n);
 // The pages of a watched reservation written since the last reset, up to max page addresses into pages, in address
 // order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
+// Whether plat_mem_written can answer at all, once something is reserved with watch: PLAT_WATCH_OLD a Linux kernel before
+// 6.7 cannot, PLAT_WATCH_REFUSED a newer one does not let this process.
+enum { PLAT_WATCH_ON, PLAT_WATCH_OLD, PLAT_WATCH_REFUSED };
+int plat_mem_watch(void);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));
@@ -211,12 +216,16 @@ void plat_mem_demand_hooks(int (*fault)(uint64_t addr), int (*prepare)(uint64_t 
 // replaces this process with it (Linux). Environment changes made before the call are passed on.
 _Noreturn void plat_reexec(void);
 
-// A crash in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
-// overflow) goes to fn, which reports it and must end the process. Faults in other modules (drivers) are left to the
-// OS. The write-fault hook above runs first. On Windows abort() (a failed assert, std::terminate) and an invalid
-// parameter to a C runtime function go there too, with the host frames in this executable: the C runtime ends the
-// process for both with 0xc0000409 and no exception.
+// Everything that ends the process as an error, as far as the system lets it see it, goes to fn, which reports it and
+// must end the process: a fault in this executable's own code (an access violation, an illegal instruction, a division
+// by zero, a stack overflow), a fault or an exception in any other module (a driver, SDL, an overlay) that nothing in
+// it takes, a broken heap, abort() (a failed assert, std::terminate), an invalid parameter to a C runtime function, and
+// a library that calls exit() (plat_crash_watch_exit). The write-fault hook above runs first. Not seen:
+// TerminateProcess, __fastfail (Windows ends the process at once) and SIGKILL (Linux out of memory): only the parent's
+// exit code tells of those. fn is called twice for a fault: first with brief set, before anything that could wait for a
+// lock another thread has, for one short line; then with all of it. Several threads may fault at once.
 typedef struct {
+    int brief;                 // only code and rip are set; fn returns
     const char *what;          // "access violation", "illegal instruction", ...
     uint32_t code;             // the Windows exception code or the signal number
     uintptr_t rip, offset;     // the faulting instruction, and its offset in the executable
@@ -224,16 +233,27 @@ typedef struct {
     uint64_t addr;             // its address when access >= 0
     int nframes;               // abort and invalid parameter: return addresses in this executable, innermost first
     uintptr_t frames[16];      // (rip is frames[0]); 0 for a fault, whose rip is exact
-    // A fault outside this executable (Windows: an unhandled one in a driver or a library): the module's file name and
-    // offset holds the offset in it, frames the callers in this executable, base this executable's load address.
+    // A fault outside this executable (an unhandled one in a driver or a library): the module's file name and offset
+    // holds the offset in it, frames the callers in this executable, base this executable's load address.
     const char *module;        // NULL: this executable
     const char *thread;        // the faulting thread's name, NULL when it has none or it is not known
     uintptr_t base;            // 0: rip - offset
+    const char *stack;         // the callers in every module, innermost first ("a.dll+0x12 < b.dll+0x34"); NULL unknown
+    int alone;                 // the system has ended every other thread already
+    int outside;               // no fault: the system ends the process on somebody's word (a closed console, Ctrl+C);
+                               // fn returns, and the process ends with the code it was given
 } PlatCrash;
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
+// Another module may have put its own handler in the place of ours since: ours again. From time to time.
+void plat_crash_keep(void);
+// From now on nothing in this program returns from main or calls exit(): a module that does is reported.
+void plat_crash_watch_exit(void);
+// n bytes to the process's stderr at once, taking no lock (the C runtime's streams have one).
+void plat_stderr_write(const char *p, size_t n);
 // A hang report (main.c): every other thread of the process as it is now, its name ("" when it has none) and the
 // addresses of its call stack, innermost first (the first is where it executes or waits). fn is called once per
-// thread, after that thread runs again. Returns how many threads were reported; 0 where the platform cannot.
+// thread, after that thread runs again. Any thread may ask, one report is made at a time. Returns how many threads were
+// reported; 0 when none can be, or when another report does not end.
 typedef struct {
     uint32_t id;
     char name[64];
@@ -249,7 +269,16 @@ void plat_aligned_free(void *p);
 // ---- process
 _Noreturn void plat_exit(int code);       // ends the process at once: other threads stop, open streams are flushed, no atexit
                                           // handlers and (Windows) no DLL's detach code run
+_Noreturn void plat_exit_now(int code);   // the same for a crash, without the flush, which would wait for a stream a
+                                          // thread that no longer runs has locked
 int plat_setenv(const char *name, const char *value);    // value NULL removes it; 1 on success
+// Claims the folder path, which exists, for this process until it ends, however it ends: 1 when it is this process's
+// now, 0 while another one has it, -1 when the system cannot say (a network drive). Called by a thread that stays to
+// the end.
+int plat_folder_claim(const char *path);
+// A message box of the system, for what must be said before there is a picture. Returns when the player has closed it,
+// and after `seconds` at the latest (a controller cannot close it).
+void plat_message(const char *title, const char *text, unsigned seconds);
 uint32_t plat_process_id(void);
 // CPU time of the process since it started (user and kernel), and wall time since it started, in ns; 0 when unknown.
 uint64_t plat_process_cpu_ns(void);
@@ -319,12 +348,18 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off);
 // What changes when the file is replaced or written: its volume, file id, size, last write and creation (on Linux,
 // status change) times in the OS's units. 0 on failure.
 typedef struct { uint64_t volume, file_id, size, write_time, create_time; } PlatFileId;
+#ifdef _WIN32
+#define PLAT_FILE_TIME_HZ 10000000ull     // those times count 100 ns
+#else
+#define PLAT_FILE_TIME_HZ 1000000000ull   // and here ns
+#endif
 int plat_file_id(PlatFile *f, PlatFileId *out);
 const void *plat_file_map(PlatFile *f);                   // a read-only view of the whole file, kept until exit; NULL
 
 // ---- the host file system under the game's save data (fs_host.c). Calls that can fail return PLAT_FS_OK (0) or the
 // reason; other processes may open the same files meanwhile.
-enum { PLAT_FS_OK, PLAT_FS_NOT_FOUND, PLAT_FS_EXISTS, PLAT_FS_NOT_EMPTY, PLAT_FS_BUSY, PLAT_FS_ERROR };
+enum { PLAT_FS_OK, PLAT_FS_NOT_FOUND, PLAT_FS_EXISTS, PLAT_FS_NOT_EMPTY, PLAT_FS_BUSY, PLAT_FS_ERROR,
+       PLAT_FS_FULL };   // FULL: no space left on the disk, or the user's quota is used up
 enum { PLAT_FS_MISSING = -1, PLAT_FS_FILE, PLAT_FS_DIR, PLAT_FS_LINK };   // plat_fs_kind; LINK: a symbolic link or
                                                                          // reparse point, never followed
 int plat_fs_kind(const char *path);
@@ -343,6 +378,9 @@ void plat_fs_sync_dir(const char *path);                  // a directory's entri
 // it, else the programs holding a file under it ("explorer.exe 1234, ..."), else an empty string. Windows refuses to
 // rename a directory with any file open under it; elsewhere out is always empty.
 void plat_fs_busy_reason(const char *dir, char *out, size_t cap);
+// The last call of this section, or read, write or flush of a PlatFile, that failed on this thread: its PLAT_FS_*
+// reason, and into out the system's own words and number ("There is not enough space on the disk. (112)").
+int plat_fs_why(char *out, size_t cap);
 // cb(name, kind, size, ctx) for each entry of dir but "." and ".."; cb returns 0 to stop. The listing's error.
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx);
 // An existing file for reading and, with write, writing; *err (may be NULL) gets the reason on failure.
@@ -429,12 +467,21 @@ void plat_commit_in(const uint64_t *base, const uint64_t *size, int n, uint64_t 
 // locked or pinned memory, plus what the next frames touch again). No effect where unsupported.
 void plat_trim_working_set(void);
 
-// ---- child processes: a program with stdin and stdout piped to us (stderr discarded), no console window.
+// ---- child processes: a program with stdin and stdout piped to us, no console window. Its stderr comes with its stdout
+// (plat_child_read): what a program says before it ends is nowhere else.
 typedef struct PlatChild PlatChild;
 // Starts "exe" followed by arg (arg may be NULL). NULL on failure; *err (may be NULL) gets the OS error code.
 // Children start one at a time so none inherits another pipe ends.
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err);
 void plat_child_stop(PlatChild *c);                       // kills the child and frees c
+void plat_child_kill(PlatChild *c);                       // kills it only, from any thread: a read or a write that waits
+                                                          // for it returns, and plat_child_stop still frees c
+// 1 when the child ended by itself, waiting at most ms for it. *code: its exit code; on Linux 128 + the signal that
+// ended it. c stays valid.
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code);
+// A number that grows while the child is at work (its processor time, page faults and, on Windows, I/O calls) and stands
+// still while it is stuck or something holds it.
+uint64_t plat_child_work(PlatChild *c);
 int plat_child_write(PlatChild *c, const void *data, size_t n);   // 1 when all n bytes were written
 long plat_child_read(PlatChild *c, void *buf, size_t cap);        // bytes read (at least 1); 0 or negative: pipe broke
 // The child's priority: PLAT_PRIO_BELOW_NORMAL, which it starts with on Windows, or PLAT_PRIO_NORMAL. No effect on

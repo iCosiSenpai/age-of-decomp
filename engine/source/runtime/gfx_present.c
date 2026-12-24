@@ -40,12 +40,21 @@ void vk_queue_unlock(void) { plat_rmutex_unlock(&g_ql); }
 // ---- window state shared with the back end
 static VkSurfaceKHR g_surface;
 static volatile int32_t g_dirty;               // the window was resized; swapchain stale
+static const char *g_stale_why;                // the first reason for that since the last swapchain (atomic)
+static volatile int32_t g_display_changed;     // the desktop's size, or HDR in the system's settings (gfx_window_display_changed)
 static volatile int32_t g_focused = 1;
 static volatile int32_t g_focus_msgs;
 static PlatRMutex g_start_lock;       // gfx_window_start / vsync start
 static int g_started;
 
-void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
+// The next present makes a new swapchain, and its line in the log says why.
+static void stale(const char *why) {
+    const char *none = NULL;
+    __atomic_compare_exchange_n(&g_stale_why, &none, why, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    plat_xchg32(&g_dirty, 1);
+}
+void gfx_window_mark_dirty(void) { stale("the window changed"); }
+void gfx_window_display_changed(void) { plat_xchg32(&g_display_changed, 1); }
 
 // The window gained or lost the focus: the game hears it as nn::oe's focus state and a notification message.
 void gfx_window_focus_changed(int in) {
@@ -264,7 +273,7 @@ static void window_settings_live(void) {
     const char *e = cfg_value("TOTK_VK_PRESENT");
     if (!started || strncmp(e, present, sizeof present - 1)) {
         snprintf(present, sizeof present, "%s", e);
-        if (started) plat_xchg32(&g_dirty, 1);
+        if (started) stale("another presentation was chosen");
     }
     if (started) gfx_window_apply_settings();
     started = 1;
@@ -310,6 +319,35 @@ const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_go
 // first; the device release drops it.
 static int present_fail(const char *kind);   // TOTK_PRESENT_FAIL, below
 static void reclaim_spent(VkCtx *c);          // abandon_frame's spent semaphores, below
+static int log_some(int *n);
+
+// Age of Decomp: a result that keeps the picture off the screen is said, per call and result. Before, an acquire or a
+// present that failed for good left a still picture, with the game and its sound going on, and no line.
+static void present_trouble(const char *call, VkResult r) {
+    static struct { const char *call; VkResult r; int n; } seen[16];
+    int i = 0;
+    while (i < 15 && seen[i].call && (strcmp(seen[i].call, call) || seen[i].r != r)) i++;
+    if (!seen[i].call) seen[i].call = call, seen[i].r = r;
+    if (log_some(&seen[i].n)) rt_log("gfx: %s answered %d (%d times): no new picture", call, (int)r, seen[i].n);
+}
+
+// VK_ERROR_SURFACE_LOST_KHR (the graphics driver was updated or reset, on Linux the window server went away): nothing
+// more can be shown through the window's surface. create_swapchain makes another one first (renew_surface). While none
+// works the picture stands still: after 20 s of that the game ends, as for a lost device.
+#define SURFACE_LOST_NS 20000000000ull
+static int g_surface_lost, g_surface_tries;
+static uint64_t g_surface_ns;   // when it was lost; 0 once a present worked again
+static void surface_lost(void) {
+    if (!g_surface_ns) g_surface_ns = kern_now_ns(), g_surface_tries = 0;
+    g_surface_lost = 1;
+    stale("the window's surface was lost");
+}
+
+// VK_SUBOPTIMAL_KHR: the picture is shown, another swapchain would suit the window better. One a second at most: each
+// waits for the whole device, and a driver that never stopped saying it got one a frame.
+static int g_suboptimal;
+static uint64_t g_suboptimal_ns;   // from when on it makes a new one
+
 static void flip_locked(void) {
     if (!g_flip_on) return;
     g_flip_on = 0;
@@ -325,14 +363,18 @@ static void flip_locked(void) {
     // Age of Decomp: any other failure (out of memory) may leave the image acquired: a new swapchain takes it back,
     // where before repeated failures could use up the images that can be acquired. Such an image counts as held, so no
     // frame acquires from this swapchain again until the new one is made (present_image).
-    if (r != VK_SUCCESS) plat_xchg32(&g_dirty, 1);
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR &&
-        r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
+    switch (r) {
+    case VK_SUBOPTIMAL_KHR: g_suboptimal = 1;   // fall through: it was presented
+    case VK_SUCCESS: g_given_up = 0, g_surface_ns = 0; return;
+    case VK_ERROR_OUT_OF_DATE_KHR: stale("the driver called the last one out of date"); return;
+    case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT: stale("exclusive full screen was lost"); break;
+    case VK_ERROR_SURFACE_LOST_KHR: surface_lost(); break;
+    default:
+        stale("a present failed");
         g_sc_held++;
         if (++g_given_up >= 8) g_skip = 30;   // a refused present counts as a frame given up (abandon_frame)
-    } else if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
-        g_given_up = 0;
     }
+    present_trouble("vkQueuePresentKHR", r);
 }
 
 static void free_capture(void) {
@@ -400,16 +442,101 @@ static int present_fail(const char *kind) {
     return 1;
 }
 
+// The lost surface goes with everything made for it (a window has one surface with a swapchain at a time), and the window
+// gets a new one: 1 when it has.
+static int renew_surface(VkCtx *c) {
+    if (++g_surface_tries > 20 && kern_now_ns() - g_surface_ns > SURFACE_LOST_NS) {
+        rt_fatal_code = RT_EXIT_DEVICE_LOST;
+        rt_fatal("gfx: the window's surface was lost, and no new one has worked for 20 s");
+    }
+    vk_queue_lock();
+    aod_fg_pause();
+    VkResult idle = vk_device_idle(c->device);
+    if (idle == VK_SUCCESS) {
+        drop_swapchain_images(c);
+        if (g_sc) aod_fg_destroy_swapchain(c->device, g_sc);
+        g_sc = VK_NULL_HANDLE, g_sc_held = 0;
+        reclaim_spent(c);
+        if (g_surface) aod_fg_destroy_surface(c->instance, g_surface);
+        g_surface = VK_NULL_HANDLE;
+    }
+    vk_queue_unlock();
+    if (idle != VK_SUCCESS) return vk_device_fault_report(idle), 0;
+    g_surface = wsys_surface(c->instance);
+    g_surface_lost = !g_surface;
+    static int told;
+    if (log_some(&told)) rt_log("gfx: the window's surface was lost: %s", g_surface ? "it has a new one" : "it got no new one");
+    return g_surface != VK_NULL_HANDLE;
+}
+
+// What the surface offers, 64 of them at most; 0 while it cannot be asked (*r). Age of Decomp: both queries' results are
+// checked (VK_INCOMPLETE: the first 64 were written); before, a second query that failed left the array unwritten and
+// fmts[0] was read all the same.
+static uint32_t surface_formats(VkCtx *c, VkSurfaceFormatKHR fmts[64], VkResult *r) {
+    uint32_t n = 0;
+    *r = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &n, NULL);
+    if (*r != VK_SUCCESS) return 0;
+    if (n > 64) n = 64;
+    if (n) *r = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &n, fmts);
+    return *r == VK_SUCCESS || *r == VK_INCOMPLETE ? n : 0;
+}
+
+// Each new swapchain has its line, with why it was made (GitHub #145: a log could not say whether one was made at an
+// alt-tab), one a second at most, and one a minute after 200 of them.
+static void swapchain_line(VkExtent2D ext, int cw, int ch, const char *why, uint64_t t0) {
+    static unsigned made, unsaid;
+    static uint64_t next;
+    uint64_t now = kern_now_ns();
+    if (!g_sc_ext.width) return;   // the first one is logged where the game starts presenting
+    made++, unsaid++;
+    if (now < next) return;
+    rt_log("gfx: swapchain %ux%u for a window of %dx%d (was %ux%u): %s (number %u, %u since the last line; %.0f ms)", ext.width,
+           ext.height, cw, ch, g_sc_ext.width, g_sc_ext.height, why ? why : "asked for", made, unsaid, (double)(now - t0) / 1e6);
+    unsaid = 0;
+    next = now + (made < 200 ? 1000000000ull : 60000000000ull);
+}
+
+// GitHub #145 (an RX 6750 XT: long frames after alt-tab, and once a lost device): without a word from the swapchain the
+// graphics driver decides by itself whether a borderless window over the whole display gets exclusive full screen, and
+// may give and take it at every alt-tab. EXCLUSIVE_FULLSCREEN=off says no. That this is the cause is not proven, so the
+// default says nothing, as before. vulkan_win32.h's VkSurfaceFullScreenExclusiveInfoEXT, which this file, free of the
+// window system, does not include. With frame generation the real swapchain is Streamline's to make: left alone.
+typedef struct { VkStructureType sType; void *pNext; int full_screen_exclusive; } FullScreenInfo;
+static int no_exclusive(VkCtx *c, int fg) {
+    int off = !strcmp(cfg_value("TOTK_EXCLUSIVE_FULLSCREEN"), "off"), no = off && c->has_full_screen_exclusive && !fg;
+    static int told;
+#ifdef _WIN32
+    if (!told++)
+#else
+    if (off && !told++)
+#endif
+        rt_log("gfx: exclusive full screen: %s (EXCLUSIVE_FULLSCREEN=%s)",
+               no ? "the driver may not take it" : !off ? "as the driver decides"
+               : fg ? "as the driver decides: with frame generation the swapchain is not ours"
+                    : "as the driver decides: it does not have VK_EXT_full_screen_exclusive", off ? "off" : "auto");
+    return no;
+}
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
     VkCtx *c = vk_ctx();
+    uint64_t t0 = kern_now_ns();
     // The mark is taken before the size is read: a resize that arrives while the swapchain is being made (the window
     // going fullscreen at start) marks it stale again, and the next present makes another. Cleared after the swapchain
     // was made, that resize was lost and the picture stayed at the old size in the window's top-left corner.
     plat_xchg32(&g_dirty, 0);
+    static const char *why;   // kept while making one fails
+    const char *said = __atomic_exchange_n(&g_stale_why, NULL, __ATOMIC_ACQ_REL);
+    if (!why) why = said;
+    if (g_surface_lost && !renew_surface(c)) return plat_xchg32(&g_dirty, 1), 0;
     VkSurfaceCapabilitiesKHR caps;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->phys, g_surface, &caps) != VK_SUCCESS) return plat_xchg32(&g_dirty, 1), 0;
+    VkResult rc = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->phys, g_surface, &caps);
+    if (rc != VK_SUCCESS) {
+        present_trouble("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", rc);
+        if (rc == VK_ERROR_SURFACE_LOST_KHR) surface_lost();
+        return plat_xchg32(&g_dirty, 1), 0;
+    }
     int cw = 0, ch = 0;
     wsys_client_size(&cw, &ch);
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent
@@ -424,18 +551,13 @@ static int create_swapchain(void) {
         rt_log("gfx: swapchain test: the window goes from %dx%d to %dx%d while its swapchain is made", cw, ch, cw - 160, ch - 90);
         wsys_resize(cw - 160, ch - 90);
     }
-    // Age of Decomp: both queries' results are checked (VK_INCOMPLETE: the first 64 formats were written); before, a
-    // second query that failed left the array unwritten and fmts[0] was read all the same. Tried again at the next present.
-    uint32_t nf = 0;
-    VkResult rf = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, NULL);
     VkSurfaceFormatKHR fmts[64];
-    if (rf != VK_SUCCESS) nf = 0;
-    if (nf > 64) nf = 64;
-    if (nf) rf = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, fmts);
-    if (rf != VK_SUCCESS && rf != VK_INCOMPLETE) nf = 0;
-    if (!nf) {
+    VkResult rf;
+    uint32_t nf = surface_formats(c, fmts, &rf);
+    if (!nf) {   // tried again at the next present
         static int told;
         if (!told++) rt_log("gfx: the surface's formats could not be read (%d): tried again at the next present", (int)rf);
+        if (rf == VK_ERROR_SURFACE_LOST_KHR) surface_lost();
         return plat_xchg32(&g_dirty, 1), 0;
     }
     // The menu and optional colour/FSR passes operate on display-encoded values. Keep the
@@ -495,6 +617,8 @@ static int create_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
+    FullScreenInfo full = {VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT, NULL, 2};   // ..._DISALLOWED_EXT
+    if (no_exclusive(c, fg)) ci.pNext = &full;
     VkResult r = aod_fg_create_swapchain(c->device, &ci, &g_sc);
     if (present_fail("swapchain") && r == VK_SUCCESS) {   // TOTK_PRESENT_FAIL test: as if the driver had said no
         aod_fg_destroy_swapchain(c->device, g_sc);
@@ -503,6 +627,7 @@ static int create_swapchain(void) {
     if (r != VK_SUCCESS) {
         static int told;
         if (log_some(&told)) rt_log("gfx: vkCreateSwapchainKHR failed (%d, %d times)", (int)r, told);
+        if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost();
         // Age of Decomp: the old swapchain is retired even when its successor could not be made (Vulkan's rule), and
         // no image can be acquired from it any more: it goes now (the device is idle), and the next present makes a
         // new one from nothing. It was kept as the current one, and the next present acquired from it.
@@ -523,11 +648,9 @@ static int create_swapchain(void) {
     // The display's peak goes to the real swapchain, which with frame generation only Streamline holds: skipped then
     // (the HDR10 colour space alone still makes the output HDR).
     if (hdr && !fg) vk_hdr_metadata(g_sc, 1);
-    // A swapchain of another size than the last one is worth a line: with the window's size beside it, a log shows at
-    // once whether the picture fills the window (the first one is logged where the game starts presenting).
-    if (g_sc_ext.width && (g_sc_ext.width != ext.width || g_sc_ext.height != ext.height))
-        rt_log("gfx: swapchain %ux%u for a window of %dx%d (was %ux%u)", ext.width, ext.height, cw, ch, g_sc_ext.width,
-               g_sc_ext.height);
+    // With the window's size beside it, a log shows at once whether the picture fills the window.
+    swapchain_line(ext, cw, ch, why, t0);
+    why = NULL, g_suboptimal = 0;
     g_sc_ext = ext;
     // With frame generation the images are Streamline's own. The count is asked first: Streamline's call fills the
     // array without bringing a larger count down to what it has.
@@ -600,7 +723,7 @@ static int create_swapchain(void) {
         again++;
         rt_log("gfx: the window is now %ux%u, the new swapchain %ux%u: making it again", now.currentExtent.width,
                now.currentExtent.height, ext.width, ext.height);
-        plat_xchg32(&g_dirty, 1);
+        stale("the window changed meanwhile");
     } else {
         again = 0;
     }
@@ -909,7 +1032,7 @@ static void abandon_frame(VkCtx *c, unsigned slot, VkResult why, int fence_reset
     g_encoded[slot].layout = VK_IMAGE_LAYOUT_UNDEFINED;
     g_th_pending[slot] = 0;
     g_sc_held++;
-    plat_xchg32(&g_dirty, 1);
+    stale("a frame was given up");
     if (++g_given_up >= 8) g_skip = 30;
     VkResult e = g_fail_recovery ? (g_fail_recovery = 0, VK_ERROR_OUT_OF_DEVICE_MEMORY)   // TOTK_PRESENT_FAIL=double
                                  : acquire_wait_batch(c, slot, fence_reset ? g_fence[slot] : VK_NULL_HANDLE);
@@ -968,7 +1091,17 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
     flip_locked();
-    if (present_fail_armed("swapchain")) plat_xchg32(&g_dirty, 1);
+    if (present_fail_armed("swapchain")) stale("a test");
+    if (g_suboptimal && kern_now_ns() >= g_suboptimal_ns) {
+        g_suboptimal = 0, g_suboptimal_ns = kern_now_ns() + 1000000000ull;
+        stale("the driver called the last one suboptimal");
+    }
+    if (g_sc && plat_xchg32(&g_display_changed, 0)) {   // HDR switched in the system: no message of its own, and the
+        VkSurfaceFormatKHR fmts[64], sf;                // swapchain stayed SDR (or HDR10) until something else renewed it
+        VkResult rf;
+        uint32_t nf = surface_formats(c, fmts, &rf);
+        if (nf && vk_hdr_surface_format(fmts, nf, &sf) != g_sc_hdr) stale("the screen's HDR was switched");
+    }
     if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
         // Age of Decomp: images that given-up frames still hold come back only with a new swapchain: while it cannot be
         // made, the frame is skipped, where before the old swapchain was acquired from again.
@@ -1005,13 +1138,24 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     g_fg_next = 0;
     VkResult r = aod_fg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        plat_xchg32(&g_dirty, 1);
+        stale("the driver called the last one out of date");
         if (!create_swapchain()) goto out;
         r = aod_fg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
     }
     vk_device_fault_report(r);
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
-    if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
+    static unsigned no_image;   // acquires in a row that gave none
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {   // lost, not ready: skip the frame
+        present_trouble("vkAcquireNextImageKHR", r);
+        if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost();
+        // Age of Decomp: eight in a row, and every sixtieth after that, get a new swapchain, where the frames were skipped
+        // for good. One that only takes its time (a wait of a second each) may belong to a window that a Wayland desktop
+        // does not show: those go on waiting, unless the window is in front.
+        else if (++no_image % 60 == 8 && ((r != VK_TIMEOUT && r != VK_NOT_READY) || gfx_window_focused()))
+            stale("no image came for eight frames");
+        goto out;
+    }
+    no_image = 0;
+    if (r == VK_SUBOPTIMAL_KHR) g_suboptimal = 1;
     int fail_all = 0;   // TOTK_PRESENT_FAIL=resetall: the new fence cannot be made either
     r = present_fail("reset") || (fail_all = present_fail("resetall")) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                                                                        : g_fence_fresh[slot] ? VK_SUCCESS
@@ -1387,6 +1531,7 @@ void gfx_window_start(void) {
         memset(g_acq_state, 0, sizeof g_acq_state);
         memset(g_fence_fresh, 0, sizeof g_fence_fresh);
         g_given_up = g_skip = 0;
+        g_surface_lost = 0, g_surface_ns = 0;
         g_started = 1;
         plat_rmutex_lock(&g_pl);
         create_swapchain();

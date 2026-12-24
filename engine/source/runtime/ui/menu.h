@@ -17,6 +17,8 @@
 #include <stdint.h>
 #include <vulkan/vulkan.h>
 
+#include "ui_text.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,6 +33,10 @@ int input_key_of_vk(unsigned vk);         // input_win.c: the key id of a Win32 
 int input_key_of_scancode(int sc);        // input_sdl.c: the key id of an SDL scancode, 0 for none
 int input_map_key_opens_menu(int key);    // input_map.c: key is bound to Open menu for either player
 void menu_perf_cycle(void);               // F10: the performance overlay off, fps, full
+// A notice in the picture, over the game and without the menu: what went wrong and, under it, what the player can do,
+// in the menu's language, for `seconds` or until the player opens the menu. Asked for before the first picture it
+// stands in the first ones. Another notice replaces it; the same one again keeps it up.
+void menu_notice(UiTextId head, UiTextId text, unsigned seconds);
 
 // ---- events from the window adapter, used only while the menu is open. key: an ImGuiKey; coordinates in pixels of the
 // window's client area, which is the swapchain image.

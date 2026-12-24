@@ -83,10 +83,14 @@ std::vector<std::wstring> g_search;   // g_dir, then the folders NVIDIA's own fi
 const wchar_t *g_paths[4];
 int g_loaded;                      // AOD_SL_*: the features slInit loaded and whose requirements were read
 int g_ready, g_verbose;            // g_ready: DLSS; g_verbose: TOTK_DLSS_LOG=verbose, Streamline's info messages too
-uint32_t g_out_w, g_out_h, g_in_w, g_in_h;   // the sizes the DLSS options were set for
-int g_hdr = -1;                              // ... and whether for HDR colour
+struct SrOptions {   // what a viewport's DLSS options were set for; out_w 0: none yet
+    uint32_t out_w, out_h, in_w, in_h;
+    int hdr, expo;   // HDR colour; the exposure is the frame's texture (1) or DLSS's own measure (0)
+} g_sr[2];
 const sl::ViewportHandle g_view{0u};      // frame generation's (and Reflex's) viewport
-const sl::ViewportHandle g_view_sr{1u};   // DLSS super resolution's: its motion vectors are not frame generation's (vk_temporal.c mvsr)
+// DLSS super resolution's: its motion vectors are not frame generation's (vk_temporal.c mvsr). Two, for two players: DLSS
+// keeps a history for each viewport (NVIDIA's DLSS Programming Guide, section 3.17; Streamline takes four).
+const sl::ViewportHandle g_view_sr[2] = {sl::ViewportHandle{1u}, sl::ViewportHandle{2u}};
 // A fixed project id for Streamline's engine identification (Preferences::projectId): a random UUID, not NVIDIA's.
 const char *const k_project = "6b0d5a52-61a4-4b7e-9f5c-6f2d3e8c9a17";
 
@@ -779,9 +783,10 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
     sl::Result r;
     // w, h: the output; rw, rh: the render size the scene, the depth and the motion vectors have
     uint32_t w = f->color_out.width, h = f->color_out.height, rw = f->color_in.width, rh = f->color_in.height;
-    static int own_expo = -1;   // the options' exposure: the frame's texture (1) or DLSS's own measure (0)
+    const sl::ViewportHandle &view = g_view_sr[f->view];
+    SrOptions &set = g_sr[f->view];
     int expo = f->expo.image != VK_NULL_HANDLE;
-    if (w != g_out_w || h != g_out_h || rw != g_in_w || rh != g_in_h || f->hdr != g_hdr || expo != own_expo) {
+    if (w != set.out_w || h != set.out_h || rw != set.in_w || rh != set.in_h || f->hdr != set.hdr || expo != set.expo) {
         // The mode whose ratio is nearest: 1 DLAA, 1.5 quality, 1.72 balanced, 2 performance, 3 ultra performance.
         double ratio = rw ? (double)w / rw : 1.0;
         sl::DLSSMode mode = ratio < 1.2 ? sl::DLSSMode::eDLAA : ratio < 1.6 ? sl::DLSSMode::eMaxQuality
@@ -797,17 +802,17 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
         // TOTK_DLSS_EXPOSURE=<factor>, a test: a fixed exposure in place of DLSS's own (vk_temporal.c gives none then)
         if (const char *e = cfg_get("TOTK_DLSS_EXPOSURE"); e && atof(e) > 0)
             o.useAutoExposure = sl::Boolean::eFalse, o.exposureScale = (float)atof(e);
-        if ((r = dlss_options(g_view_sr, o)) != sl::Result::eOk) {
+        if ((r = dlss_options(view, o)) != sl::Result::eOk) {
             if (fails++ < 5) rt_log("dlss: slDLSSSetOptions %ux%u -> %ux%u: %s (%d)", rw, rh, w, h, result_name(r), (int)r);
             return 0;
         }
-        g_out_w = w, g_out_h = h, g_in_w = rw, g_in_h = rh, g_hdr = f->hdr, own_expo = expo;
-        rt_log("dlss: %s, %ux%u -> %ux%u, %s colour%s", names[(uint32_t)mode], rw, rh, w, h, f->hdr ? "linear" : "display",
-               expo ? " with its exposure" : "");
+        set = {w, h, rw, rh, f->hdr, expo};
+        rt_log("dlss: %s, %ux%u -> %ux%u, %s colour%s%s", names[(uint32_t)mode], rw, rh, w, h, f->hdr ? "linear" : "display",
+               expo ? " with its exposure" : "", f->view ? ", for the second player" : "");
         if (!(token = token_of(index))) return 0;
     }
     // The camera for DLSS's own viewport, every frame (frame generation's is set by aod_fg_scene)
-    if (!set_constants(*token, f, rw, rh, g_view_sr)) return 0;
+    if (!set_constants(*token, f, rw, rh, view)) return 0;
 
     const uint32_t general = VK_IMAGE_LAYOUT_GENERAL;
     sl::Resource in(sl::ResourceType::eTex2d, (void *)f->color_in.image, nullptr, (void *)f->color_in.view, general);
@@ -829,7 +834,7 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
         sl::ResourceTag(&mvec, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &rext),
     };
     // DLSS's own viewport: its depth and motion vectors (which drop a wrong history) are not frame generation's
-    if ((r = sl_tag(*token, g_view_sr, tags, 4, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
+    if ((r = sl_tag(*token, view, tags, 4, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
         if (fails++ < 5) rt_log("dlss: slSetTagForFrame: %s (%d)", result_name(r), (int)r);
         return 0;
     }
@@ -854,7 +859,7 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
     }();
     sl::ResourceTag bias_tag(&bias, mask_type, sl::ResourceLifecycle::eValidUntilEvaluate, &rext);
     if (mask_ask && f->bias.image &&
-        (r = sl_tag(*token, g_view_sr, &bias_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
+        (r = sl_tag(*token, view, &bias_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
         static int bias_fails;
         if (bias_fails++ < 3) rt_log("dlss: the history mask was not taken: %s (%d)", result_name(r), (int)r);
     }
@@ -862,11 +867,11 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
     if (expo) resource(exposure, f->expo);
     sl::Extent one{0, 0, 1, 1};
     sl::ResourceTag expo_tag(&exposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate, &one);
-    if (expo && (r = sl_tag(*token, g_view_sr, &expo_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
+    if (expo && (r = sl_tag(*token, view, &expo_tag, 1, (sl::CommandBuffer *)cb)) != sl::Result::eOk) {
         if (fails++ < 5) rt_log("dlss: the exposure was not taken: %s (%d)", result_name(r), (int)r);
         return 0;
     }
-    const sl::BaseStructure *inputs[] = {&g_view_sr};
+    const sl::BaseStructure *inputs[] = {&view};
     r = sl_evaluate(sl::kFeatureDLSS, *token, inputs, 1, (sl::CommandBuffer *)cb);
     // Streamline 2.14.16 reports this budget warning after a successful evaluation.
     // Keep the completed output and temporal history. Real evaluation errors still fall back.
@@ -883,9 +888,17 @@ extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) {
     return 1;
 }
 
+extern "C" void aod_dlss_release(int view) {
+    if (!g_ready || !g_sr[view].out_w) return;
+    sl::Result r = sl_free(sl::kFeatureDLSS, g_view_sr[view]);
+    rt_log("dlss: the %s player's history is let go: %s", view ? "second" : "first", result_name(r));
+    g_sr[view] = {};
+}
+
 extern "C" void aod_dlss_shutdown(void) {
     if (!g_mod) return;
-    if (g_ready && sl_free) sl_free(sl::kFeatureDLSS, g_view_sr);
+    for (int i = 0; g_ready && sl_free && i < 2; i++)
+        if (g_sr[i].out_w) sl_free(sl::kFeatureDLSS, g_view_sr[i]);
     if (g_fg.load() && sl_free) sl_free(sl::kFeatureDLSS_G, g_view);
     sl_shutdown();
     unload();
@@ -942,6 +955,7 @@ extern "C" void aod_fg_frame_begin(void) {}
 extern "C" void aod_fg_render_begin(void) {}
 extern "C" int aod_fg_scene(VkCommandBuffer cb, const AodDlssFrame *f) { (void)cb, (void)f; return 0; }
 extern "C" int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f) { (void)cb, (void)f; return 0; }
+extern "C" void aod_dlss_release(int view) { (void)view; }
 extern "C" void aod_dlss_shutdown(void) {}
 
 #endif

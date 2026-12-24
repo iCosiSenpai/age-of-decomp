@@ -61,6 +61,8 @@ import ctypes.wintypes as wt   # the job-object structures below; importing it w
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -204,10 +206,11 @@ def flag_path(p):
 
 
 def cmd_arg(s):
-    """s for a Ninja command line: Ninja-escaped, and quoted when it holds a space (a user or folder name), as clang and
-    lld split their Windows command line at unquoted spaces."""
-    s = s.replace('$', '$$')
-    return f'"{s}"' if ' ' in s else s
+    """s for a Ninja command line: quoted when it holds something that ends a word or means something else (a user or
+    folder name), then Ninja-escaped. Windows: clang and lld split their command line at unquoted spaces. Elsewhere Ninja
+    hands the line to /bin/sh, for which a folder like "Games (new)", "Tom's" or "R&D" has more of them."""
+    s = (f'"{s}"' if ' ' in s else s) if WIN else shlex.quote(s)
+    return s.replace('$', '$$')
 
 
 def cmd_path(p):
@@ -548,18 +551,33 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+MANIFEST_LINE = re.compile(r'([0-9a-f]{64}) (\d+) (\d+) (\S.*)')
+
+
 def read_manifest(path):
-    """{object path below obj/: (sha256, size, mtime_ns)}; empty when the file is missing."""
+    """{object path below obj/: (sha256, size, mtime_ns)}; empty when the file is missing. A line that a power cut or a
+    stopped build left without its end is no entry: its object then counts as one without a hash and gets a new one."""
     man = {}
     if path.is_file():
-        for line in path.read_text(encoding='utf-8').splitlines():
-            sha, size, mtime, rel = line.split(' ', 3)
-            man[rel] = (sha, int(size), int(mtime))
+        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+            entry = MANIFEST_LINE.fullmatch(line)
+            if entry:
+                man[entry[4]] = (entry[1], int(entry[2]), int(entry[3]))
     return man
 
 
 def write_manifest(path, man):
-    write_if_changed(path, ''.join(f'{sha} {size} {mtime} {rel}\n' for rel, (sha, size, mtime) in sorted(man.items())))
+    """Whole, then under its name: the build that was stopped while it was written must not stop the next ones."""
+    text = ''.join(f'{sha} {size} {mtime} {rel}\n' for rel, (sha, size, mtime) in sorted(man.items()))
+    if path.is_file() and path.read_text(encoding='utf-8', errors='replace') == text:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(path.name + '.part')
+    with pending.open('w', encoding='utf-8', newline='\n') as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    pending.replace(path)
 
 
 def check_objects(out, objects, man, record):

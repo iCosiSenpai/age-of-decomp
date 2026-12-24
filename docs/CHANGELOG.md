@@ -7,6 +7,117 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.6 (unreleased)
+
+### Starting and setting up
+- The game could stay on a black screen for ever while it loaded, before the title or a menu, with the sound still
+  running. It happened when a loading ended faster than the game expected, mostly on a busy PC: the game then wiped its
+  own "finished" and went on waiting for it. It keeps it now.
+- On Windows 10 without its later updates the program that translates the game's shaders could not start: the game ran,
+  with sound, and had no picture. It starts there now, and the setup tries it out before and after the build: if
+  something else stops it, an antivirus for example, the setup says so instead of handing over a game without a picture.
+- If the game runs but its picture stays black, it now says so in the picture and in the window's title, with the reason
+  where it knows it and what you can do. The log has the numbers, your system and the overlays of other programs.
+- When the program that translates the shaders stops, hangs or is blocked for a while, the game tries again by itself and
+  what was missing appears. Before, it stayed missing until the next start, and on Linux the game could close without a
+  word.
+
+  Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens. Whether one of
+  these was the cause on their PCs is still open: if yours stays black, the log now says why.
+- Moving your `.nup` to another folder or drive no longer makes the setup build 8.5 GB of game data again, which needed
+  16 GB of free space and stopped the game from starting until there was room. The launcher asked for 25 GB even then:
+  now 2 GB are enough for a game that is already built. A setup stopped halfway no longer leaves 8.5 GB behind at every
+  try.
+- After a power cut during a setup, the next one goes on by itself. And when a setup fails it says why, in plain words:
+  a full disk with the space that is missing, too little memory, or the first error.
+- A setting changed while the game is being built stays as you set it.
+- On Windows 11 the game keeps its pace while its window is minimised or covered: Windows made its short waits 15 ms long
+  there.
+- The first session after a build no longer waits for a small file to be written after each game file it opens.
+- On Linux, a game folder on an exFAT drive no longer compiles the whole game again at every setup, and folder names with
+  characters such as ( or & work.
+
+### Your saves
+- When the game cannot save, because the disk is full or another program blocks the save folder, it says so in the
+  picture, keeps trying, and tells you when your progress is saved. Before, it went on as if it had saved.
+- A game that stops on an error finishes the save it is writing first, and a leftover file that cannot be deleted no
+  longer stops the start.
+- A save you put back from a copy stays: leftovers in the save folder no longer take its place at the next start.
+- The game no longer runs twice on the same saves: the second one says so and closes.
+
+### Picture and sound
+- DLSS and FSR below the output's resolution show sharper textures: the game chose them for the smaller picture. They
+  start clean after a cut in a film instead of blending in the scene before, and come back by themselves after an error.
+  The menu says when they are not running.
+- FSR no longer stays off after its first download.
+- With FSR 3 characters, enemies and their names are no longer cut into stripes and specks while the camera stands
+  still. Seen here with AMD's own library on an NVIDIA card, not on a Radeon. FSR 4 is as it was.
+- When the graphics driver stops, the game says so and closes with your last save kept. A short lack of memory no longer
+  ends it, and a picture that stood still for good after a driver reset comes back.
+- A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
+  ApArtGirlBrock (#145): what stopped the driver there is not found yet.
+- Sound starts when you switch on a headset after the game.
+
+### Graphics memory
+- Handhelds and PCs with an AMD integrated graphics card on Windows: the game no longer keeps a second copy of its 4.6 GB
+  of graphics data in memory. Not tried on such a PC here.
+- Linux with a kernel older than 6.7: the game no longer copies all of its graphics data again for every picture, and
+  where the graphics driver takes no buffer over 4 GB it has a picture now. It says that a newer kernel is faster.
+- When graphics memory runs short the game goes on in cases where it ended or stood still. What finds no memory is left
+  out of that picture and tried again.
+
+### Wide screens (21:9 and 32:9)
+- Menus opened over the game, as the pause menu and the abilities in battle, show the game blurred behind them over the
+  whole width: it was squeezed into the middle, with black at both sides. The bars, the stars of the system menus, the
+  shops, the aside quests and the gallery reach the edges too, and the dark strip behind the abilities no longer ends in
+  the middle of the row. Thanks to SCZeag (#139).
+
+### Speed
+- On a PC or handheld whose processor does not manage 60 steps of the game a second, everything played in slow motion: at
+  36 a second at 60 % of the speed. The steps get longer there now, and the game keeps its normal speed down to 30 a
+  second. Where it reaches 60 nothing changes. Thanks to lurmirari (#155), whose log and description from a Steam Deck
+  showed it, and to 6633and6633, who had reported it before (#92).
+- 90 and 120 FPS, chosen while you play, start at once: the game no longer needs a restart for them.
+
+### Two players
+- Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
+  once as with one player. A PC that does not reach 60 there still plays at full speed. Thanks to ThePlebacus (#140).
+- A gamepad that disconnects gets its player back when it returns, and the other player keeps theirs. Thanks to
+  FredericVincent0 (#153).
+- With DLSS or FSR each player's half of the split screen is upscaled by itself. Up to 0.4.5 the second player's half
+  followed the first player's camera, and at native quality the two halves took each other's last picture. NVIDIA's
+  frame generation rests while two play.
+- When you choose two players with only one device connected, the game says what is missing.
+
+### Controllers and the in-game menu
+- The game no longer stops for a moment when a mouse, a headset or any other device is plugged in or out, and its start
+  no longer waits for a gamepad's driver.
+- A Steam Deck's buttons, Steam Controllers and the HORIPAD for Steam have their right names, and the bottom button
+  confirms in menus.
+- A gamepad chosen for a player is found again when you switch it between cable and Bluetooth.
+- The menu and the launcher mark "restart" only for settings you changed since the game started. Thanks to TheBlueJay74
+  (#152).
+- Descriptions in the menu are no longer cut, also in small windows and with large text.
+
+### Launcher
+- It tells you how the game ended when you did not close it yourself, on every page, with the reason from the log and a
+  button to open the logs. More kinds of crash leave their reason in the log, and a start that stands still for three
+  minutes says where. Thanks to Delirium66 (#149), whose game closed without a word: the cause there is still open.
+- A game that never opens its window can be stopped from the launcher, and "Close the launcher when the game starts" no
+  longer leaves the game behind other windows without controllers.
+- AMD FSR is downloaded before the game starts, with its progress shown, and a slow or blocked connection no longer holds
+  the start.
+- The launcher's own updates on Windows no longer fail because its Bluetooth helper is still closing (from the update
+  after this one).
+- It uses the proxy set in Windows. Its messages are now in Italian and Chinese too.
+- RecompLauncher says which button to press when the game is not built or your `.nup` is missing.
+
+### Thank you
+This version comes from your reports, logs and videos. Thank you SCZeag, ThePlebacus, ApArtGirlBrock, 1zuishuai,
+shakecin, ivanproff, Delirium66, TristanPerrotEpita, TheBlueJay74, FredericVincent0, RArasyah, lurmirari, killbox,
+Meier420 and the players who write on RecompLauncher. And thank you ivanproff and supermahars for warning everybody
+about a command to paste that was malware.
+
 ## 0.4.5 (2026-12-14)
 
 ### Fewer and shorter stops

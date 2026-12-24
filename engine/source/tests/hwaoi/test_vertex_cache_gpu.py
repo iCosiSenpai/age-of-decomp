@@ -49,6 +49,8 @@ int vk_mem_changed(uint64_t a,uint64_t n,uint32_t since,uint32_t *now){(void)a;(
 int vk_texture_cpu_stale(uint64_t a,uint64_t n){(void)a;(void)n;return texture_stale;}
 int vk_mem_vram(uint64_t *used,uint64_t *budget,int *exact){*used=0;*budget=8ull<<30;*exact=1;return 1;}
 void vk_mem_use(VkMemSpan *s){(void)s;CHECK(0);}
+static uint64_t part_at;   // where the part of the import begins that every buffer but the source stands for
+uint64_t vk_mem_pool_offset(const VkMemSpan *s){return s->buffer==source_buffer ? s->offset : part_at+s->offset;}
 void vk_mem_bound_note(void *p,uint64_t o,uint64_t n){(void)p;(void)o;(void)n;}
 typedef struct{VkBuffer buffer;VmaAllocation allocation;} Retired;
 static Retired retired[VERTEX_ENTRIES+32];static unsigned nretired;
@@ -109,6 +111,13 @@ static void full_barrier(VkCommandBuffer cb){VkExec ex={.cb=cb};vk_exec_barrier(
  alias->gpu_epoch=gpu_epoch;alias->used=++sequence;
  full_barrier(cb);vkCmdUpdateBuffer(cb,source_buffer,0,4096,replacement);
  producer.buffer=source_buffer;vk_vertex_cache_buffer_written(&producer,4096);CHECK(!alias->gpu_epoch);
+ // The parts of an import overlap: a write through another part's buffer reaches the entry when it is to the same bytes
+ // of the pool, and not when it is to the ones after them, or to another pool's.
+ alias->gpu_epoch=gpu_epoch;alias->pool=(void *)1;alias->pool_offset=65536;
+ VkMemSpan other_part={.buffer=read,.offset=1024,.pool=(void *)1};part_at=65536+3072;
+ vk_vertex_cache_buffer_written(&other_part,4096);CHECK(alias->gpu_epoch==gpu_epoch);part_at=65536+3071;
+ other_part.pool=(void *)2;vk_vertex_cache_buffer_written(&other_part,4096);CHECK(alias->gpu_epoch==gpu_epoch);
+ other_part.pool=(void *)1;vk_vertex_cache_buffer_written(&other_part,4096);CHECK(!alias->gpu_epoch);
  CHECK(vk_vertex_cache_prepare(&mutation,1)&&copies==copied_before+1);CHECK(vk_vertex_cache_lookup(0,&snapshot));
  full_barrier(cb);VkBufferCopy second={0,4096,4096};vkCmdCopyBuffer(cb,snapshot.buffer,read,1,&second);full_barrier(cb);
  VK(vkEndCommandBuffer(cb));VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cb};

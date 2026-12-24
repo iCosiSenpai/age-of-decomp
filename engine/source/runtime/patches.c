@@ -44,7 +44,7 @@ void rt_patches_init(void) {
     if (!plat_mem_commit(RT_PATCH_PAGE, 0x1000))
         rt_fatal("patches: cannot commit the patch page at %#llx", RT_PATCH_PAGE);
     page = (void *)(uintptr_t)RT_PATCH_PAGE;
-    char list[512];
+    char list[1024];   // 30 sets with their names: longer than 512 since 0.4.5, and the log cut the last ones off
     size_t n = 0;
     list[0] = 0;
     for (int i = 0; i < RT_PATCH_COUNT; i++) {
@@ -53,20 +53,21 @@ void rt_patches_init(void) {
         // HWAoI: the native-display sets follow the 3D resolution when TOTK_NATIVE_1080 is unset (hwaoi_display.h).
         if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_NATIVE_1080"))
             on = hwaoi_native_wanted(NULL, cfg_value("TOTK_RENDER_SCALE"));
-        // HWAoI: the rate sets follow the frame limit the game starts with when TOTK_RATE_UNLOCK is unset: a game
-        // started at 30 or 60 runs the original code (frame_rate.c).
-        if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_RATE_UNLOCK")) on = hwaoi_rate_fast(cfg_value("TOTK_FPS_LIMIT"));
+        // HWAoI: the rate sets are on unless a developer turns them off (TOTK_RATE_UNLOCK=0). Up to 0.4.5 a game started
+        // at 30 or 60 went without: it slowed down with every picture the PC did not make in time (GitHub #155). At a
+        // steady 60 they give what the game's own code gives (frame_rate.c).
+        if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_RATE_UNLOCK")) on = 1;
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : on);
     }
     // HWAoI: the 2D recorder's quads (set hwaoi_ui_quads), rectangles and lines (hwaoi_ui_shapes) are scaled for the
     // canvas of hwaoi_ui_canvas, the shared text texture is laid out in its units (hwaoi_ui_text, GitHub #23), and
-    // the parked panes, the fade, the map's frame and what covers the map follow its width (GitHub #104, #103): they
-    // only make sense with it.
+    // the parked panes, the fade, the map's frame, the menus' background and what covers the map follow its width
+    // (GitHub #104, #103, #139): they only make sense with it.
     int canvas = rt_patch_set("hwaoi_ui_canvas");
     static const char *const canvas_parts[] = {"hwaoi_ui_quads", "hwaoi_ui_shapes", "hwaoi_ui_text",
                                                "hwaoi_wide_parked", "hwaoi_wide_fade", "hwaoi_wide_frame",
-                                               "hwaoi_wide_cover", "hwaoi_wide_onscreen"};
+                                               "hwaoi_wide_menu", "hwaoi_wide_cover", "hwaoi_wide_onscreen"};
     for (size_t k = 0; k < sizeof canvas_parts / sizeof *canvas_parts; k++) {
         int part = rt_patch_set(canvas_parts[k]);
         if (canvas >= 0 && part >= 0 && !rt_patch_on[canvas]) rt_patch_on[part] = 0;

@@ -164,7 +164,7 @@ fn game_failure(code: i32, log: &Path) -> &'static str {
 /// The kind of failure from the end of the game's log. The runtime writes a Vulkan error as its number
 /// (`vk: upload submit failed (-4)`), and a lost device also as `vk: device lost` or `vk: device fault` lines
 /// (engine `runtime/vk_device.c`); -1 and -2 are out of host and of device memory.
-fn failure_kind(code: i32, text: &str) -> &'static str {
+pub fn failure_kind(code: i32, text: &str) -> &'static str {
     let vulkan_failed = |n: &str| text.lines().any(|l| l.contains("vk: ") && l.trim_end().ends_with(n));
     if text.contains("vk: device lost") || text.contains("vk: device fault") || vulkan_failed("failed (-4)") {
         "device_lost"

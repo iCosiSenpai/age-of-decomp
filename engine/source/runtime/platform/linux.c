@@ -4,9 +4,11 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -17,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -818,17 +821,29 @@ int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name,
 // Write watch: a userfaultfd in asynchronous write-protect mode (Linux 6.7) over the watched reservations. The kernel
 // clears a page's protection on the first write without a round trip to us, and PAGEMAP_SCAN lists the pages whose
 // protection was cleared and protects them again. Without it (an older kernel), plat_mem_written reports the ranges as
-// untracked and the back end uploads them in full.
+// untracked and plat_mem_watch says so: the back end imports the game's memory then, since a copy of its own could only
+// be kept up to date by copying all of it for every submission.
 
 #define PG 4096ull
 #define PS_LIMIT (1ull << 39)
 enum { PS_FREE, PS_RESERVED, PS_NONE, PS_READ, PS_RW };   // PS_NONE.. are committed: PLAT_PROT_* + PS_NONE
 static uint8_t *pstate;
 static int ww_fd = -1, pm_fd = -1;   // userfaultfd and /proc/self/pagemap; -1 when write watch is unavailable
+static int ww_state = -1;            // PLAT_WATCH_*, -1 before the first watched reservation
 static PlatMutex vm_lock = PLAT_MUTEX_INIT;
 
 static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
     if (addr < PS_LIMIT) memset(pstate + addr / PG, v, (size_t)((n + PG - 1) / PG));
+}
+
+// Written memory cannot be tracked: what the system refused, and whether a newer kernel would do it.
+static void ww_none(const char *what, int error) {
+    struct utsname u = {0};
+    int major = 0, minor = 0;
+    uname(&u);
+    sscanf(u.release, "%d.%d", &major, &minor);
+    ww_state = major < 6 || (major == 6 && minor < 7) ? PLAT_WATCH_OLD : PLAT_WATCH_REFUSED;
+    fprintf(stderr, "platform: no %s (%s; Linux %s): written memory is not tracked\n", what, strerror(error), u.release);
 }
 
 static void ww_open(void) {
@@ -836,18 +851,21 @@ static void ww_open(void) {
     struct uffdio_api api = {.api = UFFD_API,
                              .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED};
     if (fd < 0 || ioctl(fd, UFFDIO_API, &api)) {
-        fprintf(stderr, "platform: no asynchronous userfaultfd write protection (%s): written memory is not tracked\n",
-                strerror(errno));
+        ww_none("asynchronous userfaultfd write protection", errno);
         if (fd >= 0) close(fd);
         return;
     }
     pm_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     if (pm_fd < 0) {
+        ww_none("/proc/self/pagemap", errno);
         close(fd);
         return;
     }
     ww_fd = fd;
+    ww_state = PLAT_WATCH_ON;
 }
+
+int plat_mem_watch(void) { return ww_state < 0 ? PLAT_WATCH_ON : ww_state; }
 
 int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
     plat_mutex_lock(&vm_lock);
@@ -855,7 +873,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         void *p = mmap(NULL, PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         pstate = p == MAP_FAILED ? NULL : p;
     }
-    if (watch && ww_fd < 0 && pm_fd < 0) ww_open();
+    if (watch && ww_state < 0) ww_open();
     void *p = pstate && addr + n <= PS_LIMIT
                   ? mmap((void *)(uintptr_t)addr, n, PROT_NONE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
@@ -868,9 +886,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         // tracked per 4 KiB page, as on Windows.
         if (watch) madvise(p, n, MADV_NOHUGEPAGE);
         struct uffdio_register reg = {.range = {addr, n}, .mode = UFFDIO_REGISTER_MODE_WP};
-        if (watch && ww_fd >= 0 && ioctl(ww_fd, UFFDIO_REGISTER, &reg))
-            fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
-                    (unsigned long long)n, strerror(errno));
+        if (watch && ww_fd >= 0 && ioctl(ww_fd, UFFDIO_REGISTER, &reg)) ww_none("write watch over the game's memory", errno);
     }
     plat_mutex_unlock(&vm_lock);
     return ok;
@@ -946,24 +962,75 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
     return got;
 }
 
-// One handler for the synchronous faults. A SIGSEGV whose page-fault error code has the write bit set goes to the
-// write-fault hook first (memory.c thaws a frozen region); a fault in this executable's code then goes to the crash
-// hook (main.c); anything else gets the default action. Runs on the thread's signal stack.
 static int (*fault_hook)(uint64_t addr);
 static void (*crash_fn)(const PlatCrash *c);
 
+static const char *signal_what(int sig) {
+    return sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error" : sig == SIGILL ? "illegal instruction"
+         : sig == SIGFPE ? "arithmetic exception" : sig == SIGABRT ? "abort" : sig == SIGTRAP ? "breakpoint"
+         : sig == SIGSYS ? "a system call that is not allowed" : "signal";
+}
+
+// Where addr is: the file name of its module, whose load address goes to *base (0: none).
+static const char *module_at(uintptr_t addr, uintptr_t *base) {
+    Dl_info d;
+    if (!dladdr((void *)addr, &d) || !d.dli_fname) return *base = 0, "an unknown module";
+    const char *leaf = strrchr(d.dli_fname, '/');
+    *base = (uintptr_t)d.dli_fbase;
+    return leaf ? leaf + 1 : d.dli_fname;
+}
+
+// The frames that led to rip into c: those of this executable as addresses, all of them as text. The first ones are the
+// handler's own and left out. rip 0, for exit(): the module that called it, the one after the C library's, goes into c
+// too.
+static void crash_stack(PlatCrash *c, uintptr_t rip) {
+    static char text[1600];
+    void *f[48];
+    int n = backtrace(f, 48), from = 0;
+    uintptr_t libc, at_base;
+    module_at((uintptr_t)getenv, &libc);
+    for (int i = 0; i < n && rip; i++)
+        if ((uintptr_t)f[i] == rip) from = i;
+    for (int i = 0, seen = 0; i < n && !rip && !from; i++) {
+        const char *name = module_at((uintptr_t)f[i], &at_base);
+        if (at_base == libc) seen = 1;
+        else if (seen) from = i, c->rip = (uintptr_t)f[i], c->offset = c->rip - at_base, c->module = name;
+    }
+    size_t at = 0;
+    for (int i = from; i < n; i++) {
+        uintptr_t base;
+        const char *name = module_at((uintptr_t)f[i], &base);
+        if (at < sizeof text - 1)
+            at += (size_t)snprintf(text + at, sizeof text - at, "%s%s+%#llx", at ? " < " : "", name,
+                                   (unsigned long long)((uintptr_t)f[i] - base));
+        if (base == c->base && (uintptr_t)f[i] != rip && c->nframes < (int)(sizeof c->frames / sizeof *c->frames))
+            c->frames[c->nframes++] = (uintptr_t)f[i];
+    }
+    if (n) c->stack = text;
+}
+
+// The signals that end a process as an error. A SIGSEGV whose page-fault error code has the write bit set goes to the
+// write-fault hook first (memory.c thaws a frozen region); anything else is reported (main.c), wherever it happened: in
+// a driver, a library or abort() the process was gone without a line in the log. Runs on the thread's signal stack; a
+// thread a library started has none, so its stack overflow is still seen by the parent alone.
 static void fault_handler(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc;
     long err = u->uc_mcontext.gregs[REG_ERR];
     if (sig == SIGSEGV && fault_hook && (err & 2) && fault_hook((uint64_t)(uintptr_t)si->si_addr)) return;
     uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
-    Dl_info at, self;
-    if (crash_fn && dladdr((void *)rip, &at) && dladdr((void *)plat_crash_hook, &self) && at.dli_fbase == self.dli_fbase) {
-        PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
-                       : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, rip - (uintptr_t)self.dli_fbase, -1, 0};
+    if (crash_fn) {
+        PlatCrash c = {.brief = 1, .code = (uint32_t)sig, .rip = rip, .access = -1};
+        crash_fn(&c);
+        c.brief = 0, c.what = signal_what(sig), c.base = plat_exe_base();
         if (sig == SIGSEGV || sig == SIGBUS)
             c.access = (err & 16) ? 8 : (err & 2) ? 1 : 0, c.addr = (uint64_t)(uintptr_t)si->si_addr;
+        uintptr_t base;
+        const char *module = module_at(rip, &base);
+        c.offset = rip - base;
+        if (base != c.base) c.module = module;
+        static char name[16];
+        if (!pthread_getname_np(pthread_self(), name, sizeof name) && *name) c.thread = name;
+        crash_stack(&c, rip);
         crash_fn(&c);
     }
     signal(sig, SIG_DFL);   // returns into the faulting instruction, which faults again with the default action
@@ -976,10 +1043,8 @@ static void fault_install(void) {
     alt_stack();
     struct sigaction sa = {.sa_sigaction = fault_handler, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER};
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
-    sigaction(SIGFPE, &sa, NULL);
+    static const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
+    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) sigaction(sigs[i], &sa, NULL);
 }
 
 void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
@@ -987,16 +1052,125 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_install();
 }
 
-// Not on Linux yet: stopping another thread to read its stack needs a signal round trip per thread.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
-    (void)fn, (void)arg;
+// Where another thread is. One that waits in the kernel says so in /proc/self/task/<tid>/syscall (its stack pointer and
+// program counter are the last two numbers) without being touched; one that runs is asked with a signal, whose handler
+// only writes the two down.
+static volatile uint64_t where_sp, where_pc;
+static volatile int32_t where_tid;
+static void where_handler(int sig, siginfo_t *si, void *uc) {
+    (void)sig, (void)si;
+    const ucontext_t *u = uc;
+    if (__atomic_load_n(&where_tid, __ATOMIC_ACQUIRE) != (int32_t)syscall(SYS_gettid)) return;   // asked too late
+    where_sp = (uint64_t)u->uc_mcontext.gregs[REG_RSP], where_pc = (uint64_t)u->uc_mcontext.gregs[REG_RIP];
+    __atomic_store_n(&where_tid, 0, __ATOMIC_RELEASE);
+}
+
+static int thread_where(int tid, uint64_t *sp, uint64_t *pc) {
+    char path[64], line[256] = "";
+    snprintf(path, sizeof path, "/proc/self/task/%d/syscall", tid);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (!fgets(line, sizeof line, f)) line[0] = 0;
+        fclose(f);
+    }
+    char *last = strrchr(line, ' '), *before = NULL;
+    if (last) *last = 0, before = strrchr(line, ' ');
+    if (before) return *sp = strtoull(before + 1, NULL, 0), *pc = strtoull(last + 1, NULL, 0), *pc != 0;
+    static int sig;
+    if (!sig) {
+        struct sigaction sa = {.sa_sigaction = where_handler, .sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK};
+        sigemptyset(&sa.sa_mask);
+        sig = SIGRTMIN + 5;   // intr_handler has the one before
+        sigaction(sig, &sa, NULL);
+    }
+    __atomic_store_n(&where_tid, tid, __ATOMIC_RELEASE);
+    if (syscall(SYS_tgkill, getpid(), tid, sig)) return 0;
+    for (int i = 0; i < 100 && __atomic_load_n(&where_tid, __ATOMIC_ACQUIRE); i++) plat_sleep_ms(1);
+    if (__atomic_exchange_n(&where_tid, 0, __ATOMIC_ACQ_REL)) return 0;
+    return *sp = where_sp, *pc = where_pc, 1;
+}
+
+// Whether a is an address a call returns to: the instruction before it is a call, in the code of some module.
+static int after_call(uint64_t a) {
+    uint8_t b[7];
+    Dl_info d;
+    if (a < 4096 || !dladdr((void *)(uintptr_t)a, &d) || !plat_mem_read(a - 7, b, 7)) return 0;
+    if (b[2] == 0xe8) return 1;
+    for (int n = 2; n <= 7; n++)   // ff /2, with 0 to 5 bytes of address
+        if (b[7 - n] == 0xff && (b[8 - n] & 0x38) == 0x10) return 1;
     return 0;
 }
 
+// The stack is read, not unwound (that is for a thread itself to do, and not in a signal handler): every return address
+// in its first 32 KiB, so one a function has left behind may be among them.
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir) return 0;
+    int n = 0, self = (int)syscall(SYS_gettid);
+    for (struct dirent *e; (e = readdir(dir));) {
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
+        static uint64_t stack[512];
+        int tid = atoi(e->d_name);
+        if (tid <= 0 || tid == self) continue;
+        memset(&t, 0, sizeof t);
+        t.id = (uint32_t)tid;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (fgets(t.name, sizeof t.name, f)) t.name[strcspn(t.name, "\n")] = 0;
+            fclose(f);
+        }
+        enum { FRAMES = sizeof t.frames / sizeof *t.frames };
+        uint64_t sp, pc;
+        if (thread_where(tid, &sp, &pc)) {
+            t.frames[t.nframes++] = (uintptr_t)pc;
+            for (uint64_t at = sp & ~7ull, end = at + (32 << 10); at < end && t.nframes < FRAMES; at += sizeof stack) {
+                if (!plat_mem_read(at, stack, sizeof stack)) break;
+                for (size_t i = 0; i < sizeof stack / sizeof *stack && t.nframes < FRAMES; i++)
+                    if (after_call(stack[i])) t.frames[t.nframes++] = (uintptr_t)stack[i];
+            }
+        }
+        fn(&t, arg);
+        n++;
+    }
+    closedir(dir);
+    return n;
+}
+
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables. So one after the other. One that ends in a crash never gives it back: after 5 s the other goes without. The
+// crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
+    return n;
+}
+
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
+    void *f[4];
+    backtrace(f, 4);   // it loads libgcc at its first call, which a signal handler could not
     crash_fn = fn;
     fault_install();
+    // Writing to a program that has ended fails then, as on Windows, instead of ending the game without a word (the
+    // shader translator, killed for want of memory: gfx_shader.c starts another).
+    signal(SIGPIPE, SIG_IGN);
 }
+
+void plat_crash_keep(void) {}   // nobody takes a signal's handler here without passing on what is not its own
+
+// Nothing of ours ends a running game with exit(): plat_exit is _exit. What runs this is a library that did.
+static void exit_note(void) {
+    PlatCrash c = {.what = "a library ended the process (exit)", .access = -1, .base = plat_exe_base()};
+    crash_stack(&c, 0);
+    if (crash_fn) crash_fn(&c);
+}
+void plat_crash_watch_exit(void) { atexit(exit_note); }
 
 void plat_reexec(void) {
     static char args[16384];
@@ -1035,6 +1209,8 @@ void *plat_aligned_alloc(size_t size, size_t align) {
 
 void plat_aligned_free(void *p) { free(p); }
 
+static __thread int fs_last;   // plat_fs_why
+
 // A PlatFile is the descriptor + 1, so descriptor 0 is not NULL.
 PlatFile *plat_file_open(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1056,7 +1232,8 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     ssize_t k;
     do k = pread(fd_of(f), buf, n, (off_t)off);
     while (k < 0 && errno == EINTR);
-    return k >= 0 ? k : errno == EFAULT ? -2 : -1;
+    if (k < 0) fs_last = errno;
+    return k >= 0 ? k : fs_last == EFAULT ? -2 : -1;
 }
 
 int plat_file_id(PlatFile *f, PlatFileId *out) {
@@ -1076,13 +1253,21 @@ const void *plat_file_map(PlatFile *f) {
 }
 
 static int fs_err(int e) {
+    fs_last = e;
     switch (e) {
     case ENOENT: case ENOTDIR: return PLAT_FS_NOT_FOUND;
     case EEXIST: return PLAT_FS_EXISTS;
     case ENOTEMPTY: return PLAT_FS_NOT_EMPTY;
     case EBUSY: case ETXTBSY: return PLAT_FS_BUSY;
+    case ENOSPC: case EDQUOT: return PLAT_FS_FULL;
     default: return PLAT_FS_ERROR;
     }
+}
+
+int plat_fs_why(char *out, size_t cap) {
+    char text[128];
+    snprintf(out, cap, "%s (%d)", strerror_r(fs_last, text, sizeof text), fs_last);   // GNU's: returns the text
+    return fs_err(fs_last);
 }
 
 int plat_fs_space(const char *path, uint64_t *total, uint64_t *available) {
@@ -1118,7 +1303,7 @@ int plat_fs_unlink(const char *path) { return unlink(path) ? fs_err(errno) : PLA
 int plat_fs_rename(const char *from, const char *to, int durable) {
     if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) {
         if (errno != EINVAL && errno != ENOSYS) return fs_err(errno);
-        if (plat_fs_kind(to) != PLAT_FS_MISSING) return PLAT_FS_EXISTS;
+        if (plat_fs_kind(to) != PLAT_FS_MISSING) return fs_err(EEXIST);
         if (rename(from, to)) return fs_err(errno);
     }
     if (durable) {
@@ -1163,6 +1348,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
     return PLAT_FS_OK;
 }
 
+static PlatFile *fs_opened(int fd, int *err) {
+    if (fd >= 0) return (PlatFile *)(intptr_t)(fd + 1);
+    int e = fs_err(errno);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
+}
+
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
     struct stat st;
     int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
@@ -1170,26 +1362,37 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
         close(fd);
         fd = -1, errno = ENOENT;
     }
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 PlatFile *plat_fs_create(const char *path, int *err) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {
     ssize_t k;
     do k = pwrite(fd_of(f), buf, n, (off_t)off);
     while (k < 0 && errno == EINTR);
+    if (k < 0) fs_last = errno;
     return k;
 }
 
-int plat_file_set_size(PlatFile *f, uint64_t size) { return ftruncate(fd_of(f), (off_t)size) ? fs_err(errno) : 0; }
+// Growing takes the room on the disk, as on Windows: a full one refuses it here, not the writes into the file later
+// (where a file system can do that).
+int plat_file_set_size(PlatFile *f, uint64_t size) {
+    struct stat st;
+    if (!fstat(fd_of(f), &st) && (uint64_t)st.st_size < size && fallocate(fd_of(f), 0, 0, (off_t)size) &&
+        (errno == ENOSPC || errno == EDQUOT))
+        return fs_err(errno);
+    return ftruncate(fd_of(f), (off_t)size) ? fs_err(errno) : 0;
+}
 
-int plat_file_fsync(PlatFile *f) { return fsync(fd_of(f)) == 0; }
+int plat_file_fsync(PlatFile *f) {
+    if (!fsync(fd_of(f))) return 1;
+    fs_last = errno;
+    return 0;
+}
 
 int plat_temp_dir(char *out, size_t cap) {
     const char *t = getenv("TMPDIR");
@@ -1339,6 +1542,31 @@ void plat_exit(int code) {
     fflush(stdout);
     fflush(stderr);
     _exit(code);
+}
+
+void plat_exit_now(int code) { _exit(code); }
+
+void plat_stderr_write(const char *p, size_t n) { (void)!write(2, p, n); }
+
+// A lock on the folder itself, which the kernel drops with the last descriptor of it: when the process has ended.
+int plat_folder_claim(const char *path) {
+    static int fd = -1;
+    if (fd < 0 && (fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) return -1;
+    return !flock(fd, LOCK_EX | LOCK_NB) ? 1 : errno == EWOULDBLOCK ? 0 : -1;
+}
+
+// SDL's box, looked up by name: the tests build this file without SDL.
+static void message_main(void *arg) {
+    bool (*show)(uint32_t, const char *, const char *, void *) = dlsym(RTLD_DEFAULT, "SDL_ShowSimpleMessageBox");
+    const char **both = arg;
+    if (show) show(0x40, both[0], both[1], NULL);   // SDL_MESSAGEBOX_INFORMATION
+}
+
+void plat_message(const char *title, const char *text, unsigned seconds) {
+    static const char *both[2];
+    both[0] = title, both[1] = text;
+    PlatThread *t = plat_thread_new(message_main, both, "message");
+    if (t && !plat_thread_join_ns(t, seconds * 1000000000ull)) plat_thread_detach(t);
 }
 
 int plat_setenv(const char *name, const char *value) {
@@ -1703,6 +1931,8 @@ struct PlatChild {
 
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     if (err) *err = 0;
+    // A write to a child that has ended fails (EPIPE), as on Windows; the signal that comes with it ended the game.
+    signal(SIGPIPE, SIG_IGN);
     int in[2], out[2];
     if (pipe2(in, O_CLOEXEC)) return NULL;
     if (pipe2(out, O_CLOEXEC)) {
@@ -1713,7 +1943,7 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, in[0], 0);
     posix_spawn_file_actions_adddup2(&fa, out[1], 1);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 2);
     char *argv[] = {(char *)exe, (char *)arg, NULL};
     pid_t pid;
     int e = posix_spawn(&pid, exe, &fa, NULL, argv, environ);
@@ -1745,9 +1975,34 @@ void plat_child_stop(PlatChild *c) {
     free(c);
 }
 
+void plat_child_kill(PlatChild *c) { kill(c->pid, SIGKILL); }
+
+int plat_child_ended(PlatChild *c, uint32_t ms, uint32_t *code) {
+    // WNOWAIT: the pid stays the child's until plat_child_stop, so that a plat_child_kill meanwhile meets no other process
+    for (uint64_t end = plat_now_ms() + ms;; plat_sleep_ms(1)) {
+        siginfo_t i = {0};
+        if (!waitid(P_PID, (id_t)c->pid, &i, WEXITED | WNOHANG | WNOWAIT) && i.si_pid) {
+            *code = i.si_code == CLD_EXITED ? (uint32_t)i.si_status : 128u + (uint32_t)i.si_status;
+            return 1;
+        }
+        if (plat_now_ms() >= end) return 0;
+    }
+}
+
+uint64_t plat_child_work(PlatChild *c) {
+    char path[48], line[1024] = "";
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)c->pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char *p = fgets(line, sizeof line, f) ? strrchr(line, ')') : NULL;   // the name before it may hold anything
+    fclose(f);
+    unsigned long long minor = 0, major = 0, user = 0, kernel = 0;
+    if (p) sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %llu %*u %llu %*u %llu %llu", &minor, &major, &user, &kernel);
+    return minor + major + user + kernel;
+}
+
 void plat_child_priority(PlatChild *c, int prio) { (void)c, (void)prio; }
 
-// A child that died makes the write fail with EPIPE; SIGPIPE is ignored for the process (main.c), as Windows has none.
 int plat_child_write(PlatChild *c, const void *data, size_t n) { return write_all(c->in, data, n); }
 
 long plat_child_read(PlatChild *c, void *buf, size_t cap) {

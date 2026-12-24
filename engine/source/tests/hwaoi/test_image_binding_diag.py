@@ -54,6 +54,9 @@ void vk_texture_storage_bound_locked(const VkTexImage *img) {CHECK(img==&texture
 static int in_fbl(const VkExec *ex,VkImage image) {(void)ex;CHECK(image==texture.image);return 1;}
 VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool,int id) {(void)pool;CHECK(id==3);return (VkSampler)(uintptr_t)44;}
 VkSampler vk_sampler_by_id_locked(const dpool_ref *pool,int id) {(void)pool;CHECK(id==3);return (VkSampler)(uintptr_t)33;}
+static int samples_with_bias(const GfxShaderRes *r) {(void)r;return 0;}   // an upscaled scene: test_scene_lod_bias.py
+VkSampler vk_sampler_biased_by_id_locked(const dpool_ref *pool,int id,float bias) {(void)pool;(void)id;(void)bias;CHECK(0);return VK_NULL_HANDLE;}
+float vk_temporal_lod_bias(void) {return 0;}
 '''
     body = r'''
 static struct {

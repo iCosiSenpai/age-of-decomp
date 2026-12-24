@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -503,7 +504,10 @@ def dpkg_files(root: Path, package: str) -> list[str]:
 def sysroot_keep(rel: str) -> str | None:
     """Where an SDK file goes in llvm/sysroot (GCC 14 moved to the usual places), or None when the build never reads
     it: documentation, gconv and the rest of glibc's runtime, static archives of the C library (the game links it
-    dynamically), GCC's own headers and plugins."""
+    dynamically), GCC's own headers and plugins, and the kernel's netfilter headers, pairs of which differ only in case
+    (xt_MARK.h, xt_mark.h): on exFAT each setup found one of a pair wrong and compiled the whole game again."""
+    if rel.startswith("usr/include/linux/netfilter"):
+        return None
     if rel.startswith(("usr/share/", "etc/", "sbin/", "bin/", "usr/bin/", "usr/sbin/", "usr/libexec/")) or "/gconv/" in rel:
         return None
     for old, new in GCC14_MOVES:
@@ -522,6 +526,15 @@ def sysroot_keep(rel: str) -> str | None:
     if rel.startswith("usr/lib/x86_64-linux-gnu/") and name.endswith(".a") and not name.endswith("_nonshared.a"):
         return None
     return rel
+
+
+def case_clashes(paths) -> list[str]:
+    """The paths that another one differs from only in case: a file system that ignores it (exFAT, FAT, NTFS) keeps one
+    file for both."""
+    seen: dict[str, list[str]] = {}
+    for p in paths:
+        seen.setdefault(p.casefold(), []).append(p)
+    return sorted(p for same in seen.values() if len(same) > 1 for p in same)
 
 
 def deps_keep(rel: str) -> str | None:
@@ -847,6 +860,34 @@ def cmd_toolchain(_args) -> None:
     toolchain_windows() if WIN else toolchain_linux()
 
 
+def cet_marked(path: Path) -> bool:
+    """Whether a Windows program is marked for the processor's shadow stacks (IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT in
+    its debug entry 20). .NET marks its programs so by default, and a marked .NET 10 program ends at its start ("Your
+    Windows doesn't fully support CET") on a processor with shadow stacks whose Windows 10 lacks later updates."""
+    data = path.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else len(data)
+    if data[pe:pe + 4] != b"PE\0\0":
+        die(f"{path} is not a Windows program")
+    sections, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    start = pe + 24   # the optional header; its debug directory is entry 6 of the data directories
+    directory = start + (112 if struct.unpack_from("<H", data, start)[0] == 0x20B else 96) + 6 * 8
+    rva, size = struct.unpack_from("<II", data, directory)
+    for i in range(sections):
+        virtual, raw_size, raw = struct.unpack_from("<III", data, start + optional + 40 * i + 12)
+        if virtual <= rva < virtual + raw_size:
+            for entry in range(raw + rva - virtual, raw + rva - virtual + size, 28):
+                kind, length, _, where = struct.unpack_from("<IIII", data, entry + 12)
+                if kind == 20 and length >= 4 and struct.unpack_from("<I", data, where)[0] & 1:
+                    return True
+    return False
+
+
+def cet_programs(bundle: Path) -> list[str]:
+    """The .NET programs of a bundle that are marked for shadow stacks: none may be (cet_marked)."""
+    return sorted(p.relative_to(bundle).as_posix() for folder in ("translator", "nintendo")
+                  for p in (bundle / folder).glob("*.exe") if cet_marked(p))
+
+
 # ── shader translator ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def cmd_translator(args) -> None:
@@ -1060,6 +1101,10 @@ def cmd_stage(args) -> None:
              "-D_WIN32_WINNT=0x0A00", "-I", TC / "deps/include", ENGINE / "runtime" / "aod_nintendo.c",
              "-L", TC / "deps/lib", "-lSDL3", "-o", nintendo / "aod_nintendo.dll"], cwd=ROOT)
         run([nintendo / "AgeOfDecomp.Nintendo.exe", "--self-test"], cwd=ROOT)
+        marked = cet_programs(STAGE)
+        if marked:
+            die(f"marked for shadow stacks, which .NET cannot use on every Windows 10: {', '.join(marked)} "
+                "(CETCompat=false in build_xlate_hwaoi.py and AgeOfDecomp.Nintendo.csproj)")
         # DLAA (runtime/aod_dlss.cpp): the launcher points TOTK_DLSS_DIR at <bundle>/streamline. The player's own
         # nvngx_dlss.dll comes from RecompLauncher's nvidia.dlss input or the player's PC, never from us.
         streamline = STAGE / "streamline"
@@ -1083,6 +1128,10 @@ def cmd_stage(args) -> None:
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
     files = {p.relative_to(STAGE).as_posix(): sha256(p) for p in sorted(STAGE.rglob("*")) if p.is_file()}
+    clashes = case_clashes(files)
+    if clashes:
+        die(f"names that differ only in case (one file on exFAT or NTFS): {', '.join(clashes[:6])}: "
+            "run `toolchain` again, or leave one out (sysroot_keep)")
     manifest = {"format": "hwaoi-compiler-v1", "version": version, "source_revision": engine_revision(files),
                 "aod_prepare_version": int((ROOT / "packaging/prepare-version.txt").read_text(encoding="ascii")),
                 "files": files, "game_content_included": False}

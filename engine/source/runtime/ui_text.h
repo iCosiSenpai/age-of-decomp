@@ -26,6 +26,10 @@ typedef enum {
     UI_MENU_NOTICE_CLOSED,
     UI_MENU_NOTICE_RETRY,        // %s = UI_MENU_NOTICE_KEYS or the gamepad's Minus + Plus
     UI_MENU_NOTICE_KEYS,
+    // No picture (vk_backend.c picture_check): what is wrong and, under it, what the player can do
+    UI_MENU_BLACK_TRANSLATOR, UI_MENU_BLACK_TRANSLATOR_DO, UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO,
+    UI_MENU_BLACK_MEMORY, UI_MENU_BLACK, UI_MENU_BLACK_REPORT,   // REPORT names the menu's page and its button
+    UI_MENU_OLD_KERNEL, UI_MENU_OLD_KERNEL_DO,   // Linux before 6.7 (vk_memory.c vk_mem_census)
     UI_MENU_VERSION,          // Project title and compiler version, beside the title
     UI_MENU_PAGE_SCREEN, UI_MENU_PAGE_GAME, UI_MENU_PAGE_SOUND, UI_MENU_PAGE_CONTROLS, UI_MENU_PAGE_MENU,
     UI_MENU_PAGE_ADVANCED,
@@ -58,6 +62,7 @@ typedef enum {
     // The upscaler of the 3D scene (TEMPORAL: off, AMD FSR, NVIDIA DLSS) and its quality row
     UI_MENU_TEMPORAL, UI_MENU_TEMPORAL_DESC, UI_MENU_TEMPORAL_OFF, UI_MENU_TEMPORAL_FSR, UI_MENU_TEMPORAL_DLSS,
     UI_MENU_TEMPORAL_QUALITY, UI_MENU_TEMPORAL_QUALITY_DESC, UI_MENU_DLSS_Q_NATIVE, UI_MENU_NEEDS_UPSCALING,
+    UI_MENU_NEEDS_NATIVE_3D,
     UI_MENU_FRAME_GEN, UI_MENU_FRAME_GEN_DESC,   // NVIDIA DLSS frame generation (FRAME_GEN)
     // How to set a graphics row best, shown under it (opt_tip_next)
     UI_MENU_OUTPUT_RES_TIP, UI_MENU_FPS_LIMIT_TIP, UI_MENU_PRESENT_TIP, UI_MENU_TEMPORAL_TIP,
@@ -128,6 +133,7 @@ typedef enum {
     UI_MENU_CAP_NONE,
     UI_MENU_USED_BY,           // "For: %s." the connected devices a row's setting is for
     UI_MENU_TYPE_PRO, UI_MENU_TYPE_DUAL, UI_MENU_PLAYER2_OFF_NOTE,
+    UI_MENU_NOTICE_PLAYER2, UI_MENU_NOTICE_PLAYER2_HOW,   // menu_notice: two players, one device (ov_input.c)
 
     // Controls tab: the remapping rows (ui/binds_page.cpp)
     UI_BINDS_HELP, UI_BINDS_COL_KEY1, UI_BINDS_COL_KEY2, UI_BINDS_COL_PAD,
@@ -217,6 +223,13 @@ typedef enum {
     UI_MENU_COPY_INFO, UI_MENU_COPY_INFO_DESC, UI_MENU_COPY_INFO_DONE,
     UI_MENU_ACTION_FAILED,    // beside a button whose action did not work (no clipboard, no folder)
     UI_MENU_RESET, UI_MENU_RESET_DESC, UI_MENU_RESET_CONFIRM, UI_MENU_RESET_YES, UI_MENU_RESET_NO,
+
+    // A save that cannot be written (fs_host.c save_tell: menu_notice, what happened and what to do), and the system's
+    // boxes of a start without room for the save (fs_host.c) and of a second start on the same saves (main.c)
+    UI_MENU_SAVE_DISK_FULL, UI_MENU_SAVE_FREE_SPACE, UI_MENU_SAVE_NOT_WRITTEN, UI_MENU_SAVE_BLOCKED,
+    UI_MENU_SAVE_DONE, UI_MENU_SAVE_DONE_TEXT, UI_MENU_SAVE_NO_START, UI_MENU_SAVE_NO_START_TEXT,
+    UI_MENU_RUNNING, UI_MENU_RUNNING_TEXT,
+    UI_MENU_DRIVER_STOPPED, UI_MENU_DRIVER_STOPPED_TEXT,   // the box of a lost graphics device (dispatch.c rt_fatal)
 
     // Performance overlay
     UI_MENU_OV_FPS, UI_MENU_OV_FRAME_MS, UI_MENU_OV_GAME_PCT, UI_MENU_OV_MAX_MS,

@@ -22,6 +22,110 @@ class CompilerCacheTests(unittest.TestCase):
         p.write_bytes(data)
         return cache.digest(p)
 
+    def cache_fixture(self, root, place="old place"):
+        """A finished resource cache as tools/hwaoi_romfs.py leaves it, made from a .nup at `place`."""
+        folder = root / "romfs"; self.put(folder, "cache.bin", b"ABCD")
+        nup = root / place / "source.nup"; self.put(nup.parent, nup.name, b"owned source")
+        identity = {"header": "h", "toc": "t", "size": nup.stat().st_size}; exefs = {"main": "m"}
+        index = {"status": "pass", "storage": "nup-cache-v1", "exefs_sha256": exefs, "nup_header_sha256": "h",
+                 "nup_toc_sha256": "t", "nup_size": identity["size"], "nup_path": str(nup), "cache_size": 4,
+                 "cache_sha256": cache.digest(folder / "cache.bin")}
+        (folder / "index.json").write_text(json.dumps(index))
+        return folder, nup, identity, exefs
+
+    def test_the_resource_cache_follows_a_nup_that_moved(self):
+        # Up to 0.4.5 another path alone made the good cache useless: 8.5 GB made again beside the old one
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); folder, nup, identity, exefs = self.cache_fixture(root)
+            first = cache.resource_cache(folder, identity, exefs, nup, None)
+            moved = root / "new place" / "gioco è qui.nup"; moved.parent.mkdir(); nup.rename(moved)
+            with patch.object(cache, "digest", wraps=cache.digest) as hashes:
+                second = cache.resource_cache(folder, identity, exefs, moved, first)
+                self.assertFalse(any(Path(c.args[0]).name == "cache.bin" for c in hashes.call_args_list),
+                                 "a move alone reads no resource again")
+            self.assertIsNotNone(second)
+            self.assertEqual(json.loads((folder / "index.json").read_text(encoding="utf-8"))["nup_path"], str(moved))
+            self.assertEqual(cache.resource_cache(folder, identity, exefs, moved, second), second)
+            # Another copy of the game at the new place is another matter
+            self.assertIsNone(cache.resource_cache(folder, {**identity, "toc": "other"}, exefs, moved, second))
+
+    def test_a_cache_that_was_cut_short_makes_room_for_the_new_one(self):
+        # 8.5 GB set aside at every setup that was stopped in stage 3, and the space asked for once more each time
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp).resolve(); stage = out / "work/game/romfs"
+            self.put(stage, "cache.bin.part", b"x" * 100); self.put(stage, "preparation.json", b"{}")
+            self.put(stage.parent, "romfs-incomplete-1/cache.bin.part", b"x" * 50)
+            self.put(stage.parent, "romfs-other/keep", b"keep"); self.put(out, "work/saves/DATA.BIN", b"save")
+            self.assertEqual(cache.discard(out, stage), 152)
+            self.assertFalse(stage.exists() or (stage.parent / "romfs-incomplete-1").exists())
+            self.assertTrue((stage.parent / "romfs-other/keep").is_file() and (out / "work/saves/DATA.BIN").is_file())
+            self.assertEqual(cache.discard(out, stage), 0)
+            outside = out.parent / (out.name + "-outside"); self.put(outside, "cache.bin", b"other")
+            try:
+                with self.assertRaisesRegex(ValueError, "outside this workspace"):
+                    cache.discard(out, outside)
+                self.assertTrue((outside / "cache.bin").is_file())
+            finally:
+                (outside / "cache.bin").unlink(); outside.rmdir()
+
+    def test_a_record_is_whole_or_the_one_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            backend.save(path, {"status": "complete"})
+            self.assertEqual(cache.read_record(path), {"status": "complete"})
+            with patch.object(os, "fsync", side_effect=OSError("power")), self.assertRaises(OSError):
+                backend.save(path, {"status": "incomplete"})
+            self.assertEqual(cache.read_record(path), {"status": "complete"}, "the old one until the new one is on the disk")
+            for torn in (b"", b"\0" * 600, b'{"format": "hwaoi-local-bu', b"[1]", b"\xff\xfe"):
+                path.write_bytes(torn)
+                self.assertIsNone(cache.read_record(path), torn[:20])
+            self.assertIsNone(cache.read_record(Path(tmp) / "missing.json"))
+
+    def test_the_reason_of_a_failed_step_is_the_first_that_says_something(self):
+        for said, expected in (
+                (["+ python hwaoi.py build", "[1/900] CC a.c", "a.c:3:5: error: use of undeclared identifier 'x'",
+                  "ninja: build stopped: subcommand failed.", "hwaoi: command failed (1): build_game.py"], "undeclared identifier"),
+                (["LLVM ERROR: IO failure on output stream: No space left on device"], "drive with the game folder is full"),
+                (["OSError: [Errno 28] No space left on device: 'cache.bin'"], "drive with the game folder is full"),
+                (["OSError: [WinError 112] There is not enough space on the disk"], "drive with the game folder is full"),
+                (["LLVM ERROR: out of memory", "clang: error: clang frontend command failed"], "ran out of memory"),
+                (["Traceback (most recent call last):", '  File "gen.py", line 3', "MemoryError"], "ran out of memory"),
+                (["hwaoi: The game's resources take 8.5 GB and only 3.0 GB are free."], "only 3.0 GB are free"),
+                (["Traceback (most recent call last):", "PermissionError: [WinError 5] Access is denied: 'x'"], "Access is denied"),
+                (["F:/tools/ninja.exe not found: install MSYS2"], "not found"), ([], "it said nothing")):
+            self.assertIn(expected, backend.failure_reason([line + "\n" for line in said]), said)
+
+    def test_a_failed_step_names_itself_and_its_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp); (out / "tools").mkdir()
+            (out / "tools/hwaoi.py").write_text("import sys; print('hwaoi: only 3.0 GB are free'); sys.exit(2)", encoding="utf-8")
+            with patch.object(backend, "bundle_python", return_value=sys.executable), \
+                 patch.object(backend, "clean_environment", return_value=dict(os.environ)), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, r"^Preparing the game's resources failed \(exit 2\): only 3\.0 GB are free"):
+                    backend.run_tool(out, out, "--exefs", "x", "prepare-romfs")
+
+    def test_a_translator_that_does_not_start_stops_the_setup(self):
+        # Stand-ins for totk_xlate: up to 0.4.5 the setup ended well and the game had no picture, without a word
+        with tempfile.TemporaryDirectory() as tmp:
+            def program(name, code):
+                path = Path(tmp) / f"{name}.py"; path.write_text(code, encoding="utf-8")
+                return path
+            real = subprocess.run
+            def run(command, **more):   # the check starts the program itself: here Python has to do it
+                return real([sys.executable, *command], **more)
+            answers = program("good", "import sys\nfor line in sys.stdin: print('fail ? JsonReaderException', flush=True)")
+            crash = program("crash", "import sys; sys.stderr.write('Fatal error.\\nInternal CLR error.'); sys.exit(131)")
+            silent = program("silent", "pass"); slow = program("slow", "import time; time.sleep(30)")
+            with patch.object(backend.subprocess, "run", side_effect=run):
+                backend.check_translator(answers, dict(os.environ))
+                for path, seconds, reason in ((crash, 60, "exit code 0x83: Fatal error. Internal CLR error."),
+                                              (silent, 60, "exit code 0x0"), (slow, 1, "no answer in 1 seconds")):
+                    with self.assertRaisesRegex(ValueError, "does not start on this PC .*no picture") as stopped:
+                        backend.check_translator(path, dict(os.environ), seconds)
+                    self.assertIn(reason, str(stopped.exception))
+            with self.assertRaisesRegex(ValueError, "does not start on this PC"):
+                backend.check_translator(Path(tmp) / "missing.exe", dict(os.environ))
+
     def test_tidy_removes_only_what_no_build_reads_again(self):
         # A player's game folder reached 142 GB (RecompLauncher, 2026-12-10): set-aside stages, every setup's backups
         # and earlier translators' shader files were never deleted. Saves, settings, logs, mods and the shader records
@@ -166,7 +270,7 @@ class CompilerCacheTests(unittest.TestCase):
                                 "translator/totk_xlate", "translator/totk_xlate.id"))
             manifest = {"source_revision": "fixture", "files": {p: self.put(bundle, p) for p in names}}
             identity = {"header": "header", "toc": "toc", "size": nup.stat().st_size}
-            hashes = {"main": "fixture-module-hash"}; calls = []; fail = [False]
+            hashes = {"main": "fixture-module-hash"}; calls = []; fail = [False]; checked = []; reserves = []
             def verify(folder):
                 if not (folder / "main").is_file():
                     raise FileNotFoundError("missing synthetic module")
@@ -176,10 +280,11 @@ class CompilerCacheTests(unittest.TestCase):
             def tool(b, o, *args):
                 action = args[2]; calls.append(action)
                 if action == "prepare-romfs":
-                    folder = o / "work/game/romfs"; self.put(folder, "cache.bin", b"owned cached resource")
+                    folder = o / "work/game/romfs"; self.assertFalse(folder.exists()); reserves.append(args[args.index("--reserve-gib") + 1])
+                    self.put(folder, "cache.bin", b"owned cached resource")
                     index = {"status": "pass", "storage": "nup-cache-v1", "exefs_sha256": hashes,
                              "nup_header_sha256": "header", "nup_toc_sha256": "toc", "nup_size": identity["size"],
-                             "nup_path": str(nup), "cache_size": (folder / "cache.bin").stat().st_size,
+                             "nup_path": str(args[args.index("--nup") + 1]), "cache_size": (folder / "cache.bin").stat().st_size,
                              "cache_sha256": cache.digest(folder / "cache.bin")}
                     (folder / "index.json").write_text(json.dumps(index))
                 elif action == "generate":
@@ -197,9 +302,14 @@ class CompilerCacheTests(unittest.TestCase):
                  patch.object(backend.hwaoi, "verify", side_effect=verify), \
                  patch.object(backend, "extract_game_exefs", side_effect=extract), patch.object(backend, "run_tool", side_effect=tool), \
                  patch.object(backend, "install_game_dlc", return_value={}), \
+                 patch.object(backend, "check_translator", side_effect=lambda program, env: checked.append(Path(program))), \
                  patch.object(backend.shutil, "disk_usage", return_value=disk), contextlib.redirect_stdout(io.StringIO()):
                 backend.build(bundle, nup, out)
                 self.assertEqual(calls, ["prepare-romfs", "generate", "build"])
+                self.assertEqual(reserves, [8])
+                exe = Path(backend.TRANSLATOR).name   # the bundle's before the long build, the game's when it is there
+                self.assertEqual([p.resolve() for p in checked], [(bundle / "translator" / exe).resolve(),
+                                 (out / "work/build/hwaoi196608/xlate-managed-irbanks" / exe).resolve()])
                 self.put(out, "work/saves/DATA.BIN", b"keep save")
                 ini = out / "work/build/hwaoi196608/hwaoi.ini"
                 ini.write_text("[display]\noutput_res=1920x1080\nvolume=42\n")
@@ -220,7 +330,28 @@ class CompilerCacheTests(unittest.TestCase):
                 calls.clear(); fail[0] = False; backend.build(bundle, nup, out)
                 self.assertEqual(calls, ["build"])
                 self.assertEqual((out / "work/saves/DATA.BIN").read_bytes(), b"keep save")
-                identity["toc"] = "another source"
+                # The .nup moved: no stage is made again but the link, and the state and the index name the new place
+                moved = root / "elsewhere" / "source.nup"; moved.parent.mkdir(); nup.rename(moved)
+                calls.clear(); backend.build(bundle, moved, out)
+                self.assertEqual(calls, ["build"])
+                self.assertEqual(json.loads((out / "work/game/romfs/index.json").read_text())["nup_path"], str(moved.resolve()))
+                self.assertEqual(json.loads((out / backend.STATE).read_text())["nup"], str(moved.resolve()))
+                # A setup that ended in stage 3 left a cache cut short: it goes, and an existing game asks for 2 GiB more
+                (out / "work/game/romfs/index.json").unlink(); (out / "work/game/romfs/cache.bin").rename(out / "work/game/romfs/cache.bin.part")
+                calls.clear(); backend.build(bundle, moved, out)
+                self.assertEqual((calls, reserves), (["prepare-romfs", "build"], [8, 2]))
+                self.assertFalse(list((out / "work/game").glob("romfs-incomplete-*")))
+                # The last setup's record without its text, as a power cut leaves it: everything is checked, nothing lost,
+                # and a file that this version no longer has goes with the others
+                for torn in (b"", b"\0" * 600, b'{"format": "hwaoi-local-bu'):
+                    (out / backend.STATE).write_bytes(torn); self.put(out, "runtime/old.c", b"of an older version")
+                    calls.clear(); backend.build(bundle, moved, out)
+                    self.assertEqual(calls, ["generate", "build"])
+                    self.assertEqual(json.loads((out / backend.STATE).read_text())["status"], "complete")
+                    self.assertFalse((out / "runtime/old.c").exists())
+                    self.assertEqual((out / "work/saves/DATA.BIN").read_bytes(), b"keep save")
+                    self.assertIn("volume=42", ini.read_text())
+                nup = moved; identity["toc"] = "another source"
                 with self.assertRaisesRegex(ValueError, "different source"):
                     backend.build(bundle, nup, out)
 

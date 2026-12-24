@@ -58,7 +58,8 @@ int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);
 int vk_dlss_offered(void);      // vk_dlss.h
-int vk_dlss_failed(void);
+int vk_temporal_upscales(void); // vk_temporal.h
+int vk_temporal_feeds_fg(void);
 int vk_fg_wanted(void);         // frame generation (vk_dlss.h)
 int vk_fg_offered(void);
 int vk_fg_failed(void);
@@ -131,9 +132,19 @@ static int g_shown;                // present thread: the open menu drew a frame
 // 8 s (or until the next press), the keys of the device in use
 static uint64_t g_notice_ns;
 static UiTextId g_notice_id;
+static UiTextId g_notice_text;     // the notice's second line; UI_SWKBD_TITLE (0): the menu's own notice, with its keys
+static PlatMutex ask_lock = PLAT_MUTEX_INIT;
+static struct { UiTextId head, text; uint64_t until; } g_ask;   // menu_notice, for the present thread; until 0: none
+static std::atomic<int> g_asked;
 static uint64_t g_note_until;      // present thread: when the window title's note goes (round 9: not for the whole run)
 static float g_perf_left;          // present thread: the left edge of the frame rate overlay drawn this frame, 0 none
 extern "C" int menu_is_open(void) { return g_open.load(std::memory_order_relaxed); }
+extern "C" void menu_notice(UiTextId head, UiTextId text, unsigned seconds) {
+    plat_mutex_lock(&ask_lock);
+    g_ask = {head, text, plat_now_ns() + seconds * 1000000000ull};
+    plat_mutex_unlock(&ask_lock);
+    g_asked.store(1);
+}
 extern "C" void menu_toggle(void) {
     plat_mutex_lock(&open_lock);
     if (change_open_locked(-1)) g_press.store(1);
@@ -146,6 +157,7 @@ static void close_unshown(int drawn) {
     g_first_tab = 1;
     uint64_t now = plat_now_ns();
     g_notice_id = drawn ? UI_MENU_CLOSED_UNDRAWN : UI_MENU_NOT_OPENED;
+    g_notice_text = UI_SWKBD_TITLE;
     g_notice_ns = now + 8000000000ull;
     // The title's note: each failure sets it again (the taskbar button flashes each time) and it goes 30 s later, or when
     // the menu opens (round 9: it used to stay for the rest of the run and flash only once).
@@ -943,8 +955,9 @@ static void rows_temporal(void) {
     bool fsr = vk_ffx_lib_present() != 0;
     if (!fsr) note = menu_text(UI_MENU_FFX_MISSING);
 #endif
-    // DLSS was asked for at start and does not run (no RTX card, a DLL missing, Streamline failed)
-    if (cur == 2 && at_start == 2 && vk_dlss_failed()) {
+    // The one asked for at start does not draw the picture now: it never ran (no RTX card, a DLL missing, Streamline
+    // failed, FSR's files not there), or it stopped after a failure and may come back (vk_temporal.c trouble).
+    if (cur && cur == at_start && !note && !vk_temporal_upscales()) {
         snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE), menu_text(UI_MENU_TEMPORAL_OFF));
         note = in_use;
     }
@@ -964,6 +977,8 @@ static void rows_temporal(void) {
     static const UiTextId dq[] = {UI_MENU_DLSS_Q_NATIVE, UI_MENU_FSR_Q_QUALITY, UI_MENU_FSR_Q_BALANCED,
                                   UI_MENU_FSR_Q_PERFORMANCE};
     if (!cur) opt_disable_next(UI_MENU_NEEDS_UPSCALING);
+    // The console's own 3D path has one scene size (RENDER_SCALE, which only the launcher shows)
+    else if (!strcmp(cfg_value("TOTK_RENDER_SCALE"), "game")) opt_disable_next(UI_MENU_NEEDS_NATIVE_3D);
     tip_next(cur == 2 ? UI_MENU_DLSS_QUALITY_TIP : UI_MENU_FSR_QUALITY_TIP);
     if (cur == 2) opt_choice("TOTK_DLSS_QUALITY", UI_MENU_TEMPORAL_QUALITY, dq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
     else opt_choice("TOTK_FSR_QUALITY", UI_MENU_TEMPORAL_QUALITY, fq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
@@ -995,9 +1010,11 @@ static void row_frame_gen(void) {
     }
     static char in_use[96];
     const char *note = nullptr;
-    // asked for at start and it does not run (no RTX 40 or 50 card, a file missing), or the card stops below it
+    // asked for at start and it does not run (no RTX 40 or 50 card, a file missing), or the card stops below it, or it
+    // gets no scenes after a failure (vk_temporal.c trouble)
     int running = vk_fg_factor();
-    if (at_start && now == at_start && (vk_fg_failed() || (running && running != at_start))) {
+    if (running && !vk_temporal_feeds_fg()) running = 0;
+    if (at_start && now == at_start && (vk_fg_failed() || (vk_fg_factor() && running != at_start))) {
         snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE),
                  running >= 2 && running <= 6 ? all_names[running - 1] : menu_text(UI_MENU_TEMPORAL_OFF));
         note = in_use;
@@ -1103,10 +1120,14 @@ static void row_player_device(int p) {
     snprintf(key, sizeof key, "TOTK_PLAYER%d_DEVICE", p + 1);
     const char *now = cfg_value(key);
     int cur = -1;
+    // A chosen gamepad by who plays, not by its value: input.c finds it over another connection too, and one that keeps
+    // its player has another number while the first of its model is gone.
+    InputPadInfo own;
+    bool pad = !strncmp(now, "pad:", 4), plays = pad && input_player_pad(p, &own);
     for (int i = 0; i < n; i++)
-        if (!strcmp(vals[i], now)) cur = i;
+        if (pad ? plays && !strcmp(vals[i], own.value) : !strcmp(vals[i], now)) cur = i;
     static char missing[INPUT_PLAYERS][64];
-    if (cur < 0 && !strncmp(now, "pad:", 4)) {
+    if (cur < 0 && pad) {
         snprintf(missing[p], sizeof missing[p], "%s", now);
         vals[n] = missing[p], names[n] = menu_text(UI_MENU_DEVICE_MISSING), cur = n++;
     }
@@ -1472,10 +1493,22 @@ static float glyph(ImDrawList *dl, ImVec2 p, const char *label, float scale, boo
     return width;
 }
 
-static void status_text(ImDrawList *dl, ImVec2 p, float width, int status, float scale) {
-    if (!status || width <= 0) return;
+static UiTextId status_id(int status) {   // opt_status
     // A save failure stays until a save succeeds; the settings hold for the session.
-    UiTextId id = status == 3 ? UI_MENU_SAVE_FAILED : status == 2 ? UI_MENU_STATUS_RESTART : UI_MENU_STATUS_SAVED;
+    return status == 3 ? UI_MENU_SAVE_FAILED : status == 2 ? UI_MENU_STATUS_RESTART : UI_MENU_STATUS_SAVED;
+}
+
+static float status_room(int status, float scale) {   // the width the status line needs
+    return status ? 14 * scale + ImGui::CalcTextSize(menu_text(status_id(status))).x : 0;
+}
+
+static void status_text(ImDrawList *dl, ImVec2 p, float width, int status, float scale) {
+    if (!status) return;
+    UiTextId id = status_id(status);
+    static int logged;   // a layout check the menu's tests read
+    if (width < status_room(status, scale) && !logged++)
+        rt_log("menu: the status line is cut (%.0f of %.0f): %s", width, status_room(status, scale), menu_text(id));
+    if (width <= 0) return;
     ImU32 c = status == 3 ? theme::err : status == 2 ? theme::warn : theme::ok;
     float fs = ImGui::GetFontSize();
     dl->AddCircleFilled(ImVec2(p.x + 4 * scale, p.y + fs * .5f), 4 * scale, c);
@@ -1658,7 +1691,11 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     }
     float hx = left_x - 20 * scale - total, hy = bar_y + (bar - glyph_h) * .5f;
     float min_hx = origin.x + 20 * scale;
-    if (hx >= min_hx) {
+    // The status line comes first: the hints show where they fit beside it (a small window, long words, Restart shown).
+    int status = opt_status();
+    bool hints = hx - (status ? 30 * scale + status_room(status, scale) : 0) >= min_hx;
+    float status_width = (hints ? hx - 30 * scale : left_x - 20 * scale) - min_hx;
+    if (hints) {
         for (int i = 0; i < 4; i++) {
             int face = pad && (i == 1 || i == 2) ? face_labels[i-1] : 0;
             hx += glyph(dl, ImVec2(hx, hy), keys[i], scale, face != 0, pad && i == 0, face) + gap;
@@ -1667,8 +1704,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
             hx += ImGui::CalcTextSize(labels[i]).x + group_gap;
         }
     }
-    float status_width = fmaxf(0, left_x - total - 50 * scale - min_hx);
-    status_text(dl, ImVec2(min_hx, bar_y + (bar - ImGui::GetFontSize()) * .5f), status_width, opt_status(), scale);
+    status_text(dl, ImVec2(min_hx, bar_y + (bar - ImGui::GetFontSize()) * .5f), status_width, status, scale);
     ImGui::PopFont();
     bool was_modal = g_modal || binds_modal();
     if (g_tab != TAB_ADVANCED) g_modal = false;
@@ -1987,14 +2023,21 @@ static void warm_up(uint64_t frame, const MenuTarget *t) {
 // the picture on the menu's surface colour, left of the frame rate overlay when it is on (round 9).
 static void notice_draw(const MenuTarget *t, float scale) {
     // in the menu's own language (MENU_LANG), as the menu would have been
-    const char *head = menu_text(g_notice_id == UI_MENU_CLOSED_UNDRAWN ? UI_MENU_NOTICE_CLOSED : UI_MENU_NOTICE_NOT_OPENED);
-    char keys[96], retry[384];
-    if (!input_keyboard_active() && input_pad_type()) {
-        snprintf(keys, sizeof keys, "%s + %s", binds_pad_hint(B_MINUS, "-", NULL), binds_pad_hint(B_PLUS, "+", NULL));
+    const char *head;
+    char retry[512];
+    if (g_notice_text) {   // menu_notice's: two texts as they are
+        head = menu_text(g_notice_id);
+        snprintf(retry, sizeof retry, "%s", menu_text(g_notice_text));
     } else {
-        snprintf(keys, sizeof keys, "%s", menu_text(UI_MENU_NOTICE_KEYS));
+        char keys[96];
+        head = menu_text(g_notice_id == UI_MENU_CLOSED_UNDRAWN ? UI_MENU_NOTICE_CLOSED : UI_MENU_NOTICE_NOT_OPENED);
+        if (!input_keyboard_active() && input_pad_type()) {
+            snprintf(keys, sizeof keys, "%s + %s", binds_pad_hint(B_MINUS, "-", NULL), binds_pad_hint(B_PLUS, "+", NULL));
+        } else {
+            snprintf(keys, sizeof keys, "%s", menu_text(UI_MENU_NOTICE_KEYS));
+        }
+        snprintf(retry, sizeof retry, menu_text(UI_MENU_NOTICE_RETRY), keys);
     }
-    snprintf(retry, sizeof retry, menu_text(UI_MENU_NOTICE_RETRY), keys);
     static uint64_t logged_for;
     static int logged;
     if (logged_for != g_notice_ns) {
@@ -2025,6 +2068,11 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (g_perf_save.exchange(0)) cfg_save();
     perf_tick(plat_now_ns(), t);
     if (g_press.exchange(0)) g_retry_ns = 0, g_notice_ns = 0;   // the player's own press tries again at once
+    if (g_asked.exchange(0)) {
+        plat_mutex_lock(&ask_lock);
+        g_notice_id = g_ask.head, g_notice_text = g_ask.text, g_notice_ns = g_ask.until;
+        plat_mutex_unlock(&ask_lock);
+    }
     bool open = g_open.load(std::memory_order_relaxed);
     warm_up(frame, t);
     uint64_t now = plat_now_ns();

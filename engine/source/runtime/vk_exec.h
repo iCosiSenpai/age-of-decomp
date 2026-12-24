@@ -136,6 +136,7 @@ int vk_exec_barrier_needed(int bits);   // whether a guest nvnCommandBufferBarri
 VkCommandBuffer vk_exec_inline_begin(int *reopen);
 // Ordered GPU-visible read during active replay. Requires one contiguous mapping, four-byte alignment and size
 // from 4 bytes through 8 MiB. Submits/waits the prefix and continues recording; never dereferences a guest address.
+// 1 read, 0 not such a range, -1 no memory for it.
 int vk_exec_no_memory(void);   // replay: the command being replayed was refused memory for something it needs
 int vk_exec_runs_again(void);  // replay: a command refused memory now is run once more after give_back (vk_exec.c)
 int vk_exec_leave_out(void);   // before a draw or dispatch is recorded: 1 when it was refused memory and runs again
@@ -152,7 +153,8 @@ void vk_exec_bc_gone(VkImage image);
 VkRect2D vk_exec_scissor(const VkExec *ex);
 void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass size when no attachment is set
 // 1: every target of the current pass (any 1: at least one) was rendered in the previous presented frame (per-frame
-// targets); 0 otherwise, or when the pass has none.
+// targets); 0 otherwise, or when the pass has none. -1: not, but only because of targets of the scene's size that this
+// frame is the first to draw into.
 int vk_exec_targets_recent(VkExec *ex, int any);
 int vk_exec_scene_view(uint32_t w, uint32_t h);   // vk_oneshot.h vk_scene_view, with the scene's size now
 // The current pass's targets with their formats, extents and the frames they were last rendered in (diagnostics).
@@ -166,8 +168,15 @@ typedef struct {
                                                                // transitions
     uint64_t indirect_batches;          // full pass breaks avoided for proven read-only indirect draws
     uint64_t quads_gpu, quads_cpu;       // GPU conversion versus ordered CPU argument fallback
+    // Draws and dispatches of the game left out: their shader could not be made, it or the pipeline is on its way, the
+    // pipeline could not be created, no memory for what they read. Those the game leaves out itself (rendering off, an
+    // empty scissor) are in none, nor in draws.
+    uint64_t left_shader, left_wait, left_pipe, left_memory;
 } VkExecFrame;
 extern VkExecFrame vk_exec_frame;
+void vk_exec_totals(VkExecFrame *out);                         // since the start, whatever TOTK_TRACE=gfx has reset
+// Left out for want of memory, unless the replay frees some and runs the command again (vk_exec.c give_back).
+static inline void vk_exec_left_memory(void) { if (!vk_exec_leave_out()) vk_exec_frame.left_memory++; }
 void vk_exec_frame_written(const tex_t *t);                    // vk_texture_gpu_written: t rendered or copied into
 uint64_t vk_exec_recording_fence(void);                        // fence of the submission this thread records, else 0
 void vk_exec_frame_log(const tex_t *presented, uint64_t frame);

@@ -85,6 +85,15 @@
       ]
     },
     {
+      "key": "exclusive_fullscreen", "section": "display", "group": "display", "kind": "choice", "restart": true, "advanced": true,
+      "label": "Exclusive full screen", "default": "auto",
+      "help": "Windows: with Automatic the graphics driver may take the whole screen for the game in fullscreen. Off does not let it: try it if the game stutters or stops when you switch to another window with Alt+Tab. On some PCs HDR or a variable refresh rate may need it.",
+      "choices": [
+        { "value": "auto", "label": "Automatic" },
+        { "value": "off", "label": "Off" }
+      ]
+    },
+    {
       "key": "render_scale", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "3D rendering", "default": "100",
       "help": "Native draws the 3D scene at the game resolution: the sharpest picture. As on the console runs the game's own path, a 1600×900 scene scaled to 1080p: softer and lighter, and the game resolution is then 1080p.",
@@ -97,7 +106,7 @@
     {
       "key": "temporal", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Upscaling", "default": "off",
-      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file.",
+      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. On Linux neither works yet.",
       "tip": "Recommended: NVIDIA DLSS on an RTX card, AMD FSR on others. Then turn Edge smoothing off.",
       "choices": [
         { "value": "off", "label": "Off" },
@@ -107,7 +116,7 @@
     },
     {
       "key": "dlss_quality", "section": "display", "group": "display", "kind": "choice", "restart": true,
-      "label": "DLSS quality", "default": "native", "when": { "temporal": "dlss" },
+      "label": "DLSS quality", "default": "native", "when": { "temporal": "dlss", "render_scale": "100" },
       "help": "DLAA keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
       "tip": "Recommended: DLAA. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "choices": [
@@ -119,7 +128,7 @@
     },
     {
       "key": "fsr_quality", "section": "display", "group": "display", "kind": "choice", "restart": true,
-      "label": "FSR quality", "default": "native", "when": { "temporal": "fsr" },
+      "label": "FSR quality", "default": "native", "when": { "temporal": "fsr", "render_scale": "100" },
       "help": "Native keeps the full 3D resolution and only cleans the edges. Quality, Balanced and Performance draw the 3D scene smaller and scale it up: faster, a little softer.",
       "tip": "Recommended: Native. Go lower only if the graphics card cannot keep up: it does not help when the processor is the limit.",
       "choices": [
@@ -164,8 +173,8 @@
     },
     {
       "key": "sharpness", "section": "display", "group": "display", "kind": "slider", "advanced": true,
-      "label": "Sharpness", "default": "80", "min": 0, "max": 100, "step": 5, "format": "%.0f", "unit": "%", "when": { "upscaler": "fsr" },
-      "help": "Sharpening after the picture is scaled. 0 turns it off."
+      "label": "Sharpness", "default": "80", "min": 0, "max": 100, "step": 5, "format": "%.0f", "unit": "%",
+      "help": "AMD FSR's sharpening, in Upscaling and in Fit to the window. 0 turns it off."
     },
     {
       "key": "aspect", "section": "display", "group": "display", "kind": "choice",
@@ -314,6 +323,16 @@
       "key": "linked_saves", "section": "language", "group": "game", "kind": "toggle",
       "label": "Bonuses for other games' saves", "default": "1",
       "help": "Tells the game you have Age of Calamity and Tears of the Kingdom saves, for their bonus items."
+    },
+    {
+      "key": "coop_60", "section": "frame rate", "group": "game", "kind": "toggle", "restart": true,
+      "label": "60 FPS with two players", "default": "0",
+      "help": "The game runs at 30 FPS with two players. On, it runs at up to 60: how many depends on your PC. Off is the game as it is."
+    },
+    {
+      "key": "coop_enemies", "section": "display", "group": "game", "kind": "toggle", "restart": true,
+      "label": "More enemies with two players", "default": "0",
+      "help": "The game shows fewer enemies at once with two players. On, as many as with one player. Off is the game as it is."
     },
     {
       "key": "cheat_rupees", "section": "cheats", "group": "game", "kind": "toggle", "restart": true,
