@@ -1,0 +1,296 @@
+"""The temporal path's history and its failures (runtime/vk_temporal.c), run whole against a fake device: the scene of each
+frame is the passes and draws the classification looks for (depth prepass, G-buffer, lighting with the camera's block,
+the bloom's first draw), and what vk_dlss_dispatch is given is printed. No GPU, no game, no Streamline.
+
+A cut of the camera, or a scene after a movie or a loading screen, must start a new history (DLSS and FSR both ask for
+the reset flag there): 0.4.5 hands them the motion from the old camera to the new one with the old picture. The camera of
+a battle, turned as fast as the settings allow, must keep it. A work image refused once, or one evaluation that fails,
+must not end the upscaler for the rest of the run, and one that never works again leaves the scene to frame generation."""
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler and deps are
+import aod_toolchain  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = r'''
+#include <stdarg.h>
+#include "vk_temporal.c"
+
+static int scene_no, images, refuse_at = -1, refuse_n, eval_fail_at = -1, eval_fail_n, with_fsr, with_fg;
+static int whole_mirrors, refused, twice;   // memory the replay can give back: the refused draw comes once more (vk_exec.c)
+static uint64_t clock_ns = 1000000000ull, scene_ns = 16666667, handles = 1000;
+void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt); printf("LOG "); vprintf(fmt, a); va_end(a); printf("\n"); }
+__attribute__((noreturn)) void rt_fatal(const char *fmt, ...) { printf("FATAL %s\n", fmt); exit(70); }
+int rt_knob(const char *name, const char *def) { return !strcmp(name, "TEMPORAL_LOG") || strcmp(def, "0") != 0; }
+const char *cfg_get(const char *k) { (void)k; return NULL; }
+const char *cfg_value(const char *k) { return !strcmp(k, "TOTK_TEMPORAL") ? with_fsr ? "fsr" : "dlss" : ""; }
+int cfg_int(const char *k) { (void)k; return 0; }
+__typeof__(gfx_counters) gfx_counters;
+const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words) { (void)s; *words = 0; return NULL; }
+uint64_t plat_now_ns(void) { return clock_ns; }
+static VkCtx ctx;
+VkCtx *vk_ctx(void) { return &ctx; }
+VkResult vk_device_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
+void vk_queue_lock(void) {}
+void vk_queue_unlock(void) {}
+void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) { (void)fence; fn(arg); }
+VkResult vk_mem_refused(VkResult r) { refused |= r != VK_SUCCESS; return r; }
+int vk_exec_leave_out(void) { return whole_mirrors && refused && !twice; }
+void rec_drain(void) {}
+void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n,
+              const VkWriteDescriptorSet *w) { (void)fn, (void)cb, (void)bp, (void)l, (void)set, (void)n, (void)w; }
+PFN_vkCmdPushDescriptorSetKHR vk_pipeline_push_fn(void) { return NULL; }
+void res_sizes(unsigned out[2], unsigned scene[2]) { out[0] = scene[0] = 2560, out[1] = scene[1] = 1440; }
+#undef vkCmdBindPipeline
+#undef vkCmdBlitImage
+#undef vkCmdClearColorImage
+#undef vkCmdCopyImage
+#undef vkCmdDispatch
+#undef vkCmdPipelineBarrier2
+#undef vkCmdPushConstants
+void rc_vkCmdBindPipeline(VkCommandBuffer a, VkPipelineBindPoint b, VkPipeline c) { (void)a, (void)b, (void)c; }
+void rc_vkCmdBlitImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageBlit *g, VkFilter h) {
+    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g, (void)h; }
+void rc_vkCmdClearColorImage(VkCommandBuffer a, VkImage b, VkImageLayout c, const VkClearColorValue *d, uint32_t e, const VkImageSubresourceRange *f) {
+    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f; }
+void rc_vkCmdCopyImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageCopy *g) {
+    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; }
+void rc_vkCmdDispatch(VkCommandBuffer a, uint32_t x, uint32_t y, uint32_t z) { (void)a, (void)x, (void)y, (void)z; }
+void rc_vkCmdPipelineBarrier2(VkCommandBuffer a, const VkDependencyInfo *d) { (void)a, (void)d; }
+void rc_vkCmdPushConstants(VkCommandBuffer a, VkPipelineLayout l, VkShaderStageFlags s, uint32_t o, uint32_t n, const void *p) {
+    (void)a, (void)l, (void)s, (void)o, (void)n, (void)p; }
+#define NEW(T) ((T)(uintptr_t)++handles)
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *i, const VkAllocationCallbacks *a, VkPipeline *o) { (void)d, (void)c, (void)n, (void)i, (void)a; *o = NEW(VkPipeline); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkDescriptorSetLayout *o) { (void)d, (void)i, (void)a; *o = NEW(VkDescriptorSetLayout); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice d, const VkImageViewCreateInfo *i, const VkAllocationCallbacks *a, VkImageView *o) { (void)d, (void)i, (void)a; *o = NEW(VkImageView); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice d, const VkPipelineLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkPipelineLayout *o) { (void)d, (void)i, (void)a; *o = NEW(VkPipelineLayout); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(VkDevice d, const VkSamplerCreateInfo *i, const VkAllocationCallbacks *a, VkSampler *o) { (void)d, (void)i, (void)a; *o = NEW(VkSampler); return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *i, const VkAllocationCallbacks *a, VkShaderModule *o) { (void)d, (void)i, (void)a; *o = NEW(VkShaderModule); return VK_SUCCESS; }
+VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice d, VkImageView v, const VkAllocationCallbacks *a) { (void)d, (void)v, (void)a; }
+VKAPI_ATTR void VKAPI_CALL vkDestroyShaderModule(VkDevice d, VkShaderModule v, const VkAllocationCallbacks *a) { (void)d, (void)v, (void)a; }
+VkResult vmaCreateImage(VmaAllocator v, const VkImageCreateInfo *i, const VmaAllocationCreateInfo *c, VkImage *img, VmaAllocation *m, VmaAllocationInfo *o) {
+    (void)v, (void)i, (void)c, (void)o;
+    if (refuse_at >= 0 && scene_no >= refuse_at && images >= 4 && refuse_n > 0) { refuse_n--; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
+    *img = NEW(VkImage), *m = NEW(VmaAllocation), images++;
+    return VK_SUCCESS;
+}
+void vmaDestroyImage(VmaAllocator v, VkImage img, VmaAllocation m) { (void)v, (void)img, (void)m; images--; }
+int vk_dlss_wanted(void) { return !with_fsr; }
+int vk_dlss_available(void) { return 1; }
+const char *vk_dlss_quality(void) { return "native"; }
+int vk_ffx_wanted(void) { return with_fsr; }
+int vk_ffx_available(void) { return with_fsr; }
+const char *vk_ffx_version(void) { return ""; }
+__typeof__(vk_ffx_create) vk_ffx_create;
+__typeof__(vk_ffx_create(0, 0, 0, 0, 0, 0, 0)) vk_ffx_create(uint32_t a, uint32_t b, uint32_t c, uint32_t d, int e, int f, int g) { (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; images++; return &images; }
+int vk_ffx_dispatch(void *c, VkCommandBuffer cb, const VkFfxDispatch *d) {
+    (void)c, (void)cb;
+    printf("FSR scene %d reset %d fov %.2f\n", scene_no, d->reset, d->fov_y * 180 / 3.14159265358979);
+    return 1;
+}
+void vk_ffx_release(void *c) { if (c == &images) images--; }
+int vk_fg_available(void) { return with_fg; }
+int vk_fg_wanted(void) { return with_fg; }
+int vk_fg_scene(VkCommandBuffer cb, const VkDlssDispatch *d) { (void)cb, (void)d; printf("FG scene %d\n", scene_no); return 1; }
+static int ran;
+int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d) {
+    (void)cb;
+    if (eval_fail_at >= 0 && scene_no >= eval_fail_at && eval_fail_n > 0) { eval_fail_n--; return 0; }
+    printf("DLSS scene %d reset %d moving %d\n", scene_no, d->reset, d->moving);
+    return ran = 1;
+}
+void vk_exec_barrier(VkExec *ex) { ex->in_pass = 0; }
+void vk_exec_draw_new_cb(void) {}
+void vk_exec_pass_begin(VkExec *ex) { ex->in_pass = 1; }
+static uint64_t origin;
+uint64_t vk_exec_fragment_origin(const VkExec *ex) { (void)ex; return origin; }
+VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageViewType type, uint32_t aspect, uint32_t level, uint32_t layer, uint32_t layers, int blocks) {
+    (void)img, (void)format, (void)type, (void)aspect, (void)level, (void)layer, (void)layers, (void)blocks; return NEW(VkImageView); }
+const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *has) { (void)p, (void)id, (void)v, (void)has; return NULL; }
+
+// the camera's block: vec4 [11] the position, [12..15] the view-projection (row vectors, reversed Z)
+static float block[20];
+int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n) {
+    (void)ex;
+    if (stage != 1 || slot || off != CAM_OFF || n != sizeof block) return 0;
+    memcpy(out, block, n);
+    return 1;
+}
+static void camera(double x, double y, double z, double yaw_deg, double fov_deg) {
+    double a = yaw_deg * 3.14159265358979 / 180, s = sin(a), c = cos(a), near = 64, far = 210000;
+    double ys = 1 / tan(fov_deg * 3.14159265358979 / 360), xs = ys * 9 / 16;
+    double view[4][4] = {{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}, {0, 0, 0, 1}};
+    double p[3] = {x, y, z};
+    for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) view[3][k] -= p[i] * view[i][k];
+    double proj[4][4] = {{xs, 0, 0, 0}, {0, ys, 0, 0}, {0, 0, -near / far, 1}, {0, 0, near, 0}};
+    block[0] = (float)x, block[1] = (float)y, block[2] = (float)z, block[3] = 1;
+    for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) {
+        double v = 0;
+        for (int j = 0; j < 4; j++) v += view[r][j] * proj[j][k];
+        block[4 + r * 4 + k] = (float)v;
+    }
+}
+static VkTexImage img_light, img_depth, img_g[2], img_bloom;
+static VkExecTarget target(VkTexImage *i, uintptr_t h, VkFormat f, uint32_t w, uint32_t hh) {
+    return (VkExecTarget){.image = (VkImage)h, .format = f, .width = w, .height = hh, .samples = 1, .layers = 1, .img = i};
+}
+static void scene(void) {
+    static VkExec ex;
+    scene_no++, clock_ns += scene_ns, refused = twice = 0;
+    VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, 2560, 1440), none = {0};
+    ex.depth = z, ex.pass_ncolor = 0;                                   // the depth prepass
+    vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 300);
+    ex.color[0] = target(&img_g[0], 2, FMT_T0, 2560, 1440), ex.color[1] = target(&img_g[1], 3, FMT_T1, 2560, 1440);
+    ex.color[2] = target(&img_light, 4, FMT_LIGHT, 2560, 1440), ex.pass_ncolor = 3;   // the G-buffer
+    vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 300);
+    ex.color[0] = ex.color[2], ex.pass_ncolor = 1;                      // the lighting
+    vk_temporal_pass(&ex);
+    ex.ubo[1][0].size = 0x500;
+    vk_temporal_draw(&ex, NULL, 6), vk_temporal_draw(&ex, NULL, 300);
+    ex.color[0] = target(&img_bloom, 5, FMT_LIGHT, 1280, 720), ex.depth = none;       // the bloom's first draw
+    vk_temporal_pass(&ex);
+    origin = HWAOI_BLOOM_FS_ORIGIN, ran = 0;
+    vk_temporal_draw(&ex, NULL, 3);
+    if (vk_exec_leave_out()) twice = 1, vk_temporal_draw(&ex, NULL, 3);
+    origin = 0;
+    gfx_counters.frames++;
+    vk_temporal_present();
+}
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "";
+    double x = 1000, yaw = 10;
+    whole_mirrors = getenv("MIRRORS") != NULL, with_fg = getenv("FG") != NULL, with_fsr = getenv("FSR") != NULL;
+    double turn = 0, fps = 0;
+    if (sscanf(mode, "orbit:%lf:%lf", &turn, &fps) == 2) {   // a battle: the camera circles the hero 783 units away, who
+        scene_ns = (uint64_t)(1e9 / fps);                    // runs along x, at so many degrees a second
+        for (int i = 1; i <= 200; i++) {
+            x += 1332 / fps, yaw += turn / fps;
+            double a = yaw * 3.14159265358979 / 180;
+            camera(x + 783 * sin(a), 300, -783 * cos(a), yaw, 41);
+            scene();
+        }
+        return 0;
+    }
+    if (!strncmp(mode, "lunge:", 6)) {   // the camera behind an attack's lunge, units a scene at 90 FPS (a log of 2026-11-30)
+        static const int step[] = {55, 157, 115, 154, 213, 297, 400, 481, 480, 396, 293, 210, 153, 114, 87, 68, 0, 0};
+        int merged = 90 / atoi(mode + 6);
+        scene_ns = 11111111ull * (uint64_t)merged;
+        for (int i = 0; i < 40; i++) {
+            for (int k = i * merged; k < (i + 1) * merged; k++) x += k >= 18 && k < 36 ? step[k - 18] : 0;
+            camera(x, 300, 0, yaw, 41);
+            scene();
+        }
+        return 0;
+    }
+    if (!strcmp(mode, "refused")) refuse_at = 1, refuse_n = 1;
+    if (!strcmp(mode, "refused-more")) refuse_at = 1, refuse_n = 3;
+    if (!strcmp(mode, "evaluation")) eval_fail_at = 20, eval_fail_n = 1;
+    if (!strcmp(mode, "always")) eval_fail_at = 20, eval_fail_n = 1 << 30;
+    int n = !strncmp(mode, "refused", 7) || !strcmp(mode, "evaluation") ? 4000 : !strcmp(mode, "always") ? 8000 : 40;
+    for (int i = 1; i <= n; i++) {
+        double fov = 41;
+        x += 4, yaw += 0.3;                                             // a camera that follows the hero
+        if (!strcmp(mode, "cut") && i == 20) x += 6000, yaw += 140;     // a cut
+        if (!strcmp(mode, "turn-cut") && i == 20) yaw += 90;            // the reverse shot
+        if (!strcmp(mode, "step-cut") && i == 20) x += 2500;            // elsewhere, looking the same way
+        if (!strcmp(mode, "zoom-cut") && i >= 20) fov = 20;             // the close-up
+        if (!strcmp(mode, "gap") && i == 20) {                          // a movie or a loading screen: presents, no scene
+            for (int k = 0; k < 300; k++) vk_temporal_present();
+            x += 150, yaw += 5;
+        }
+        camera(x, 300, 0, yaw, fov);
+        scene();
+    }
+    printf("END images %d failed %d\n", images, T.failed);
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(aod_toolchain.gpu_fixtures(), "the toolchain's compiler and the Vulkan headers are required")
+class TemporalHistoryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="aod-temporal-")
+        c, cls.exe = Path(cls.tmp.name) / "fixture.c", Path(cls.tmp.name) / ("temporal" + aod_toolchain.EXE)
+        c.write_text(FIXTURE, encoding="utf-8")
+        deps = aod_toolchain.GPU_DEPS
+        p = subprocess.run([str(aod_toolchain.GPU_CC), "-std=gnu11", "-O1", "-w", "-march=x86-64-v3",
+                            *(["-D_WIN32_WINNT=0x0A00"] if os.name == "nt" else []), "-I", str(ROOT / "runtime"),
+                            "-I", str(deps / "include"), "-I", str(deps / "include/vma"), str(c), "-o", str(cls.exe),
+                            *([] if os.name == "nt" else ["-lm"])], capture_output=True, text=True, timeout=120)
+        assert p.returncode == 0, p.stderr[:3000]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def scenes(self, mode, **env):
+        p = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+        self.assertEqual(p.returncode, 0, p.stdout[-2000:] + p.stderr)
+        self.out = p.stdout
+        self.log = [ln for ln in p.stdout.splitlines() if ln.startswith("LOG ") and "came as near as" not in ln]
+        end = re.search(r"END images (-?\d+) failed (\d+)", p.stdout)
+        self.end = end and end.groups()
+        return {int(s): (int(r), int(m)) for s, r, m in re.findall(r"DLSS scene (\d+) reset (\d) moving (\d)", p.stdout)}
+
+    def test_a_camera_that_follows_the_hero_keeps_its_history(self):
+        # 200 degrees a second is the right stick held over, 600 the same at CAMERA_SPEED=300 (measured on 2026-11-30)
+        for mode, n in [("follow", 40), ("lunge:90", 40), ("lunge:45", 40), ("lunge:30", 40)] + [(f"orbit:{turn}:{fps}", 200) for turn in (200, 600) for fps in (20, 30, 60, 90, 120)]:
+            with self.subTest(mode):
+                got = self.scenes(mode)
+                self.assertEqual(len(got), n)
+                self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [], self.log[-3:])
+                self.assertTrue(all(m for s, (_, m) in got.items() if s > 1))
+
+    def test_a_cut_starts_a_new_history(self):
+        for mode in ("cut", "turn-cut", "zoom-cut", "step-cut"):
+            with self.subTest(mode):
+                got = self.scenes(mode)
+                self.assertEqual(got[20], (1, 0), "(reset, motion) of the first scene after the cut")
+                self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [20])
+                self.assertEqual(sum("a new history" in ln for ln in self.log), 1, self.log)   # TEMPORAL_LOG
+
+    def test_a_scene_after_a_movie_starts_a_new_history(self):
+        got = self.scenes("gap")
+        self.assertEqual(got[20], (1, 0), "(reset, motion) of the first scene after 300 presents without one")
+
+    def test_an_image_refused_while_memory_can_be_given_back_costs_no_scene(self):
+        got = self.scenes("refused", MIRRORS="1")
+        self.assertEqual(len(got), 4000, self.log[:5])
+        self.assertEqual(self.end[0], "9")   # those of the attempt that was refused one are gone
+
+    def test_an_upscaler_that_never_works_again_leaves_the_scene_to_frame_generation(self):
+        got = self.scenes("always", FG="1")
+        self.assertLess(len(got), 100)
+        self.assertEqual(self.end[1], "0")
+        self.assertGreater(self.out.count("FG scene"), 5000)
+
+    def test_fsr_is_told_the_camera_s_field_of_view(self):   # up to 0.4.5: 41 degrees whatever it was
+        self.scenes("zoom-cut", FSR="1")
+        fov = {int(s): float(f) for s, f in re.findall(r"FSR scene (\d+) reset \d fov ([\d.]+)", self.out)}
+        self.assertTrue(math.isclose(fov[10], 41, abs_tol=0.05) and math.isclose(fov[30], 20, abs_tol=0.05), fov)
+
+    def test_one_failure_does_not_end_the_upscaler_for_the_run(self):
+        for mode in ("refused", "refused-more", "evaluation"):
+            with self.subTest(mode):
+                got = self.scenes(mode)
+                self.assertGreater(len(got), 3000, f"scenes of 4000 that DLSS drew; {self.log[-1]}")
+
+    def test_a_failure_that_lasts_ends_it_and_frees_its_images(self):
+        got = self.scenes("always")
+        self.assertEqual(self.end[1], "1")
+        self.assertLess(len(got), 100)
+        self.assertEqual(self.end[0], "0", "work images still allocated with the upscaler off")
+        self.assertLess(len(self.log), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

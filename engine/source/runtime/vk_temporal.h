@@ -6,7 +6,11 @@
 
 int vk_temporal_wanted(void);   // TEMPORAL = fsr, dlss or dlaa (fixed for the run)
 int vk_temporal_active(void);   // wanted and its upscaler is usable on this device, not failed
-int vk_temporal_running(void);  // the same without its first-call log
+int vk_temporal_running(void);  // the same without its first-call log, and not while it rests after a failure
+// Any thread (the menu's notes): an upscaler draws the scene's picture now, and frame generation gets its scenes. Both
+// are 1 before the first scene when they are to run.
+int vk_temporal_upscales(void);
+int vk_temporal_feeds_fg(void);
 int vk_temporal_sharpens(void); // running with an upscaler that sharpens its own result (FSR; DLSS does not)
 // vk_exec_pass_begin, after the targets are resolved: the G-buffer and the lighting target arm the frame
 void vk_temporal_pass(VkExec *ex);

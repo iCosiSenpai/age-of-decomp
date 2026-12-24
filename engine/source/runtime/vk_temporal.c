@@ -73,7 +73,11 @@ static struct {
     VkImage cam_color;                // the lighting target that camera was read in
     // across frames
     double prev[16];
+    HwaoiView view, prev_view;        // this frame's camera and prev's, taken apart
+    uint64_t prev_ns;                 // when prev's scene ended
     int prev_ok, reset;
+    uint32_t troubles;                // failures not forgotten yet (trouble)
+    uint64_t good, retry_at;          // evaluations in a row since the last one; the scene that tries again after it
     double dlss_cam[16], dlss_prev[16];   // the cameras of the frame whose scene ended last, for DLSS
     int dlss_cam_ok, dlss_prev_ok, dlss_moving;
     VkImage last_color;
@@ -166,14 +170,43 @@ int vk_temporal_active(void) {
     return 1;
 }
 
-int vk_temporal_running(void) { return backend() && backend_usable() && !T.failed; }
+static int resting(void) { return T.frames < T.retry_at; }   // after a failure (trouble): the game's own picture until then
+
+int vk_temporal_running(void) { return backend() && backend_usable() && !T.failed && !resting(); }
+
+int vk_temporal_upscales(void) { return backend() != BACKEND_FG && vk_temporal_running(); }
+int vk_temporal_feeds_fg(void) { return vk_fg_available() && vk_temporal_running(); }
 
 // 1 while the upscaler sharpens its own result (FSR's RCAS), so the game's sharpening pass stays off; DLSS has none.
 int vk_temporal_sharpens(void) { return backend() == BACKEND_FSR && vk_temporal_running(); }
 
-static void fail(const char *what) {
+static void free_work_at(uint64_t fence);
+
+static void fail(const char *what, uint64_t fence) {
+    free_work_at(fence);
+    T.jit_ok = 0, T.done = 1;
+    if (backend() != BACKEND_FG && vk_fg_available()) {   // frame generation needs the scene, not its upscaler
+        rt_log("temporal: %s failed: %s off for this run, the scene goes to frame generation alone", what, backend_name());
+        T.backend = BACKEND_FG, T.troubles = 0, T.retry_at = 0;
+        return;
+    }
     rt_log("temporal: %s failed: %s off for this run (rendering unchanged from here on)", what, backend_name());
-    T.failed = 1, T.jit_ok = 0;
+    T.failed = 1;
+}
+
+// Something failed that may work again (no memory for a work image, one evaluation): the scenes keep the game's own
+// picture for a second, then for two, four and eight, and another one tries; the eighth failure is the last. 600 good
+// evaluations forget the earlier ones. Up to 0.4.5 the first failure turned the upscaler off for the run, with the
+// scene still drawn small for it. The work images go meanwhile, as memory may be what is short: fence is the value the
+// command buffer being recorded signals, which may use them.
+static void trouble(const char *what, uint64_t fence) {
+    T.reset = 1, T.prev_ok = 0, T.good = 0;
+    if (++T.troubles >= 8) return fail(what, fence);
+    uint32_t wait = 60u << (T.troubles < 4 ? T.troubles - 1 : 3);
+    free_work_at(fence);
+    T.jit_ok = 0, T.done = 1, T.retry_at = T.frames + wait;
+    rt_log("temporal: %s failed (%u of 8): the game's own picture for %u scenes, then %s again", what, T.troubles, wait,
+           backend_name());
 }
 
 // FNV-1a of the SPIR-V, as vk_dump.c names shaders in passes.txt
@@ -218,7 +251,13 @@ static void next_jitter(uint32_t w, uint32_t ow) {
 // between its lighting and its bloom, so an armed frame alone does not start a new one.
 static void frame_begin(void) {
     T.frames++;
-    __atomic_store_n(&T.presents, 0, __ATOMIC_RELAXED);
+    int presents = __atomic_exchange_n(&T.presents, 0, __ATOMIC_RELAXED);
+    if (presents > HWAOI_CUT_PRESENTS && T.prev_ok) {   // a film, a loading screen or a menu of its own lay between
+        T.reset = 1, T.prev_ok = 0;
+        if (knob("TEMPORAL_LOG", 0))
+            rt_log("temporal: a new history at present %llu: %d presents after the last scene",
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), presents);
+    }
     // A lit scene whose end was not met shows the game's own picture: said once a stretch lasts 600 scenes (GitHub #82:
     // a translator change hid the bloom from its old test, and nothing said so).
     if (T.armed && !T.done) {
@@ -306,17 +345,31 @@ static void full_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+typedef struct { Img im[11]; void *ffx; } Work;
+static void work_free(void *arg) {   // the completion thread
+    Work *k = arg;
+    if (k->ffx) vk_ffx_release(k->ffx);
+    for (int i = 0; i < 11; i++) free_img(&k->im[i]);
+    free(k);
+}
+// The work images and FSR's context go once the GPU has reached fence. Those an attempt made before it was refused one
+// go too; up to 0.4.5 they stayed allocated while memory was short.
+static void free_work_at(uint64_t fence) {
+    if (!T.ctx && !T.mv.img) return;
+    Work *k = malloc(sizeof *k);
+    if (!k) rt_fatal("vk: out of memory (the temporal path's images)");
+    *k = (Work){{T.mv, T.zcopy, T.out, T.cin, T.zprev, T.bias, T.hist, T.nost, T.mvsr, T.mark, T.expo},
+                backend() == BACKEND_FSR ? T.ctx : NULL};
+    T.ctx = NULL;
+    T.mv = T.zcopy = T.out = T.cin = T.zprev = T.bias = T.hist = T.nost = T.mvsr = T.mark = T.expo = (Img){0};
+    vk_completion_add(fence, work_free, k);
+}
+
 // The work images and FSR's context for a render and output size (a new size frees the old ones).
-static int size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr) {
+static int size_for(VkExec *ex, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int hdr) {
+    VkCommandBuffer cb = ex->cb;
     if (T.ctx && T.w == w && T.h == h && T.ow == ow && T.oh == oh) return 1;   // the mode (hdr) follows the sizes
-    if (T.ctx) {
-        vk_device_idle(vk_ctx()->device);
-        if (backend() == BACKEND_FSR) vk_ffx_release(T.ctx);
-        T.ctx = NULL;
-        free_img(&T.mv), free_img(&T.zcopy), free_img(&T.out), free_img(&T.cin);
-        free_img(&T.zprev), free_img(&T.bias), free_img(&T.hist), free_img(&T.nost), free_img(&T.mvsr);
-        free_img(&T.mark), free_img(&T.expo);
-    }
+    free_work_at(ex->fence);
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     int upscaler = backend() != BACKEND_FG;   // frame generation alone: the motion vectors and the depth copy only
@@ -378,11 +431,12 @@ static int mv_init(void) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                    .codeSize = sizeof temporal_mv_spv, .pCode = temporal_mv_spv};
     VkShaderModule m = VK_NULL_HANDLE;
-    if (vkCreateDescriptorSetLayout(c->device, &dci, NULL, &T.dsl) != VK_SUCCESS) return 0;
+    // Age of Decomp: called again after a failure (trouble), so what was made stays
+    if (!T.dsl && vkCreateDescriptorSetLayout(c->device, &dci, NULL, &T.dsl) != VK_SUCCESS) return 0;
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &T.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
-    if (vkCreatePipelineLayout(c->device, &li, NULL, &T.layout) != VK_SUCCESS ||
-        vkCreateSampler(c->device, &si, NULL, &T.samp) != VK_SUCCESS ||
+    if ((!T.layout && vkCreatePipelineLayout(c->device, &li, NULL, &T.layout) != VK_SUCCESS) ||
+        (!T.samp && vkCreateSampler(c->device, &si, NULL, &T.samp) != VK_SUCCESS) ||
         vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS)
         return 0;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -551,6 +605,35 @@ static int mv_pass(VkExec *ex, VkImageView zv, VkImageView sv, VkImageView ev, i
 }
 
 // ---------------------------------------------------------------- the scene's end and FSR
+// A camera that is not the last scene's moved on (hwaoi_temporal_cut) starts a new history, with no motion between the
+// two. TEMPORAL_LOG=1 says each, and every 600 scenes how near to the limits the camera came without one.
+static void camera_cut(void) {
+    uint64_t now = plat_now_ns();
+    double s = T.prev_ns ? (double)(now - T.prev_ns) / 1e9 : 1;
+    T.prev_ns = now;
+    if (!T.cam_ok || !T.prev_ok) return;
+    HwaoiCut c;
+    int cut = hwaoi_temporal_cut(&T.view, &T.prev_view, s, &c);
+    if (cut) T.reset = 1, T.prev_ok = 0;
+    if (!knob("TEMPORAL_LOG", 0)) return;
+    if (cut)
+        rt_log("temporal: a new history at present %llu: %.1f ms after the last scene the camera turned %.1f degrees (limit "
+               "%.0f), moved %.0f units (%.0f), field of view x%.2f (%.2f)",
+               (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), s * 1000, c.turn, c.turn_max,
+               c.move, c.move_max, c.zoom, HWAOI_CUT_ZOOM);
+    static HwaoiCut turn, move, zoom;   // the scenes that came nearest to each limit
+    static unsigned n;
+    if (!cut) {
+        if (!n || c.turn / c.turn_max > turn.turn / turn.turn_max) turn = c;
+        if (!n || c.move / c.move_max > move.move / move.move_max) move = c;
+        if (!n || c.zoom > zoom.zoom) zoom = c;
+        if (++n < 600) return;
+        rt_log("temporal: 600 scenes without a cut came as near as: turn %.1f of %.0f degrees, move %.0f of %.0f units, field of "
+               "view x%.3f of %.2f", turn.turn, turn.turn_max, move.move, move.move_max, zoom.zoom, HWAOI_CUT_ZOOM);
+        n = 0;
+    }
+}
+
 // The scene is drawn (the bloom's first draw): the motion vectors and the R32F depth are made from the scene depth
 // now, whether FSR runs right away (native) or at the game's EASU (upscaling), where that depth may be reused.
 static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
@@ -559,8 +642,12 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
     vk_exec_barrier(ex);   // ends the pass: what drew the scene is done
     VkCommandBuffer cb = ex->cb;
     T.ended = 1;
-    if (!mv_init()) return fail("motion pass setup"), 0;
-    if (!size_for(cb, w, h, ow, oh, hdr)) return fail("work image or FSR context creation"), 0;
+    if (!mv_init()) return trouble("motion pass setup", ex->fence), 0;
+    if (!size_for(ex, w, h, ow, oh, hdr)) {
+        if (vk_exec_leave_out()) return free_work_at(ex->fence), T.ended = 0;   // the replay gives memory back now, and
+        return trouble("work image or FSR context creation", ex->fence), 0;     // this draw comes once more
+    }
+    camera_cut();
     if (T.last_color != t->image) T.reset = 1, T.last_color = t->image;
     T.ux = T.jit_used ? T.jx : 0.0f, T.uy = T.jit_used ? T.jy : 0.0f;
     VkImageView zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
@@ -607,7 +694,7 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
                                          (unsigned long long)f);
         if (!same) still = 0;
     }
-    if (T.cam_ok) memcpy(T.prev, T.cam, sizeof T.prev);
+    if (T.cam_ok) memcpy(T.prev, T.cam, sizeof T.prev), T.prev_view = T.view;
     T.prev_ok = T.cam_ok;
     T.sw = w, T.sh = h;
     // Frame generation takes this frame's cameras, depth and motion vectors now: Streamline copies the two images
@@ -633,6 +720,7 @@ static int scene_end(VkExec *ex, uint32_t ow, uint32_t oh, int hdr) {
 // vectors are handed over.
 static void fg_only_done(void) {
     T.reset = 0, T.done = 1;
+    if (++T.good == 600) T.troubles = 0;
     if (++T.runs == 1 || T.runs == 300 || T.runs % LOG_EVERY == 0)
         rt_log("temporal: %llu scenes for frame generation at %ux%u (%llu frames without the scene's end, %llu without a "
                "camera; camera %.0f %.0f %.0f)", (unsigned long long)T.runs, T.w, T.h, (unsigned long long)T.missed,
@@ -692,8 +780,9 @@ static void edge_mark(VkExec *ex, VkImage color, VkFormat cf, uint32_t w, uint32
 
 // FSR from color (the render size) into T.out (RGBA16F, the output size), then T.out blitted into dst: the lighting
 // target (R11G11B10F), or the game's upscaled 8-bit image. fsr4-vk takes only float colour, so an 8-bit input
-// (upscaling) is blitted into T.cin first; sRGB images decode there and encode again into dst.
-static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t level, uint32_t layer, int copy) {
+// (upscaling) is blitted into T.cin first; sRGB images decode there and encode again into dst. 0: it failed (trouble),
+// and dst is as it was.
+static int fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t level, uint32_t layer, int copy) {
     VkCommandBuffer cb = ex->cb;
     uint32_t w = T.w, h = T.h, ow = T.ow, oh = T.oh;
     uint64_t now = plat_now_ns();
@@ -705,7 +794,8 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
                        .out = {T.out.img, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh},
                        .jx = T.ux, .jy = T.uy, .dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f,
                        .cam_near = T.cam_ok ? T.cam_near : CAM_NEAR,
-                       .cam_far = CAM_FAR, .fov_y = 41.0f * 3.14159265f / 180.0f, .reset = T.reset,
+                       .cam_far = CAM_FAR, .reset = T.reset,
+                       .fov_y = T.cam_ok ? (float)(2 * atan(T.view.tan_half)) : 41.0f * 3.14159265f / 180.0f,
                        .sharpness = sharp <= 0 ? 0.0f : sharp >= 100 ? 1.0f : (float)sharp / 100.0f};
     vk_exec_barrier(ex);
     if (copy) {
@@ -720,6 +810,7 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
     }
     if (backend() == BACKEND_DLSS && knob("TEMPORAL_EDGE_MARK", 0))
         edge_mark(ex, d.color.image, d.color.format, w, h, copy ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : T.color.img->usage);
+    int ran;
     rec_drain();   // the upscaler records into the command buffer itself: the recorder thread must have made every call so far
     if (backend() == BACKEND_DLSS) {
         const VkImageUsageFlags work = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -740,10 +831,13 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
                      work},
             .jx = T.ux, .jy = T.uy, .vp = T.dlss_cam_ok ? T.dlss_cam : NULL, .prev_vp = T.dlss_prev_ok ? T.dlss_prev : NULL,
             .reset = T.reset, .hdr = !copy || decoded, .moving = T.dlss_moving};
-        if (!cv || !vk_dlss_dispatch(cb, &dd)) return fail("DLSS evaluation");
-    } else if (!vk_ffx_dispatch(T.ctx, cb, &d)) {
-        return fail("FSR dispatch");
+        ran = cv && vk_dlss_dispatch(cb, &dd);
+    } else {
+        ran = vk_ffx_dispatch(T.ctx, cb, &d);
     }
+    vk_exec_draw_new_cb();   // it bound pipelines and descriptors of its own: the next draw binds everything again
+    ex->dirty |= VK_EXEC_DIRTY_ALL;
+    if (!ran) return trouble(backend() == BACKEND_DLSS ? "DLSS evaluation" : "FSR dispatch", ex->fence), 0;
     full_barrier(cb);
     // TEMPORAL_DEBUG=1 (native): the motion vectors (x red, y green, render pixels) in place of the picture
     // ... and TEMPORAL_DEBUG=mask: the history mask (red where DLSS is told to drop its history)
@@ -764,9 +858,8 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
     }
     full_barrier(cb);
     ex->recorded += 4;
-    vk_exec_draw_new_cb();   // FSR bound pipelines and descriptors of its own: the next draw binds everything again
-    ex->dirty |= VK_EXEC_DIRTY_ALL;
     T.reset = 0, T.done = 1;
+    if (++T.good == 600) T.troubles = 0;
     next_jitter(w, ow);
     if (++T.runs == 1 || T.runs == 300 || T.runs % LOG_EVERY == 0)
         rt_log("temporal: %llu frames through %s at %ux%u -> %ux%u (%llu frames without the upscaling point, %llu "
@@ -775,6 +868,7 @@ static void fsr(VkExec *ex, VkImage color, VkFormat cf, VkImage dst, uint32_t le
                (unsigned long long)T.nocam,
                (unsigned long long)T.holds, (double)T.ux, (double)T.uy, (double)T.cam_pos[0], (double)T.cam_pos[1],
                (double)T.cam_pos[2]);
+    return 1;
 }
 
 int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
@@ -798,7 +892,7 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
                 for (int i = 0; i < 16; i++) T.cam[i] = v[4 + i];
                 T.cam_near = (float)p[2];
                 memcpy(T.cam_pos, v, sizeof T.cam_pos);
-                T.cam_ok = 1, T.cam_color = T.color.image;
+                T.cam_ok = hwaoi_view(T.cam, v, &T.view), T.cam_color = T.color.image;
                 static uint64_t told[4];
                 for (int i = 0; i < 4 && told[i] != fh; i++)
                     if (!told[i]) {
@@ -817,10 +911,11 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
         hwaoi_temporal_scene_end(vk_exec_fragment_origin(ex), ex->depth.image != VK_NULL_HANDLE, ex->pass_ncolor,
                                  ex->color[0].format == FMT_LIGHT, ex->color[0].width, T.color.width)) {
         if (T.ended) return 0;
+        if (resting()) return T.ended = T.done = 1, 0;
         unsigned o[2], s[2];
         res_sizes(o, s);
         int open = ex->in_pass, native = T.color.width >= o[0];
-        if (T.color.level || T.color.base_layer) fail("a lighting target that is not level 0 / layer 0");
+        if (T.color.level || T.color.base_layer) fail("a lighting target that is not level 0 / layer 0", ex->fence);
         // native: FSR in place now; upscaling: FSR runs in place of the game's EASU (vk_temporal_dispatch)
         else if (scene_end(ex, native ? T.color.width : o[0], native ? T.color.height : o[1], native)) {
             if (backend() == BACKEND_FG) fg_only_done();
@@ -880,6 +975,5 @@ int vk_temporal_dispatch(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info
         rt_log("temporal: %s replaces the game's EASU (cs %016llx): %ux%u fmt %d -> %ux%u of %ux%u fmt %d", backend_name(),
                (unsigned long long)hash, T.sw, T.sh, (int)in->format, o[0], o[1], out->width, out->height, (int)out->format);
     }
-    fsr(ex, in->image, in->format, out->image, 0, 0, 1);
-    return T.done;
+    return fsr(ex, in->image, in->format, out->image, 0, 0, 1);
 }
