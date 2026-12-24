@@ -58,7 +58,8 @@ int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);
 int vk_dlss_offered(void);      // vk_dlss.h
-int vk_dlss_failed(void);
+int vk_temporal_upscales(void); // vk_temporal.h
+int vk_temporal_feeds_fg(void);
 int vk_fg_wanted(void);         // frame generation (vk_dlss.h)
 int vk_fg_offered(void);
 int vk_fg_failed(void);
@@ -954,8 +955,9 @@ static void rows_temporal(void) {
     bool fsr = vk_ffx_lib_present() != 0;
     if (!fsr) note = menu_text(UI_MENU_FFX_MISSING);
 #endif
-    // DLSS was asked for at start and does not run (no RTX card, a DLL missing, Streamline failed)
-    if (cur == 2 && at_start == 2 && vk_dlss_failed()) {
+    // The one asked for at start does not draw the picture now: it never ran (no RTX card, a DLL missing, Streamline
+    // failed, FSR's files not there), or it stopped after a failure and may come back (vk_temporal.c trouble).
+    if (cur && cur == at_start && !note && !vk_temporal_upscales()) {
         snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE), menu_text(UI_MENU_TEMPORAL_OFF));
         note = in_use;
     }
@@ -975,6 +977,8 @@ static void rows_temporal(void) {
     static const UiTextId dq[] = {UI_MENU_DLSS_Q_NATIVE, UI_MENU_FSR_Q_QUALITY, UI_MENU_FSR_Q_BALANCED,
                                   UI_MENU_FSR_Q_PERFORMANCE};
     if (!cur) opt_disable_next(UI_MENU_NEEDS_UPSCALING);
+    // The console's own 3D path has one scene size (RENDER_SCALE, which only the launcher shows)
+    else if (!strcmp(cfg_value("TOTK_RENDER_SCALE"), "game")) opt_disable_next(UI_MENU_NEEDS_NATIVE_3D);
     tip_next(cur == 2 ? UI_MENU_DLSS_QUALITY_TIP : UI_MENU_FSR_QUALITY_TIP);
     if (cur == 2) opt_choice("TOTK_DLSS_QUALITY", UI_MENU_TEMPORAL_QUALITY, dq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
     else opt_choice("TOTK_FSR_QUALITY", UI_MENU_TEMPORAL_QUALITY, fq, 4, UI_MENU_TEMPORAL_QUALITY_DESC);
@@ -1006,9 +1010,11 @@ static void row_frame_gen(void) {
     }
     static char in_use[96];
     const char *note = nullptr;
-    // asked for at start and it does not run (no RTX 40 or 50 card, a file missing), or the card stops below it
+    // asked for at start and it does not run (no RTX 40 or 50 card, a file missing), or the card stops below it, or it
+    // gets no scenes after a failure (vk_temporal.c trouble)
     int running = vk_fg_factor();
-    if (at_start && now == at_start && (vk_fg_failed() || (running && running != at_start))) {
+    if (running && !vk_temporal_feeds_fg()) running = 0;
+    if (at_start && now == at_start && (vk_fg_failed() || (vk_fg_factor() && running != at_start))) {
         snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE),
                  running >= 2 && running <= 6 ? all_names[running - 1] : menu_text(UI_MENU_TEMPORAL_OFF));
         note = in_use;

@@ -546,6 +546,20 @@ set PERF_OVERLAY=fps
 sleep 650
 shot state-frame-gen-overlay-{lang}
 """, 1920, 1080, 96, lang, {"MENU_PREVIEW_FG": "6"}, False)
+    # An upscaler asked for at start that does not run: its row and frame generation's say "in use: Off". With the console's
+    # own 3D path the quality row takes no change and says why.
+    for lang, mode in (("en", "fsr"), ("it", "dlss"), ("ru", "fsr"), ("zh-Hans", "dlss")):
+        yield (f"state-upscaler-off-{lang}", f"""
+set TEMPORAL={mode}
+set FRAME_GEN=4
+set RENDER_SCALE=game
+open
+""" + "key DownArrow tap\n" * 8 + f"""
+key RightArrow tap
+expect TEMPORAL={mode}
+expect {mode.upper()}_QUALITY=native
+shot state-upscaler-off-{lang}
+""", 1920, 1080, 96, lang, {"MENU_PREVIEW_UPSCALER_OFF": "1", "MENU_PREVIEW_FG": "4"}, False)
     # Greyed rows: Window size in fullscreen ("in use" the screen's size, 2560x1440 in the stubs), and the HDR rows on a
     # screen without HDR (MENU_PREVIEW_NO_HDR=1). A greyed row takes the cursor (its note shows) but no change. The HDR
     # case goes down past the page's last row to the action bar, then up once onto that row.

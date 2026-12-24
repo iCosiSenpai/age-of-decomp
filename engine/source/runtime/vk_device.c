@@ -28,7 +28,7 @@ static int g_dlss;
 // nvngx_dlss.dll and nvngx_dlssg.dll. A feature that cannot start says why in the log (aod_dlss.cpp).
 static void dlss_start(void) {
     int sr = vk_dlss_wanted(), fg = vk_fg_wanted();
-    vk_dlss_started(sr), vk_fg_started(fg);   // the menu says so when one was asked for and does not run
+    vk_fg_started(fg);   // the menu says so when it was asked for and does not run
     if (!sr && !fg) return;
     char dir[PLAT_PATH_MAX * 2], ngx[PLAT_PATH_MAX * 6];
     if (!vk_dlss_dir(dir, sizeof dir)) return;
