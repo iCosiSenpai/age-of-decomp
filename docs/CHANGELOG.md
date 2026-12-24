@@ -45,6 +45,14 @@ logs to find and fix problems: please report what you see, with the newest `game
 - A save you put back from a copy stays: leftovers in the save folder no longer take its place at the next start.
 - The game no longer runs twice on the same saves: the second one says so and closes.
 
+### Graphics memory
+- Handhelds and PCs with an AMD integrated graphics card on Windows: the game no longer keeps a second copy of its 4.6 GB
+  of graphics data in memory. Not tried on such a PC here.
+- Linux with a kernel older than 6.7: the game no longer copies all of its graphics data again for every picture, and
+  where the graphics driver takes no buffer over 4 GB it has a picture now. It says that a newer kernel is faster.
+- When graphics memory runs short the game goes on in cases where it ended or stood still. What finds no memory is left
+  out of that picture and tried again.
+
 ### Wide screens (21:9 and 32:9)
 - Menus opened over the game, as the pause menu and the abilities in battle, show the game blurred behind them over the
   whole width: it was squeezed into the middle, with black at both sides. The bars, the stars of the system menus, the
