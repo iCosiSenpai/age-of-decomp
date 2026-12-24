@@ -154,7 +154,7 @@ export const it: Record<string, string> = {
   "Choose game file": "Scegli il file del gioco",
   "Anonymous diagnostics": "Diagnostica anonima",
   "Help improve Age of Decomp": "Aiuta a migliorare Age of Decomp",
-  "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file.": "Ricostruisce l'immagine 3D da più fotogrammi: bordi più puliti e, a qualità più bassa, più velocità. AMD FSR funziona su quasi tutte le schede video e viene scaricato da AMD la prima volta. NVIDIA DLSS richiede una scheda RTX e il file DLSS di NVIDIA.",
+  "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. On Linux neither works yet.": "Ricostruisce l'immagine 3D da più fotogrammi: bordi più puliti e, a qualità più bassa, più velocità. AMD FSR funziona su quasi tutte le schede video e viene scaricato da AMD la prima volta. NVIDIA DLSS richiede una scheda RTX e il file DLSS di NVIDIA. Su Linux per ora non funziona nessuno dei due.",
   "Right arrow": "Freccia destra",
   "Right back button": "Pulsante posteriore destro",
   "Right back button 2": "Pulsante posteriore destro 2",

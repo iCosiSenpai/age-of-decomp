@@ -289,6 +289,7 @@ void *rt_patch_page(void);                                 // the page the patch
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
 void hwaoi_rate_diagnostic_frame(uint64_t frame);            // optional guest clock-consumer attribution
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
+void frame_step_slow_test(void);                           // HWAoI, a test: every update takes TOTK_SLOW_TEST ms longer
 int frame_step_native_rate(void);                          // HWAoI native scheduler-rate profile is enabled
 int frame_step_fast_rates(void);                           // HWAoI: this game was built with it (90 and 120 exist)
 int frame_step_restart_needed(void);                       // HWAoI: the limit set now needs it and the game runs without

@@ -53,10 +53,10 @@ void rt_patches_init(void) {
         // HWAoI: the native-display sets follow the 3D resolution when TOTK_NATIVE_1080 is unset (hwaoi_display.h).
         if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_NATIVE_1080"))
             on = hwaoi_native_wanted(NULL, cfg_value("TOTK_RENDER_SCALE"));
-        // HWAoI: the rate sets follow the frame limit the game starts with when TOTK_RATE_UNLOCK is unset: a game
-        // started at 30 or 60 runs the original code (frame_rate.c), except with COOP_60.
-        if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_RATE_UNLOCK"))
-            on = hwaoi_rate_sets_wanted(cfg_value("TOTK_FPS_LIMIT"), cfg_bool("TOTK_COOP_60"));
+        // HWAoI: the rate sets are on unless a developer turns them off (TOTK_RATE_UNLOCK=0). Up to 0.4.5 a game started
+        // at 30 or 60 went without: it slowed down with every picture the PC did not make in time (GitHub #155). At a
+        // steady 60 they give what the game's own code gives (frame_rate.c).
+        if (RT_TARGET_HWAOI && !strcmp(sets[i].env, "TOTK_RATE_UNLOCK")) on = 1;
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : on);
     }

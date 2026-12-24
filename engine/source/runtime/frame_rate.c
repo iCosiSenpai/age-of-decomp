@@ -77,19 +77,62 @@ static void frame_limit_live(void);
 // expressions give exactly what the game computes without the sets. At 30 every update is 2 ticks. Above 60 an update is
 // as long as it was, never shorter than the target's period and at most 2 ticks, the longest the game's own code makes
 // (the co-op step): under 30 fps the game slows down, as on the console.
-// With two players at 60 (COOP_60: the game then makes an update of 1 tick, not 2) the updates follow the clock too, 1
-// to 2 ticks long: two pictures of a battle are twice the work, and a PC that makes 45 of them a second would else play
-// at three quarters of the speed.
+// At 60 that holds as long as the PC makes 60 updates a second. The game does not leave updates out: pictures that wait
+// for the screen cost no speed (at 20 of them a second it still makes 60 updates), but where the updates themselves take
+// longer than 1/60 s, a processor's limit, it made 40 a second of 1 tick each and played at two thirds of the speed
+// (GitHub #155, a Steam Deck; #92 before it). Fewer updates mean fewer pictures: while those come slower than the limit
+// (rate_seen) an update follows the clock here too, 1 to 2 ticks long, which is 1 where only the screen is slow. Always
+// so with two players and COOP_60 (the game then makes an update of 1 tick, not 2).
 #define TICKS_LONGEST 2.0f
 static volatile int32_t two_players;                  // frame_step_players
+static volatile int32_t below_60;                     // rate_seen
 static void hwaoi_ticks_store(int hz) {
-    int whole = hz == 60 && !(two_players && cfg_bool("TOTK_COOP_60"));
+    int whole = hz == 60 && (two_players ? !cfg_bool("TOTK_COOP_60") : !below_60);
     float w[3] = {whole ? 0 : hz >= 60 ? 60.0f / (float)hz : TICKS_LONGEST, whole ? 0 : TICKS_LONGEST, whole};
     for (int i = 0; i < 3; i++) {
         uint32_t u;
         memcpy(&u, &w[i], 4);
         atomic_store_explicit(&hwaoi_tick_words[i], u, memory_order_release);
     }
+}
+
+// A slower processor for a test: TOTK_SLOW_TEST=<ms> of work in every update, where the game reads its first controller.
+void frame_step_slow_test(void) {
+    static double ms = -1;
+    if (ms < 0) {
+        const char *e = cfg_get("TOTK_SLOW_TEST");
+        ms = e ? atof(e) : 0;
+        if (!(ms >= 0)) ms = 0;
+    }
+    if (ms > 0) for (uint64_t end = kern_now_ns() + (uint64_t)(ms * 1e6); kern_now_ns() < end;) ;
+}
+
+// Whether the pictures keep up with a limit of 60: from the display times the pacer gives them, which are 1/60 s apart in
+// the long run whenever the game is in time (a late picture is followed by a short wait). Below 60: the last SEEN_N took
+// 2 % longer than they should. Back: BACK_N in a row in which none were lost, so that a rate around 60 does not switch all
+// the time (both ways of counting give the same speed there). A gap (loading, a debugger) says nothing.
+#define SEEN_N 30
+#define BACK_N 240
+static double seen[SEEN_N], seen_sum;
+static unsigned seen_n, seen_good;
+static uint64_t below_60_times;
+static int rate_seen(double dt) {       // returns whether below_60 changed
+    if (dt <= 0 || dt > STEP_RESET_S) {
+        seen_n = seen_good = 0;
+        seen_sum = 0;
+        return 0;
+    }
+    if (seen_n >= SEEN_N) seen_sum -= seen[seen_n % SEEN_N];
+    seen_sum += seen[seen_n % SEEN_N] = dt;
+    if (++seen_n < SEEN_N) return 0;
+    if (seen_n >= 2 * SEEN_N) seen_n -= SEEN_N;
+    double rate = seen_sum * 60.0 / SEEN_N;        // 1: 60 a second
+    seen_good = rate < 1.005 ? seen_good + 1 : 0;
+    if (below_60 ? seen_good < BACK_N : rate <= 1.02) return 0;
+    plat_xchg32(&below_60, !below_60);
+    if (below_60 && !below_60_times++)
+        rt_log("frame rate: HWAoI fewer than 60 pictures a second: updates follow the clock, 1 to 2 ticks long, until they are 60 again");
+    return 1;
 }
 
 void frame_step_init(void) {
@@ -109,8 +152,7 @@ void frame_step_init(void) {
         }
         frame_limit_live();
         rt_log("frame rate: HWAoI %s", hwaoi_rate_word ?
-               "native 60-Hz nodes use the requested rate and node-local elapsed step, the tick word fractional "
-               "ticks; experimental" :
+               "native 60-Hz nodes use the requested rate and node-local elapsed step, the tick word fractional ticks" :
                "original game clock; host presentation cap is independent");
         return;
     }
@@ -196,7 +238,7 @@ static void frame_limit_live(void) {
             atomic_store_explicit(hwaoi_rate_word, (uint32_t)hz, memory_order_release);
         }
         rt_log("frame rate: HWAoI %s target %d fps%s", hwaoi_rate_word ? "native scheduler" : "presentation", hz,
-               hwaoi_rate_word ? " (experimental node-local elapsed step and ticks)" : "");
+               hwaoi_rate_word && hz > 60 ? " (experimental)" : "");
         return;
     }
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
@@ -347,6 +389,7 @@ void frame_step_present(uint64_t display_ns, int interval) {
             step_store((float)step);
         }
     }
+    if (hwaoi_rate_word && last_ns && limit_hz == 60 && rate_seen(dt)) hwaoi_ticks_store(limit_hz);
     last_ns = display_ns;
     // The game clock of untimed script lines: what the game stepped this frame, the patch page's step with the
     // real-time step (kept through a reset), whole vsyncs without it.

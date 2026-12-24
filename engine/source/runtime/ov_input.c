@@ -275,6 +275,7 @@ static void npad_read_state(NpadState *out, uint32_t id, uint32_t want) {
     guide_icons(confirm);
     battle_buttons();
     camera_rate();
+    if (!slot && want == STYLE_FULL_KEY) frame_step_slow_test();
 }
 static void npad_states(Cpu *c, uint32_t want) {
     int max = (int)arg_x(c, 1);

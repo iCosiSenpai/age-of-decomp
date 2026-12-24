@@ -70,6 +70,12 @@ logs to find and fix problems: please report what you see, with the newest `game
   shops, the aside quests and the gallery reach the edges too, and the dark strip behind the abilities no longer ends in
   the middle of the row. Thanks to SCZeag (#139).
 
+### Speed
+- On a PC or handheld whose processor does not manage 60 steps of the game a second, everything played in slow motion: at
+  36 a second at 60 % of the speed. The steps get longer there now, and the game keeps its normal speed down to 30 a
+  second. Where it reaches 60 nothing changes. Thanks to lurmirari (#155), whose log and description from a Steam Deck
+  showed it, and to 6633and6633, who had reported it before (#92).
+
 ### Two players
 - Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
   once as with one player. A PC that does not reach 60 there still plays at full speed. Thanks to ThePlebacus (#140).
