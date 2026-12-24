@@ -23,6 +23,10 @@
 </p>
 
 <p align="center">
+  <a href="https://discord.gg/4jWhecrNgd"><b>Join Senpai's Clubroom on Discord</b></a>: help, news and chat about every iCosiSenpai project.
+</p>
+
+<p align="center">
   <img alt="Windows and Linux" src="https://img.shields.io/badge/windows%20%7C%20linux-x86--64-efe6d2?style=for-the-badge&labelColor=0f1115">
   <a href="LICENSE"><img alt="GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-4fd18b?style=for-the-badge&labelColor=0f1115"></a>
   <img alt="Vulkan" src="https://img.shields.io/badge/Vulkan-1.3-3fc6ff?style=for-the-badge&labelColor=0f1115">
