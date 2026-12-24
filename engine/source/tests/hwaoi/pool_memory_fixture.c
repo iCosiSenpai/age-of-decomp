@@ -148,6 +148,7 @@ VkResult vk_device_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
 int vk_astc_mode(void) { return 0; }
 void rec_begin(VkCommandBuffer cb) { (void)cb; }
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) { (void)cb, (void)crumb, (void)n; return 0; }
+VkResult rec_end_result(void) { return VK_SUCCESS; }
 void rec_stats_log(void) {}
 static int notices;
 void menu_notice(UiTextId head, UiTextId text, unsigned seconds) { CHECK(head && text && seconds); notices++; }
