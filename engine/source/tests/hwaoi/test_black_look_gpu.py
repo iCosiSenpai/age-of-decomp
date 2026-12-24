@@ -23,7 +23,7 @@ DEPS = aod_toolchain.GPU_DEPS
 def source():
     backend = (ROOT / "runtime/vk_backend.c").read_text(encoding="utf-8")
     a = backend.index("enum { LOOK_W = 64")
-    look = backend[a:backend.index("static const struct { const char *why; UiTextId head, text; } black_says", a)]
+    look = backend[a:backend.index("static const struct { const char *why, ", a)]
     return r'''
 #include <stdarg.h>
 #include <stdio.h>
