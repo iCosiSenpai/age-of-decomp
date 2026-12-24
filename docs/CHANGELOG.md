@@ -83,6 +83,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   second. Where it reaches 60 nothing changes. Thanks to lurmirari (#155), whose log and description from a Steam Deck
   showed it, and to 6633and6633, who had reported it before (#92).
 - 90 and 120 FPS, chosen while you play, start at once: the game no longer needs a restart for them.
+- Fewer short stops the first time you play a Challenges battle. The shaders the game is known to use, which it prepares
+  while it loads, now also come from 23 Challenges battles of every level group, not only from the story's missions. In
+  four of them, started as on a first day, the stops while playing went from six (34 to 87 ms each) to one of 3 ms.
+  Measured on an NVIDIA card, not on a Radeon. Thanks to the player on RecompLauncher whose report from an RX 9070 XT
+  asked for a smoother game.
 
 ### Two players
 - Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
