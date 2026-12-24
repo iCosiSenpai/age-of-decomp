@@ -1057,12 +1057,12 @@ def source_files():
 
 def engine_revision(files: dict[str, str]) -> str:
     """One id for the engine a bundle carries: the staged files of compiler/, config/, recomp/, runtime/ and tools/
-    with their hashes. Tests, notices and VERSION stay out, so a release that changes only those does not tell
+    with their hashes, and the Linux bundle's FSR library, which is ours. Tests, notices and VERSION stay out, so a release that changes only those does not tell
     players that the engine changed (the launcher offers a rebuild when this id is not the build's)."""
     h = hashlib.sha256()
     for path in sorted(files):
         parts = path.split("/")
-        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS:
+        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS or path == "deps/lib/libaod_fsr3.so":
             h.update(f"{path}\t{files[path]}\n".encode("utf-8"))
     return h.hexdigest()[:40]
 

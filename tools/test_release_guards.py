@@ -225,9 +225,23 @@ class StageGuardTests(unittest.TestCase):
             self.assertEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertEqual(engine.engine_revision({**base, "source/tests/new.py": "7"}), rev)
         # anything that goes into the game changes it
-        for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/x.py"):
+        base["deps/lib/libaod_fsr3.so"] = "9"
+        rev = engine.engine_revision(base)
+        for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/x.py", "deps/lib/libaod_fsr3.so"):
             self.assertNotEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertNotEqual(engine.engine_revision({**base, "source/recomp/new.py": "8"}), rev)
+
+    def test_the_linux_game_gets_its_fsr_library(self):
+        # AMD ships none for Linux: the toolchain builds engine/fsr3, the setup refuses a bundle without it, the build puts
+        # it beside the game, and the game looks for that name
+        name = "libaod_fsr3.so"
+        source = ROOT / "engine/source"
+        self.assertRegex((source / "compiler/backend.py").read_text(encoding="utf-8"), r'REQUIRED = [^=]*"deps/lib/' + name)
+        self.assertIn(f"(DEPS / 'lib').glob('{name}')", (source / "tools/build_game.py").read_text(encoding="utf-8"))
+        self.assertIn(f'#define VK_FFX_LINUX_LIB "{name}"', (source / "runtime/vk_ffx.h").read_text(encoding="utf-8"))
+        self.assertIn("linux_fsr3(TC)", (ROOT / "tools/engine.py").read_text(encoding="utf-8"))
+        self.assertIn("fidelityfx-LICENSE.txt", engine.LINUX_LICENSES)
+        self.assertIn("Permission is hereby granted", (ROOT / "engine/fsr3/LICENSE").read_text(encoding="utf-8"))
 
     def test_the_bundle_leaves_the_translator_sources_out_and_its_paths_fit_windows(self):
         # GitHub #110: Windows' own "Extract all" left out a Ryujinx source 154 characters long in the zip, and the

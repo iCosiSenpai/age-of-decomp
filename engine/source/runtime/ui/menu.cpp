@@ -55,6 +55,7 @@ VkResult vk_mem_refused(VkResult r);
 int vk_card_name(int i, char *out, size_t size, int *usable);
 int vk_card_used(void);
 int vk_ffx_lib_present(void);   // vk_ffx.h
+int vk_ffx_lib_fsr4(void);
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);
 int vk_dlss_offered(void);      // vk_dlss.h
