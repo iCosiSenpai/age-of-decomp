@@ -16,13 +16,32 @@ logs to find and fix problems: please report what you see, with the newest `game
 - On Windows 10 without its later updates the program that translates the game's shaders could not start: the game ran,
   with sound, and had no picture. It starts there now, and the setup tries it out before and after the build: if
   something else stops it, an antivirus for example, the setup says so instead of handing over a game without a picture.
-  Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens; whether this was
-  the cause on their PCs is still open.
+- If the game runs but its picture stays black, it now says so in the picture and in the window's title, with the reason
+  where it knows it and what you can do. The log has the numbers, your system and the overlays of other programs.
+- When the program that translates the shaders stops, hangs or is blocked for a while, the game tries again by itself and
+  what was missing appears. Before, it stayed missing until the next start, and on Linux the game could close without a
+  word.
+
+  Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens. Whether one of
+  these was the cause on their PCs is still open: if yours stays black, the log now says why.
 - Moving your `.nup` to another folder or drive no longer makes the setup build 8.5 GB of game data again, which needed
-  16 GB of free space and stopped the game from starting until there was room. A setup stopped halfway no longer leaves
-  8.5 GB behind at every try.
+  16 GB of free space and stopped the game from starting until there was room. The launcher asked for 25 GB even then:
+  now 2 GB are enough for a game that is already built. A setup stopped halfway no longer leaves 8.5 GB behind at every
+  try.
 - After a power cut during a setup, the next one goes on by itself. And when a setup fails it says why, in plain words:
   a full disk with the space that is missing, too little memory, or the first error.
+- A setting changed while the game is being built stays as you set it.
+- The first session after a build no longer waits for a small file to be written after each game file it opens.
+- On Linux, a game folder on an exFAT drive no longer compiles the whole game again at every setup, and folder names with
+  characters such as ( or & work.
+
+### Your saves
+- When the game cannot save, because the disk is full or another program blocks the save folder, it says so in the
+  picture, keeps trying, and tells you when your progress is saved. Before, it went on as if it had saved.
+- A game that stops on an error finishes the save it is writing first, and a leftover file that cannot be deleted no
+  longer stops the start.
+- A save you put back from a copy stays: leftovers in the save folder no longer take its place at the next start.
+- The game no longer runs twice on the same saves: the second one says so and closes.
 
 ### Wide screens (21:9 and 32:9)
 - Menus opened over the game, as the pause menu and the abilities in battle, show the game blurred behind them over the
@@ -33,6 +52,32 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Two players
 - Two new choices for the split screen, both off as on the console: 60 FPS instead of 30, and as many enemies at once as
   with one player. Both need a fast PC. Thanks to ThePlebacus (#140).
+- A gamepad that disconnects gets its player back when it returns, and the other player keeps theirs. Thanks to
+  FredericVincent0 (#153).
+- When you choose two players with only one device connected, the game says what is missing.
+
+### Controllers and the in-game menu
+- The game no longer stops for a moment when a mouse, a headset or any other device is plugged in or out, and its start
+  no longer waits for a gamepad's driver.
+- A Steam Deck's buttons, Steam Controllers and the HORIPAD for Steam have their right names, and the bottom button
+  confirms in menus.
+- A gamepad chosen for a player is found again when you switch it between cable and Bluetooth.
+- The menu and the launcher mark "restart" only for settings you changed since the game started. Thanks to TheBlueJay74
+  (#152).
+- Descriptions in the menu are no longer cut, also in small windows and with large text.
+
+### Launcher
+- It tells you how the game ended when you did not close it yourself, on every page, with the reason from the log and a
+  button to open the logs. More kinds of crash leave their reason in the log, and a start that stands still for three
+  minutes says where. Thanks to Delirium66 (#149), whose game closed without a word: the cause there is still open.
+- A game that never opens its window can be stopped from the launcher, and "Close the launcher when the game starts" no
+  longer leaves the game behind other windows without controllers.
+- AMD FSR is downloaded before the game starts, with its progress shown, and a slow or blocked connection no longer holds
+  the start.
+- The launcher's own updates on Windows no longer fail because its Bluetooth helper is still closing (from the update
+  after this one).
+- It uses the proxy set in Windows. Its messages are now in Italian and Chinese too.
+- RecompLauncher says which button to press when the game is not built or your `.nup` is missing.
 
 ## 0.4.5 (2026-12-14)
 

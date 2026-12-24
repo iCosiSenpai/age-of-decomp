@@ -113,7 +113,8 @@ don't read `refs/` trees wholesale; prefer one precise command over exploration.
 ```
 AGENTS.md CLAUDE.md README.md LICENSE THIRD_PARTY_NOTICES.md VERSION .gitignore .gitattributes .githooks/ .claude/
 .github/           CI (ci.yml: launcher + crate on Windows/Linux, content guard, scripts' tests), release.yml (draft
-                   release on v* tags), triage.yml + scripts/triage.js (issue/PR labels, game-file and missing-log notes),
+                   release on v* tags), triage.yml + scripts/triage.js (issue/PR labels, game-file and missing-log notes)
+                   and scripts/lure.js (hides comments that ask players to paste a command, warns once),
                    recomplauncher.yml (daily schema check + guide-change issue from packaging/recomplauncher-guide.txt),
                    codeql.yml, stale.yml (needs-info only), dependabot.yml, FUNDING.yml (the Sponsor button)
 apps/launcher/     Tauri 2 launcher (pnpm). src/ = Svelte 5 UI (settings catalogue: src/lib/settings/catalog.json),
@@ -213,10 +214,15 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   log `<dir>/logs/game-*.log`) and return its exit code (64 = not built, 65 = NUP missing or another file).
   `--game`: where the player's NUP is now; it must have the build's identity and goes to the game as `HWAOI_NUP_PATH`.
   Restart: the game ends with 75 (`game::RESTART_EXIT`, menu Restart, shown only when `AOD_RESTART_EXIT` is set) and
-  the caller starts it again in the same process (not when the window closes on Play without diagnostics).
+  the caller starts it again in the same process. The launcher stays, out of sight if the player wants that, until the
+  game has ended, and shows a card with a sentence per way it ended (`game.rs end_text`); its last line in the game's
+  log has the exit code and the seconds the game ran. Both starts fetch AMD's FSR DLLs first when they are missing
+  (`fsr.rs`, at most 90 s; the list is `vk_ffx_fetch_win.c`'s, a test compares them).
   `RECOMPLAUNCHER_MODE=bigpicture` → fullscreen. A Play that fails writes `<dir>/logs/launch-*.log` (RecompLauncher
   sends the newest .log under the install folder with a report); a game that ends with an error gets its log's end on
-  stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler.
+  stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler, 72 = the graphics driver stopped (`rt_fatal_code`), 73 =
+  another copy of the game has the save folder, 75 = Restart. Each needs a sentence in `game.rs`, `it.ts`, `zh.ts` and
+  `release.py` (`exit_codes`).
 - Paths: data = `AOD_DATA_DIR` > `RECOMPLAUNCHER_DATA` (RecompLauncher's `{data}`) > `data/` next to the exe if
   `portable.txt` > `%LOCALAPPDATA%\AgeOfDecomp`; engine bundle = `AOD_ENGINE_DIR` > `<exe dir>/engine` > repo
   `out/engine/<os>` (development).
@@ -288,7 +294,7 @@ is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide afte
 the folder when it opens it, and the setup moves it aside with the saves before a first build. `looks` (RecompLauncher's Shader tab, ReShade filters added to the game's process) is
 `{"graphics": "vulkan"}` since 2026-11-23, for a first test: the start program is the launcher's window, so
 RecompLauncher cannot work the API out by itself; with a look that fails here, go back to `allowed: false` + a reason. "Mods" needs a Thunderstore or GameBanana section with one of RecompLauncher's loaders (`nrm`,
-`otr`, `hmm`), and the game has no mod loader of that kind: add no such source just to get the tick.
+`otr`, `hmm`, `folder`), and nobody offers mods for this game there: add no such source just to get the tick.
 
 ## Controllers
 
@@ -321,14 +327,17 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 ## Testing
 
 - `cargo test` / `cargo clippy --all-targets -- -D warnings` in `crates/aod-nup` and `apps/launcher/src-tauri`;
-  `pnpm check` in `apps/launcher` (svelte-check + i18n: every `tr()` literal and catalogue text needs Italian).
+  `pnpm check` in `apps/launcher` (svelte-check; i18n: every `tr()` literal, every catalogue text and every message of
+  the Rust sources and `compiler/backend.py` that starts with a capital letter needs Italian and Chinese; the state
+  modules' own checks). `src-tauri/tests/setup.rs` runs a whole setup with a stand-in engine.
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
   upstream's F: tools first), `python3 tools/engine_tests.py` on Linux (system clang and zstd headers, the packages of
   `tools/requirements-engine.txt`). CI runs them on both (`windows-engine`, `engine-tests`) after building the shader
   translator (`engine.py translator`; with `AOD_REQUIRE_XLATE=1` a test that feeds it shaders fails instead of
   skipping without it, `aod_toolchain.XLATE`); a GPU test whose fixture cannot create a Vulkan instance there skips
-  and says so (`aod_toolchain.skip_without_vulkan`).
+  and says so (`aod_toolchain.skip_without_vulkan`). The runner also takes the files of `tests/` it names in `OUTSIDE`;
+  the others there are stale or need tools (docs/AUDIT.md, tenth audit).
 - In-game menu without the game: in `engine/source`, `py -I tests/menu_preview_test.py --out <dir>` (builds
   `tests/menu_preview.cpp` with the project llvm-mingw + deps, headless Vulkan on the local GPU; keyboard, pad,
   mouse, remap, quit, text-catalogue and screenshot scenarios for en/it/ru at 720p…4K; `--shots-only`). Shots go
