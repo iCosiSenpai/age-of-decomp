@@ -235,6 +235,8 @@ typedef struct {
     uintptr_t base;            // 0: rip - offset
     const char *stack;         // the callers in every module, innermost first ("a.dll+0x12 < b.dll+0x34"); NULL unknown
     int alone;                 // the system has ended every other thread already
+    int outside;               // no fault: the system ends the process on somebody's word (a closed console, Ctrl+C);
+                               // fn returns, and the process ends with the code it was given
 } PlatCrash;
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
 // Another module may have put its own handler in the place of ours since: ours again. From time to time.
@@ -245,7 +247,8 @@ void plat_crash_watch_exit(void);
 void plat_stderr_write(const char *p, size_t n);
 // A hang report (main.c): every other thread of the process as it is now, its name ("" when it has none) and the
 // addresses of its call stack, innermost first (the first is where it executes or waits). fn is called once per
-// thread, after that thread runs again. Returns how many threads were reported; 0 where the platform cannot.
+// thread, after that thread runs again. Any thread may ask, one report is made at a time. Returns how many threads were
+// reported; 0 when none can be, or when another report does not end.
 typedef struct {
     uint32_t id;
     char name[64];

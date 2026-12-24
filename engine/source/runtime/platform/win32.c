@@ -872,6 +872,7 @@ static void NTAPI on_thread(PVOID image, DWORD why, PVOID reserved) {
         c.module = module, c.rip = frames[i], c.offset = frames[i] - base;
     }
     c.stack = stack_text(frames, n);
+    c.outside = !c.module;   // Windows' own thread: Ctrl+C, Ctrl+Break, the console closed
     crash_fn(&c);
 }
 __attribute__((section(".CRT$XLE"), used)) static const PIMAGE_TLS_CALLBACK on_thread_entry = on_thread;   // the loader's
@@ -909,7 +910,7 @@ static void invalid_parameter(const wchar_t *expr, const wchar_t *func, const wc
 // While a thread is suspended nothing here may take a lock it could hold (the heap's, the C runtime's): only its
 // context is read and its stack unwound, into memory that exists already. Names and the callback come after it runs
 // again.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
@@ -920,7 +921,7 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE,
                               te.th32ThreadID);
         if (!h) continue;
-        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
         static CONTEXT ctx;
         memset(&t, 0, sizeof t);
         t.id = te.th32ThreadID;
@@ -956,6 +957,20 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         n++;
     }
     CloseHandle(snap);
+    return n;
+}
+
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables, and each could suspend the other for ever. So one after the other. One that ends in a crash never gives it
+// back: after 5 s the other goes without. The crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
     return n;
 }
 

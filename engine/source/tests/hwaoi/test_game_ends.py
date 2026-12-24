@@ -8,6 +8,7 @@ With 0.4.5 a C++ exception, a breakpoint, a broken heap, an exit() or a stack ov
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,10 +58,11 @@ class GameEndTests(unittest.TestCase):
         cls.exe = d / ("game" + aod_toolchain.EXE)
         cc(*objects, str(d / "stubs.c"), *aod_toolchain.PLATFORM_LIBS, "-o", str(cls.exe))
 
-    def start(self, end, profile="profile", **env):
+    def start(self, end, profile="profile", group=False, **env):
         env = dict(os.environ, END=end, END_LIBRARY=str(self.library), TOTK_MENU_LANG="en", **{k: str(v) for k, v in env.items()})
         return subprocess.Popen([str(self.exe), "--profile", str(self.dir / profile), "--probe-render"], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=self.dir)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=self.dir,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if group else 0)
 
     def log(self, end, code=71, **env):
         p = self.start(end, **env)
@@ -129,6 +131,32 @@ class GameEndTests(unittest.TestCase):
                 self.whole(out, "access violation", re.escape(self.library.name) if end == "fault" else None)
                 self.assertEqual(out.count("FATAL: "), 1, out)
                 self.assertEqual(out.count("the save gets"), 1, out)
+
+    def test_a_fault_while_the_hang_watch_looks_at_the_clock(self):
+        """The crash's time was later than the watch's then, and the difference of the two enormous: the process ended there."""
+        self.whole(self.log("race"), "access violation")
+
+    @unittest.skipUnless(WINDOWS, "on Linux such a signal ends the process without a word, as it should")
+    def test_a_closed_console_is_no_crash(self):
+        p = self.start("play", group=True)
+        try:
+            self.assertIn(b"the game runs", p.stdout.readline())
+            time.sleep(0.3)
+            try:
+                p.send_signal(signal.CTRL_BREAK_EVENT)
+            except OSError as e:
+                self.skipTest(f"no console here: {e}")
+            out = p.communicate(timeout=30)[0].decode("utf-8", "replace")
+        finally:
+            p.kill()
+        self.assertEqual(p.returncode & 0xFFFFFFFF, 0xC000013A, out)   # which the launcher reads as "ended from outside"
+        self.assertNotIn("FATAL", out)
+        self.assertRegex(out, r"(?m)^main: the system ended the game from outside \(Ctrl\+C, a closed console\): ntdll.dll\+0x")
+
+    def test_two_reports_of_every_thread_at_once(self):
+        """main.c's hang watch and input.c's of the gamepads."""
+        for _ in range(3):
+            self.assertIn("two reporters, 0 wrong", self.log("reports", 0))
 
     def test_a_start_that_stands_still_is_reported(self):
         p = self.start("stand", TOTK_HANG_SECONDS=1)

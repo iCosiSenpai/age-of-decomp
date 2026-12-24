@@ -1090,12 +1090,12 @@ static int after_call(uint64_t a) {
 
 // The stack is read, not unwound (that is for a thread itself to do, and not in a signal handler): every return address
 // in its first 32 KiB, so one a function has left behind may be among them.
-int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+static int threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
     DIR *dir = opendir("/proc/self/task");
     if (!dir) return 0;
     int n = 0, self = (int)syscall(SYS_gettid);
     for (struct dirent *e; (e = readdir(dir));) {
-        static PlatThreadStack t;   // one report at a time (the caller's own guard)
+        static PlatThreadStack t;   // one report at a time (plat_threads_report)
         static uint64_t stack[512];
         int tid = atoi(e->d_name);
         if (tid <= 0 || tid == self) continue;
@@ -1122,6 +1122,20 @@ int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *a
         n++;
     }
     closedir(dir);
+    return n;
+}
+
+// Two threads may want one at once (main.c's hang watch and input.c's of the gamepads): they would read into the same
+// variables. So one after the other. One that ends in a crash never gives it back: after 5 s the other goes without. The
+// crash report itself does not ask.
+int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg) {
+    static volatile int32_t busy;
+    for (int i = 0; plat_cas32(&busy, 1, 0); i++) {
+        if (i == 500) return 0;
+        plat_sleep_ms(10);
+    }
+    int n = threads_report(fn, arg);
+    plat_xchg32(&busy, 0);
     return n;
 }
 

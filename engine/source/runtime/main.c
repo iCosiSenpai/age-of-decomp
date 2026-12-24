@@ -426,6 +426,10 @@ static void crash_handler(const PlatCrash *x) {
         plat_exit_now(71);
     }
     if (!other) plat_xchg64(&crash_ns, (int64_t)plat_now_ns());
+    if (x->outside) {
+        rt_logf("main: the system ended the game from outside (Ctrl+C, a closed console): %s\n", x->stack ? x->stack : "");
+        return;
+    }
     if (x->brief) {
         char line[96];
         if (++briefs > 2 || wholes) crash_end(x);
@@ -518,7 +522,8 @@ static void hang_watch(void *arg) {
     for (;;) {
         plat_sleep_ms(1000);
         plat_crash_keep();   // a driver, SDL or an overlay loaded since may have taken the crash handler's place
-        uint64_t frames = gfx_stats().frames, now = plat_now_ns(), crash = (uint64_t)plat_cas64(&crash_ns, 0, 0);
+        uint64_t crash = (uint64_t)plat_cas64(&crash_ns, 0, 0);   // before now: one that begins in between is not old
+        uint64_t frames = gfx_stats().frames, now = plat_now_ns();
         if (crash && now - crash > CRASH_LIMIT_NS) plat_exit_now(71);   // the crash report itself stands still
         if (!limit) continue;
         if (test_at && frames >= test_at) {
@@ -547,7 +552,7 @@ static void hang_watch(void *arg) {
                     "of 3 at most):", boot_step, (double)(now - since) / 1e9, reports);
         kern_cores_report();   // first: a log cut at its end keeps it
         int n = 0;
-        if (!plat_threads_report(hang_thread, &n)) rt_log("hang: thread stacks cannot be read on this system");
+        if (!plat_threads_report(hang_thread, &n)) rt_log("hang: thread stacks cannot be read now");
         else rt_log("hang: %d threads listed; the game was left running", n);
     }
 }
