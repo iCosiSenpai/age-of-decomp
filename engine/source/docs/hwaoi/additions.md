@@ -23,12 +23,18 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
 | none of these can be made (a driver without buffers over 4 GiB, no sparse buffers) | shadow storage, and where that fails too an import whatever spoke against it (`import_last`) |
 
 - To see an AMD integrated GPU's way on any card: `MEMORY_CLASS=uma IMPORT_PART_MB=2048 HOST_BUDGET=5426`.
+- Within a submission a pool's bytes have one way: what the GPU writes into a mirror is in the pool's own buffer only at the
+  submission's end. An access a partial mirror cannot hold sends the whole pool to its own buffer, at once when the
+  submission has not written into the mirror, else between two commands (`partial_refused`, `vk_mem_give_back`), and the
+  mirror rests for `REST_SUBS` submissions. The random work of `test_pool_memory.py` finds any other way out.
 - A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
   ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
   `vk_mem_refused`: walk would run a whole called command buffer twice).
-- `vkQueueBindSparse` out of memory: the binds go again in pieces (`sparse_again`); a page refused alone is not resident.
-- The completion thread publishes a value before `vk_mem_collect`, which takes the upload lock: a thread that holds that
-  lock may wait for the value (`stage_settle`).
+- `vkQueueBindSparse` out of memory: the binds go again in pieces (`sparse_again`). A page refused alone for `BIND_TRY_NS`
+  ends the game: its commands are recorded, and zeros from there would go into the game's memory.
+- The completion thread never waits for the upload lock (`vk_mem_collect_try`): who holds it may wait for the callbacks of
+  every submission on its way (`stage_settle`). A value is done before what was retired for it is freed: who waits for a
+  value to get memory collects itself (`finish_and_collect`).
 
 ## Everything else, in the order it was added
 

@@ -53,7 +53,7 @@ def source(mutation=None):
         "static uint64_t import_part_end(")) + "\n" + small
     code += "\n".join(function(m, n) for n in (
         "static int copy_ranges(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "void vk_gpu_written(", "static void mirror_create(",
-        "static void own_buffer(", "static void partial_refused("))
+        "static void own_buffer("))
     draw = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
     notes = between(draw, "typedef struct { uint64_t addr, size; } Range;", "static CbRes *cur;")
     code += "\n" + "\n".join(function(draw, n) for n in ("void vk_exec_draw_given_back(", "static void note_written("))
@@ -235,7 +235,12 @@ static int import_last(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
  r->buf=new_buf(guest,BYTES);r->mem=(VkDeviceMemory)(uintptr_t)77;n_imports++;return 1;
 }
 static void pool_way(const PoolRec *r, const char *why) {(void)r;CHECK(why);}
-int vk_exec_leave_out(void) {return 0;}   // test_pool_memory.py: a command left out until a whole mirror is gone
+void vk_mem_collect(void) {CHECK(!shadow_held);}
+static void shadow_late(PoolRec *r, const char *why);
+static void own_buffer(const PoolRec *r, VkMemSpan *sp);
+static void partial_refused(PoolRec *r, VkMemSpan *sp) {   // what vk_mem_give_back does for it before its command runs again
+ if(!r->no_shadow)shadow_late(r,"its partial mirror cannot hold an access");own_buffer(r,sp);
+}
 static int given;    // mirrors given back
 static int decide;   // mirror_decide's answer: 0 refused, 1 partial, 2 whole
 static void staged_first(PoolRec *r);

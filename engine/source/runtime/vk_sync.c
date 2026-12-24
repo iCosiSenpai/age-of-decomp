@@ -300,10 +300,13 @@ WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint
 static void completion_main(void *arg) {
     VkCtx *c = arg;
     uint64_t short_ns = 0;   // when the wait or the counter's read first found no memory; 0 while they work
+    int owed = 0;            // a collection is still to be made
     plat_mutex_lock(&st_lock);
     for (;;) {
-        while (!stop && done == issued && !(qn && queue[qhead].fence <= done))
-            plat_cond_wait(&cv_work, &st_lock);
+        while (!stop && done == issued && !(qn && queue[qhead].fence <= done)) {
+            if (!owed) plat_cond_wait(&cv_work, &st_lock);
+            else if (!plat_cond_wait_ns(&cv_work, &st_lock, 2000000)) break;
+        }
         if (stop) break;
         uint64_t reached = done;
         if (issued > done) {
@@ -369,13 +372,17 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
-            // Before the collection, which takes the upload lock: a thread that holds it and was refused memory waits here
-            // for the callbacks above (vk_memory.c stage_settle), and nobody waits for what the collection frees.
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
+            owed = 1;
+        }
+        if (owed) {
+            // This thread never waits for the upload lock: who holds it and was refused memory waits for the callbacks of
+            // every submission on its way (vk_memory.c stage_settle). While the lock is taken the collection is tried
+            // again, and who needs its memory after a value is done collects itself (finish_and_collect).
             plat_mutex_unlock(&st_lock);
             uint64_t diagnostic_start = sync_diagnostics ? kern_now_ns() : 0;
-            vk_mem_collect();
+            owed = !vk_mem_collect_try();
             if (diagnostic_start) __atomic_fetch_add(&collection_ns, kern_now_ns() - diagnostic_start, __ATOMIC_RELAXED);
             plat_mutex_lock(&st_lock);
         }

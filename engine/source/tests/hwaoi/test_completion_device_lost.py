@@ -81,7 +81,9 @@ static void plat_cond_wait(PlatCond *c, PlatMutex *m) { (void)c, (void)m; stop =
 static void plat_cond_broadcast(PlatCond *c) { (void)c; }
 static uint64_t kern_now_ns(void) { return slept_ms * 1000000; }
 static uintptr_t plat_exe_base(void) { return 0; }
-static void vk_mem_collect(void) {}
+static int plat_cond_wait_ns(PlatCond *c, PlatMutex *m, uint64_t ns) { (void)c, (void)m, (void)ns; return 0; }
+static int taken, tries;   // the upload lock is taken for so many tries
+static int vk_mem_collect_try(void) { return tries++ >= taken; }
 static void ts_read_cb(void *arg) { (void)arg; }
 static void rt_vlogf(const char *fmt, va_list ap) { vprintf(fmt, ap); }
 static void rt_log_raw(const char *p, size_t n) { fwrite(p, 1, n, stdout); }
@@ -145,12 +147,13 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "max")) counter = UINT64_MAX;
     if (!strcmp(mode, "counter-lost")) counter_result = VK_ERROR_DEVICE_LOST;
     if (!strcmp(mode, "wait-lost")) wait_result = VK_ERROR_DEVICE_LOST;
+    if (!strcmp(mode, "lock-taken")) taken = 7;
     if (!strcmp(mode, "wait-memory")) no_memory_waits = 5;
     if (!strcmp(mode, "counter-memory")) no_memory_reads = 5;
     if (!strcmp(mode, "no-memory")) no_memory_waits = 1 << 30;
     VkCtx c = {0};
     completion_main(&c);
-    printf("done %llu\n", (unsigned long long)done);
+    printf("done %llu\ntries to collect %d\n", (unsigned long long)done, tries);
     return 0;
 }
 '''
@@ -193,6 +196,13 @@ class CompletionDeviceLostTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("callback 1\ncallback 2\ncallback 3\ndone 3", out)
         self.assertNotIn("callback 4", out)
+
+    def test_a_collection_the_upload_lock_kept_back_is_made_later(self):
+        for mode, tries in (("", 1), ("lock-taken", 8)):
+            with self.subTest(mode):
+                code, out = self.run_mode(mode)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"callback 3\ndone 3\ntries to collect {tries}\n", out)
 
     def test_the_next_submission_ending_early_is_not_a_lost_device(self):
         code, out = self.run_mode("in-flight")
