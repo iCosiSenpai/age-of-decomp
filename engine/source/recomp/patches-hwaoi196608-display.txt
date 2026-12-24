@@ -478,6 +478,51 @@ site hwaoi_load_signal main 0154fd48 b8ff8108 d503201f
 site hwaoi_load_signal main 01548448 f9002673 d0009829 f942c929 528d830a 72a0406a f9400129 8b0a0129 b8ff812a f9002673
 site hwaoi_load_signal main 01548470 b8ff8108 d503201f
 
+# Two races of the game's own (set hwaoi_races; Age of Decomp, 2026-12-24), found by reading its 85 task starts after the
+# one above; nobody has reported either.
+# - A worker of the file loader (main+1e64640) sets its state from 1 to 2 when it is woken, with a plain store after a
+#   plain look (1e646d8..1e646e8). The order to quit, 3, given between the two (1e645fc) was wiped out: the worker waits
+#   for a signal that never comes and the thread that ends it (1e64630) waits for the worker. Only a 1 becomes a 2 now.
+# - The scene's flags word, globals+0x1a248c8, is changed by the task main+1dc13c0 (bit 4) and by the thread that started
+#   it (bits 2 and 3) at the same time, each with a load, an `orr` and a store: the later store took the other's bit away,
+#   and with it one rebuild of the scene's tables or one frame's fade. The six stores change their own bit alone now.
+#   The word's other writers were not seen at work while that task runs.
+# The registers used are free there: each is written again, or the function returns, before anything reads them.
+set hwaoi_races TOTK_GAME_RACES 1
+site hwaoi_races main 01e646e8 b9000a68 91002269 5280002a 88eafd28
+site hwaoi_races main 011a3418 b829690a 8b090109 5280008a b8ea313f
+site hwaoi_races main 01dc17cc b829690a 8b090109 5280020a b8ea313f
+site hwaoi_races main 01dc17ec b9000109 52800209 b8e9111f
+site hwaoi_races main 01dcb71c b82b694c 8b0b014b 5280010c b8ec317f
+site hwaoi_races main 01df310c b829694b 8b090149 5280010b b8eb313f
+site hwaoi_races main 01df34ec b82a690b 8b0a010a 5280010b b8eb315f
+
+# "Nothing left to load", said too early (set hwaoi_load_idle; Age of Decomp, 2026-12-24). The game's loading thread
+# (main+19df240) takes a request out of its queue under the queue's lock (the count at 19df32c), gives the lock back and
+# only then raises its busy word (manager+0x30070, 19df348): in between the request is in neither. The eleven places that
+# ask whether everything is loaded read busy first and the count, under the lock, second, so a request taken between the
+# two reads is missed as well, whatever the thread does. The request is then still to be read from the disk while the
+# game goes on: main+14d5fa0, which asks again and again until a loading is over, ends too early, and the step after it
+# (main+e4aba0) gives the scene's objects what has been loaded so far, once. Later steps ask again before they go on.
+# Now the thread raises busy under the lock, with the count (only for a request with a function to call, as before; the
+# `casal` that follows finds it raised), and each place adds busy to the count it reads under that lock: x10 = queue
+# - 0x18058. No single place closes it. 14d5fa0 reads the flag of hwaoi_load_signal under the lock too, before the count
+# (w9): the loading task queues requests right before it sets that flag, and they were missed when it did both between
+# the count and the flag.
+set hwaoi_load_idle TOTK_LOAD_IDLE 1
+site hwaoi_load_idle main 019df32c a900250a a900250a dac0134b d346fd6b 5200016b 889ffeeb
+site hwaoi_load_idle main 014d6044 f8786919 88dffea9 d140632a d101614a 88dffd4a f8786908 5ac01129 53057d29 8b0a0108 8b090119
+site hwaoi_load_idle main 00e0fac4 f8696916 d14062ca d101614a 88dffd4a f8696916 8b0a02d6
+site hwaoi_load_idle main 00e49790 f8696915 d14062aa d101614a 88dffd4a f8696915 8b0a02b5
+site hwaoi_load_idle main 00e49a38 f8696916 d14062ca d101614a 88dffd4a f8696916 8b0a02d6
+site hwaoi_load_idle main 00e49b88 f8696908 d140626a d101614a 88dffd4a f8696908 8b0a0108
+site hwaoi_load_idle main 00e4aa50 f8696908 d140626a d101614a 88dffd4a f8696908 8b0a0108
+site hwaoi_load_idle main 00e4ab84 f8696908 d140626a d101614a 88dffd4a f8696908 8b0a0108
+site hwaoi_load_idle main 014e0c48 f8696915 d14062aa d101614a 88dffd4a f8696915 8b0a02b5
+site hwaoi_load_idle main 0154b534 f8696916 d14062ca d101614a 88dffd4a f8696916 8b0a02d6
+site hwaoi_load_idle main 019b4f10 f8696908 d140626a d101614a 88dffd4a f8696908 8b0a0108
+site hwaoi_load_idle main 01af5a08 f8696915 d14062aa d101614a 88dffd4a f8696915 8b0a02b5
+
 # Cheats (GitHub #65), each off unless its setting is on.
 # Infinite rupees (set aod_cheat_rupees, CHEAT_RUPEES): the rupees are a u32 at +8 of the player's data record, which
 # every change reaches through the same chain (a table of records, +0x10, two loads) and clamps to 9,999,999

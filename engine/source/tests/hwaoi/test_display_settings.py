@@ -64,7 +64,7 @@ class A64:
         import re
         for line in text:
             op, _, rest = line.partition(" ")
-            memory = re.search(r"\[(\w+)(?:, #(-?\w+))?\]", rest)
+            memory = re.search(r"\[(\w+)(?:, (?:#(-?\w+)|(x\d+)))?\]", rest)
             args = [a.strip() for a in re.sub(r"\[.*", "", rest).split(",") if a.strip()]
             imm = int(args[-1][1:], 0) if args and args[-1].startswith("#") and "." not in args[-1] else None
             size = {"w": 4, "x": 8, "s": 4, "q": 16}
@@ -73,8 +73,17 @@ class A64:
                 old = int.from_bytes(block[off:off + 4], "little")
                 block[off:off + 4] = self.reg(args[0]).to_bytes(4, "little")
                 self.put(args[1], old)
+            elif op in ("ldsetal", "ldclral", "casal"):   # w<bits>, w<old>, [x<address>]; casal w<expected>, w<new>
+                block, off = self.at(self.reg(memory.group(1)), 4)
+                old, a, b = int.from_bytes(block[off:off + 4], "little"), self.reg(args[0]), self.reg(args[1])
+                new = old | a if op == "ldsetal" else old & ~a if op == "ldclral" else b if old == a else old
+                block[off:off + 4] = new.to_bytes(4, "little")
+                got = args[0] if op == "casal" else args[1]
+                if got != "wzr":
+                    self.put(got, old)
             elif memory:
                 address = self.reg(memory.group(1)) + int(memory.group(2) or "0", 0)
+                address += self.reg(memory.group(3)) if memory.group(3) else 0
                 for a in args:
                     width = {"b": 1, "h": 2}.get(op[-1], size[a[0]])
                     block, off = self.at(address, width)
@@ -85,7 +94,7 @@ class A64:
                         else:
                             self.put(a, int.from_bytes(data, "little"))
                     else:
-                        assert op in ("str", "strh") and a[0] in "wxs", line
+                        assert op in ("str", "strh", "stp", "stlr") and a[0] in "wxs", line
                         block[off:off + width] = self.v[int(a[1:])][:4] if a[0] == "s" else self.reg(a).to_bytes(width, "little")
                     address += width
             elif op == "dup":
@@ -137,7 +146,7 @@ class A64:
             elif op == "nop":
                 pass
             elif op in ("add", "sub", "and", "orr", "eor", "lsr", "bic"):
-                a, b = self.reg(args[1]), self.reg(args[2]) if imm is None else imm
+                a, b = self.reg(args[1]), int(args[2][1:], 0) if args[2].startswith("#") else self.reg(args[2])
                 if args[-1].startswith("lsl #"):
                     b <<= int(args[-1][5:])
                 self.put(args[0], {"add": a + b, "sub": a - b, "and": a & b, "orr": a | b, "eor": a ^ b,
@@ -874,6 +883,155 @@ class DisplaySettingsTests(unittest.TestCase):
                 self.assertEqual(loading(before, after, at_once), 1)
             self.assertEqual(loading([handed], [clear], False), 1)
             self.assertEqual(loading([handed], [clear], True), 0)  # the game's own order: the "finished" is lost
+
+    def set_texts(self, name, env):
+        """{address: (the site's replacement, the game's own instruction)} of a set, as capstone's text."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        index = [row[0] for row in table.sets].index(name)
+        self.assertEqual(table.sets[index], (name, "TOTK_" + env, 1))
+        self.assertIn(f'"{env}",', (ROOT / "runtime/cfg.c").read_text(encoding="utf-8"))
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        text = lambda site, words: [f"{i.mnemonic} {i.op_str}".strip() for w in words
+                                    for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + site)]
+        return {site: (text(site, row[1]), text(site, [row[2]])) for site, row in table.sites["main"].items() if row[0] == index}
+
+    def test_the_games_own_races_keep_what_the_other_thread_wrote(self):
+        """hwaoi_races: a worker's order to quit, given while it is being woken, and the bits two threads change in one
+        word at the same time. Each is played with the game's own instruction too, where the other's write is lost."""
+        sites = self.set_texts("hwaoi_races", "GAME_RACES")
+        number = lambda block: struct.unpack("<I", block)[0]
+        wake = sites.pop(0x1e646e8)
+        WORKER, QUIT = 0x9000000000, 3
+
+        def woken(store, before, order_at):
+            """The worker's state after it was woken in `before`; the order to quit comes before step order_at."""
+            state = bytearray(struct.pack("<I", before))
+            cpu = A64({WORKER + 8: state}, {19: WORKER})
+            for n, step in enumerate((["ldr w8, [x19, #8]"], ["mov w8, #2"], store, [])):
+                if n == order_at:
+                    state[:] = struct.pack("<I", QUIT)
+                if n and cpu.x[8] == QUIT:                 # its own test, which skips the store
+                    continue
+                cpu.run(step)
+            return number(state)
+        for before in (1, 2):                              # waiting for its first request, or after one
+            self.assertEqual([woken(wake[0], before, at) for at in (None, 0, 1, 2, 3)], [2, 3, 3, 3, 3])
+            self.assertEqual([woken(wake[1], before, at) for at in (None, 0, 1, 2, 3)], [2, 3, 2, 2, 3])   # lost: it hangs
+        # The flags word: how each place reads it, its bit, and whether it clears it.
+        WORD = 0x9100000000 + 0x1a248c8
+        places = {0x11a3418: ("w10", "x8", "x9", 4, 0), 0x1dc17cc: ("w10", "x8", "x9", 0x10, 0), 0x1dc17ec: ("w10", "x8", None, 0x10, 1),
+                  0x1dcb71c: ("w12", "x10", "x11", 8, 0), 0x1df310c: ("w11", "x10", "x9", 8, 0), 0x1df34ec: ("w11", "x8", "x10", 8, 0)}
+        self.assertEqual(set(places), set(sites))
+        task = {0x1dc17cc, 0x1dc17ec}                      # main+1dc13c0; the others are its starter's thread
+
+        def start(memory, site):
+            value, base, index, bit, clears = places[site]
+            cpu = A64(memory, {int(base[1:]): 0x9100000000} if index else {int(base[1:]): WORD})
+            if index:
+                cpu.x[int(index[1:])] = 0x1a248c8
+            cpu.run([f"ldr {value}, [{base}{', ' + index if index else ''}]",
+                     f"and w9, {value}, #{0xffffffff ^ bit:#x}" if clears else f"orr {value}, {value}, #{bit:#x}"])
+            return cpu
+        for first in sites:
+            for second in sites:
+                if (first in task) == (second in task):
+                    continue
+                for which in (0, 1):
+                    block = bytearray(struct.pack("<I", 0x101 | (0x10 if places[first][4] or places[second][4] else 0)))
+                    want = number(block)
+                    for site in (first, second):
+                        want = want & ~places[site][3] if places[site][4] else want | places[site][3]
+                    cpus = [start({WORD: block}, site) for site in (first, second)]   # both have read the word
+                    for cpu, site in zip(cpus, (first, second)):
+                        cpu.run(sites[site][which])
+                    (self.assertEqual if which == 0 else self.assertNotEqual)(number(block), want, f"{first:#x} {second:#x}")
+
+    def test_nothing_is_left_to_load_only_when_the_last_request_is_done(self):
+        """hwaoi_load_idle: the loading thread takes the last request out of its queue while another thread asks whether
+        everything is loaded. Every order of the two threads' steps is played at every place that asks."""
+        sites = self.set_texts("hwaoi_load_idle", "LOAD_IDLE")
+        MANAGER, RING, FLAG, FUNCTION = 0x9000000000, 0x9100000000, 0x9200000000, 0x7000000000
+        QUEUE, BUSY, COUNT = MANAGER + 0x480c8, MANAGER + 0x30070, RING + 0x10020
+        take, wait = 0x19df32c, 0x14d6044
+        # where the queue is, where the count goes and what holds its place in the ring
+        asks = {0xe0fac4: (22, 22, 9), 0xe49790: (21, 21, 9), 0xe49a38: (22, 22, 9), 0xe49b88: (19, 8, 9), 0xe4aa50: (19, 8, 9),
+                0xe4ab84: (19, 8, 9), wait: (25, 25, 24), 0x14e0c48: (21, 21, 9), 0x154b534: (22, 22, 9), 0x19b4f10: (19, 8, 9),
+                0x1af5a08: (21, 21, 9)}
+        self.assertEqual(set(sites), {take, *asks})
+
+        def orders(threads, memory, facts):
+            """Plays every order of the threads' steps; the results of each order that ends. A step is a list of
+            instructions or a function of (cpu, facts); "lock" and "unlock" are the queue's lock."""
+            ends = []
+
+            def go(at, cpus, memory, facts, owner):
+                moved = False
+                for t, steps in enumerate(threads):
+                    if at[t] == len(steps) or (steps[at[t]] == "lock" and owner is not None):
+                        continue
+                    moved = True
+                    mem = {a: bytearray(b) for a, b in memory.items()}
+                    now = [A64(mem, c.x) for c in cpus]
+                    known, step, held = dict(facts), steps[at[t]], owner
+                    if step == "lock":
+                        held = t
+                    elif step == "unlock":
+                        held = None
+                    elif callable(step):
+                        step(now[t], known)
+                    else:
+                        now[t].run(step)
+                    go([a + (i == t) for i, a in enumerate(at)], now, mem, known, held)
+                if not moved:
+                    ends.append(facts)
+            go([0] * len(threads), [A64({}, c) for c in facts.pop("registers")], memory, facts, None)
+            return ends
+
+        def says(cpu, facts, count):
+            facts["count"] = cpu.x[count] & 0xffffffffffffffff
+            facts["left"] = facts["request"] != "done"     # as it is when the count has been read, under the lock
+
+        def play(place, which, function=FUNCTION):
+            """Orders in which the place says "all loaded" with the request still to be done."""
+            queue, count, index = asks[place]
+            loading = ["lock", sites[take][which], lambda cpu, facts: facts.update(request="taken" if function else "done"),
+                       "unlock"] + ([["mov w8, #0", "casal w8, w25, [x23]"],
+                                     lambda cpu, facts: facts.update(request="done"), ["swpal wzr, w8, [x23]"]] if function else [])
+            asking = [["mov w8, #0", "casal w8, wzr, [x9]"], lambda cpu, facts: facts.update(busy=cpu.x[8]), "lock",
+                      lambda cpu, facts: cpu.x.update({8: RING, index: 0x10020}),
+                      sites[place][which], lambda cpu, facts: says(cpu, facts, count), "unlock"]
+            memory = {COUNT - 8: bytearray(struct.pack("<QQ", 7, 1)), BUSY: bytearray(4), FLAG: bytearray(struct.pack("<I", 1))}
+            ends = orders([loading, asking], memory, {"request": "queued", "registers": [
+                {8: COUNT - 8, 9: 0, 10: 8, 23: BUSY, 25: 1, 26: function}, {9: BUSY, queue: QUEUE, 21: FLAG} if queue != 21 else
+                {9: BUSY, 21: QUEUE}]})
+            self.assertGreater(len(ends), 8)
+            self.assertTrue(any(not e["left"] and not e["count"] and e["busy"] != 1 for e in ends))   # it does say so in the end
+            return [e for e in ends if e["left"] and not e["count"] and e["busy"] != 1]
+        for place in asks:
+            with self.subTest(place=hex(place)):
+                self.assertEqual(play(place, 0), [])
+                self.assertTrue(play(place, 1))            # the game's own order: the request is overlooked
+        # The thread's own site alone closes nothing: a place that read busy before it was raised still misses the request.
+        both = sites[0x19b4f10]
+        sites[0x19b4f10] = (both[1], both[1])
+        self.assertTrue(play(0x19b4f10, 0))
+        # A request without a function is over once it is taken, and does not leave the thread busy for ever.
+        self.assertEqual(play(0xe4aa50, 0, function=0), [])
+
+        # main+14d5fa0 waits for the loading task's flag too, which the task sets after its last request.
+        def last_request(which):
+            task = ["lock", ["ldr x9, [x8, #8]", "add x9, x9, #1", "str x9, [x8, #8]"],
+                    lambda cpu, facts: facts.update(request="queued"), "unlock", ["swpal w21, w8, [x20]"]]
+            waiting = ["lock", lambda cpu, facts: cpu.x.update({8: RING}), sites[wait][which],
+                       lambda cpu, facts: says(cpu, facts, 25), "unlock",
+                       ["mov w8, #0", "casal w8, wzr, [x21]"], lambda cpu, facts: facts.update(flag=cpu.x[8])]
+            memory = {COUNT - 8: bytearray(16), BUSY: bytearray(4), FLAG: bytearray(4)}
+            ends = orders([task, waiting], memory, {"request": "none", "registers": [
+                {8: COUNT - 8, 20: FLAG, 21: 1}, {21: FLAG, 24: 0x10020, 25: QUEUE}]})
+            return [e for e in ends if not e["count"] and e["flag"]]
+        self.assertEqual(last_request(0), [])
+        self.assertTrue(last_request(1))
 
     PAGE, PANE, PARENT, MATRIX, CONTEXT = 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
 

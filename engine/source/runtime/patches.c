@@ -44,7 +44,7 @@ void rt_patches_init(void) {
     if (!plat_mem_commit(RT_PATCH_PAGE, 0x1000))
         rt_fatal("patches: cannot commit the patch page at %#llx", RT_PATCH_PAGE);
     page = (void *)(uintptr_t)RT_PATCH_PAGE;
-    char list[512];
+    char list[1024];   // 30 sets with their names: longer than 512 since 0.4.5, and the log cut the last ones off
     size_t n = 0;
     list[0] = 0;
     for (int i = 0; i < RT_PATCH_COUNT; i++) {
