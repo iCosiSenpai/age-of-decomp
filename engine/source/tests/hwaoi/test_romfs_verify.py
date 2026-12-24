@@ -115,6 +115,7 @@ class RomfsVerify(unittest.TestCase):
         libraries = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-lwinmm"] if windows
                      else ["-ldl", "-pthread"])
         flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections",
+                 *(["-D_WIN32_WINNT=0x0A00"] if windows else []),
                  "-I", str(cls.build), "-I", str(RUNTIME)]
         romfs_o = cls.build / "romfs.o"
         subprocess.run([cc, *flags, "-Dplat_file_pread=fixture_pread", "-Dplat_file_write_atomic=fixture_write_atomic",
