@@ -277,7 +277,22 @@ uint64_t plat_counter(void) {
 uint64_t plat_counter_hz(void) { return qpc_freq(); }
 
 // The default timer tick is 15.6 ms; a 1 ms wait would cost a full tick.
-void plat_timer_1ms(void) { timeBeginPeriod(1); }
+// Windows 11 keeps a process' 1 ms timer only while one of its windows can be seen, and gives a process without one the
+// slower "eco" share of the processor: with its window covered, minimised or behind the lock screen a game that has time
+// to spare ran at 55 to 56 fps, not 60. Asking for neither (a mask with its state left 0) keeps both as they are in front.
+// Windows 10 knows only the second one and refuses the first.
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+void plat_timer_1ms(void) {
+    timeBeginPeriod(1);
+    PROCESS_POWER_THROTTLING_STATE s = {.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION};
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s)) {
+        s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+    }
+}
 
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
