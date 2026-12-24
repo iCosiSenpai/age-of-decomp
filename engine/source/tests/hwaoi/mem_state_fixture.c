@@ -107,7 +107,9 @@ int main(void) {
     uint64_t pages[4];
     int watch = plat_mem_watch();
     *(volatile uint8_t *)(uintptr_t)(at + 5 * PAGE) = 2;
-    while (plat_mem_written(at, big, pages, 4, 1) == 4) {}
+    // Many at a time: every question walks the range from its start (4 at a time took a CI machine 40 to 120 s).
+    static uint64_t many[1 << 16];
+    while (plat_mem_written(at, big, many, 1 << 16, 1) == 1 << 16) {}
     *(volatile uint8_t *)(uintptr_t)(at + 7 * PAGE) = 3;
     uint64_t n = plat_mem_written(at, big, pages, 4, 1);
     CHECK(watch == PLAT_WATCH_ON ? n == 1 && pages[0] == at + 7 * PAGE : n == UINT64_MAX);
