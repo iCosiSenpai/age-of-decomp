@@ -264,7 +264,8 @@ fn end_text(code: Option<i32>, opened: bool, stopped: bool) -> Option<&'static s
         }
         (73, _) => "The game is already running with the same saves. Close that one first, then start the game again.",
         (RESTART_EXIT, _) => "The game asked to be started again right after its start. Press Play.",
-        (1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager or an antivirus.",
+        // the Task Manager says 1, PowerShell's Stop-Process and .NET's Process.Kill -1
+        (1 | -1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager or an antivirus.",
         // Ctrl+C, the end of the session; SIGHUP, SIGINT, SIGQUIT, SIGTERM
         (_, 0xC000_013A | 0x4001_0004 | 0xC000_026B) | (129 | 130 | 131 | 143, _) => "The game was ended from outside.",
         (137, _) => "The system or another program ended the game. The system does that when memory runs out.",
@@ -627,6 +628,8 @@ mod tests {
             assert_eq!(say(crash), Some("The game crashed."), "{crash}");
         }
         assert!(say(0xC000_0135u32 as i32).unwrap().contains("could not load a file"));
+        #[cfg(windows)]
+        assert!([1, -1].iter().all(|&c| say(c).unwrap().starts_with("Another program ended the game")));
         assert!(say(128 + 9).unwrap().contains("memory runs out"));
         assert_eq!(say(128 + 15), Some("The game was ended from outside."));
         assert_eq!([70, -1073741819, 139, 1].map(code_text), ["70", "0xC0000005", "139 (signal 11)", "1"]);
