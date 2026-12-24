@@ -1,7 +1,7 @@
 // AMD FSR (FSR 3.1 API, FSR 4 where the library offers it) through the ffx-api C interface, for the temporal path
 // (vk_temporal.c, HWAOI_TEMPORAL=fsr). The library is a separate file next to the executable, loaded at run time and
-// never linked: amd_fidelityfx_upscaler_vk.so (fsr4-vk, built by tools/build_fsr4_vk.sh) on Linux, AMD's
-// amd_fidelityfx_loader_vk.dll + amd_fidelityfx_upscaler_vk.dll on Windows. Without it every call does nothing.
+// never linked: AMD's amd_fidelityfx_loader_vk.dll + amd_fidelityfx_upscaler_vk.dll on Windows; on Linux our build of
+// AMD's FSR 3.1 sources (engine/fsr3), or fsr4-vk where a player built it. Without it every call does nothing.
 // Ported from totk-pc-recomp (branch linux-fsr4-vk, runtime/vk_ffx.h); frame generation and the Windows model hook
 // are left out.
 #pragma once
@@ -39,4 +39,5 @@ void vk_ffx_release(void *ctx);
 const char *vk_ffx_version(void);   // the upscaler version in use, for the log ("" before vk_ffx_init)
 int vk_ffx_takes_reactive(void);    // that version is an FSR 3, whose use of the reactive mask is known (FSR 4's is not here)
 int vk_ffx_lib_present(void);       // the library's file is next to the executable
-#define VK_FFX_LINUX_LIB "amd_fidelityfx_upscaler_vk.so"
+#define VK_FFX_LINUX_LIB "libaod_fsr3.so"                    // engine/fsr3, brought by the game
+#define VK_FFX_LINUX_FSR4 "amd_fidelityfx_upscaler_vk.so"   // fsr4-vk (tools/build_fsr4_vk.sh), used when it is there
