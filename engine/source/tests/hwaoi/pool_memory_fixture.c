@@ -8,12 +8,15 @@
 //
 // The pools have the game's sizes (the large one 4655 MiB of address space, of which some pieces have memory). A case is a
 // process of its own: test_pool_memory.py starts one for each.
+//
+// With REAL_GPU the same questions go to a Vulkan driver and to the system's own write watch (test_pool_memory_gpu.py).
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef REAL_GPU
 // What the system says, instead of the platform file's own answers.
 #define plat_mem_watch fixture_watch
 #define plat_commit_info fixture_commit
@@ -23,6 +26,7 @@ int fixture_watch(void);
 void fixture_commit(double *proc_mb, double *used_mb, double *limit_mb);
 double fixture_growth(void);
 uint64_t fixture_writable(uint64_t addr, uint64_t n);
+#endif
 
 #include "vk_memory.c"
 #include "ui/menu.h"
@@ -68,14 +72,18 @@ const char *cfg_value(const char *key) { const char *v = cfg_get(key); return v 
 int cfg_bool(const char *key) { (void)key; return 0; }
 
 // ---- the system: guest memory with a write watch, which an old kernel does not have
+#define SPACE (6ull << 30)
+static uint64_t base;                          // SPACE bytes of address space
+#ifdef REAL_GPU
+static void wrote(uint64_t a, uint64_t n) { (void)a, (void)n; }
+static uint64_t written(uint64_t a, uint64_t n, uint64_t *pages, uint64_t max, int reset) { return plat_mem_written(a, n, pages, max, reset); }
+#else
 static int old_kernel;
 static double commit_used = 20000, commit_limit = 57270, commit_growth;
 int fixture_watch(void) { return old_kernel; }   // PLAT_WATCH_OLD
 void fixture_commit(double *p, double *u, double *l) { *p = 1, *u = commit_used, *l = commit_limit; }
 double fixture_growth(void) { return commit_growth; }
 uint64_t fixture_writable(uint64_t addr, uint64_t n) { (void)addr; return n; }
-#define SPACE (6ull << 30)
-static uint64_t base;                          // SPACE bytes of address space
 static uint8_t *dirty;                         // a byte per page: written since the watch was asked
 static PlatMutex dirty_guard = PLAT_MUTEX_INIT;
 static void wrote(uint64_t a, uint64_t n) {
@@ -99,6 +107,7 @@ static uint64_t written(uint64_t a, uint64_t n, uint64_t *pages, uint64_t max, i
     plat_mutex_unlock(&dirty_guard);
     return got;
 }
+#endif
 uint64_t mem_written_pages(uint64_t a, uint64_t n, uint64_t *pages, uint64_t max) { return written(a, n, pages, max, 1); }
 uint64_t mem_written_peek(uint64_t a, uint64_t n, uint64_t *pages, uint64_t max) { return written(a, n, pages, max, 0); }
 int mem_prepare_range(uint64_t a, uint64_t n) { return a >= base && a + n <= base + SPACE; }
@@ -143,6 +152,130 @@ void rec_stats_log(void) {}
 static int notices;
 void menu_notice(UiTextId head, UiTextId text, unsigned seconds) { CHECK(head && text && seconds); notices++; }
 
+#ifdef REAL_GPU
+// ---- the graphics card: a Vulkan device
+#undef vkCmdCopyBuffer
+#undef vkCmdFillBuffer
+#undef vkCmdPipelineBarrier2
+static VkCtx ctx;
+VkCtx *vk_ctx(void) { return &ctx; }
+int vk_init(void) { return 1; }
+static PlatRMutex queue_guard;
+void vk_queue_lock(void) { plat_rmutex_lock(&queue_guard); }
+void vk_queue_unlock(void) { plat_rmutex_unlock(&queue_guard); }
+void rc_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer a, VkBuffer b, uint32_t n, const VkBufferCopy *r) { vkCmdCopyBuffer(cb, a, b, n, r); }
+void rc_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) { vkCmdFillBuffer(cb, b, o, n, v); }
+void rc_vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *d) { vkCmdPipelineBarrier2(cb, d); }
+void rc_vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool p, uint32_t a, uint32_t b) { (void)cb, (void)p, (void)a, (void)b; }
+void rc_vkCmdWriteTimestamp(VkCommandBuffer cb, VkPipelineStageFlagBits s, VkQueryPool p, uint32_t i) { (void)cb, (void)s, (void)p, (void)i; }
+static volatile int32_t wrong, invalid;
+typedef struct Buf Buf;                        // a VkBuffer
+enum { DO_COPY, DO_FILL, DO_WRITE, DO_READ };
+typedef struct { int what; Buf *from, *to; uint64_t src, dst, n; uint8_t value; uint8_t *want; const char *name; } Do;
+typedef struct { Do o; VkBuffer buf; VmaAllocation alloc; const uint8_t *map; } Read;
+static void read_done(void *arg) {
+    Read *r = arg;
+    vmaInvalidateAllocation(ctx.vma, r->alloc, 0, VK_WHOLE_SIZE);
+    if (memcmp(r->map, r->o.want, (size_t)r->o.n)) fprintf(stderr, "%s: the GPU reads other bytes than were written\n", r->o.name), plat_inc32(&wrong);
+    vmaDestroyBuffer(ctx.vma, r->buf, r->alloc);
+    free(r->o.want), free(r);
+}
+static uint64_t rec_fence;
+static void put(VkCommandBuffer cb, Do o) {
+    VkMemoryBarrier2 all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                            .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &all};
+    vkCmdPipelineBarrier2(cb, &di);
+    if (o.what == DO_WRITE) vkCmdFillBuffer(cb, (VkBuffer)(void *)o.to, o.dst, o.n, o.value * 0x01010101u);
+    else {
+        Read *r = calloc(1, sizeof *r);
+        CHECK(r && o.what == DO_READ);
+        r->o = o;
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = o.n, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST, .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT};
+        VmaAllocationInfo info;
+        CHECK(vmaCreateBuffer(ctx.vma, &bi, &ai, &r->buf, &r->alloc, &info) == VK_SUCCESS);
+        r->map = info.pMappedData;
+        vkCmdCopyBuffer(cb, (VkBuffer)(void *)o.from, r->buf, 1, &(VkBufferCopy){o.src, 0, o.n});
+        vk_completion_add(rec_fence, read_done, r);
+    }
+    vkCmdPipelineBarrier2(cb, &di);
+}
+static VKAPI_ATTR VkBool32 VKAPI_CALL said_by_layer(VkDebugUtilsMessageSeverityFlagBitsEXT s, VkDebugUtilsMessageTypeFlagsEXT t,
+                                                    const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
+    (void)s, (void)t, (void)u;
+    // One buffer over the whole pool is larger than Intel's and AMD's drivers for Windows say they make, and they make it
+    // (players' logs). Where one does not, the pool is imported in parts.
+    if (!strstr(d->pMessage, "maxBufferSize")) fprintf(stderr, "validation: %s\n", d->pMessage), plat_inc32(&invalid);
+    return VK_FALSE;
+}
+static int has(const VkExtensionProperties *e, uint32_t n, const char *name) {
+    for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return 1;
+    return 0;
+}
+// Device `want` of the list; the number of devices.
+static int device_make(int want) {
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3};
+    VkLayerProperties layers[64];
+    uint32_t nl = 64, layer = 0;
+    vkEnumerateInstanceLayerProperties(&nl, layers);
+    for (uint32_t i = 0; i < nl; i++) layer |= !strcmp(layers[i].layerName, "VK_LAYER_KHRONOS_validation");
+    const char *names[] = {"VK_LAYER_KHRONOS_validation"}, *utils[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+    VkDebugUtilsMessengerCreateInfoEXT mi = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT, .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT, .pfnUserCallback = said_by_layer};
+    VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app, .pNext = layer ? &mi : NULL,
+                               .enabledLayerCount = layer, .ppEnabledLayerNames = names, .enabledExtensionCount = layer, .ppEnabledExtensionNames = utils};
+    VkResult res = vkCreateInstance(&ii, NULL, &ctx.instance);
+    if (res != VK_SUCCESS) { fprintf(stderr, "vkCreateInstance failed (%d)\n", (int)res); exit(1); }
+    VkDebugUtilsMessengerEXT messenger;
+    PFN_vkCreateDebugUtilsMessengerEXT make = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(ctx.instance, "vkCreateDebugUtilsMessengerEXT");
+    if (layer && make) make(ctx.instance, &mi, NULL, &messenger);
+    VkPhysicalDevice pd[16];
+    uint32_t n = 16;
+    CHECK(vkEnumeratePhysicalDevices(ctx.instance, &n, pd) >= 0);
+    if (want >= (int)n) return (int)n;
+    ctx.phys = pd[want];
+    vkGetPhysicalDeviceProperties(ctx.phys, &ctx.props), vkGetPhysicalDeviceMemoryProperties(ctx.phys, &ctx.mem_props);
+    static VkExtensionProperties ep[512];
+    uint32_t ne = 512, nx = 0;
+    vkEnumerateDeviceExtensionProperties(ctx.phys, NULL, &ne, ep);
+    const char *ext[2];
+    CHECK(has(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME));
+    ext[nx++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+    if (has(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) ctx.has_memory_budget = 1, ext[nx++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT emh = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &emh};
+    vkGetPhysicalDeviceProperties2(ctx.phys, &p2);
+    ctx.min_imported_host_alignment = (uint32_t)emh.minImportedHostPointerAlignment;
+    VkQueueFamilyProperties qp[32];
+    uint32_t nq = 32;
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx.phys, &nq, qp);
+    while (ctx.gfx_family < nq && !(qp[ctx.gfx_family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) ctx.gfx_family++;
+    CHECK(ctx.gfx_family < nq);
+    float one = 1;
+    VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = ctx.gfx_family, .queueCount = 1, .pQueuePriorities = &one};
+    VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .synchronization2 = 1, .maintenance4 = 1};
+    VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13, .timelineSemaphore = 1};
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+    VkPhysicalDeviceFeatures f;
+    vkGetPhysicalDeviceFeatures(ctx.phys, &f);
+    f2.features.sparseBinding = f.sparseBinding, f2.features.sparseResidencyBuffer = f.sparseResidencyBuffer;
+    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
+                             .enabledExtensionCount = nx, .ppEnabledExtensionNames = ext};
+    res = vkCreateDevice(ctx.phys, &di, NULL, &ctx.device);
+    CHECK(res == VK_SUCCESS);
+    vkGetDeviceQueue(ctx.device, ctx.gfx_family, 0, &ctx.gfx_queue);
+    VmaAllocatorCreateInfo vi = {.physicalDevice = ctx.phys, .device = ctx.device, .instance = ctx.instance, .vulkanApiVersion = VK_API_VERSION_1_3,
+                                 .flags = ctx.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0};
+    CHECK(vmaCreateAllocator(&vi, &ctx.vma) == VK_SUCCESS);
+    VkSemaphoreTypeCreateInfo ti = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti};
+    CHECK(vkCreateSemaphore(ctx.device, &si, NULL, &ctx.timeline) == VK_SUCCESS);
+    return (int)n;
+}
+
+#else
 // ---- the graphics card
 enum { MAX_TYPES = 4 };
 typedef struct {
@@ -530,11 +663,15 @@ VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseI
     return VK_SUCCESS;
 }
 
+#endif
+
 // ---- the replay (vk_exec.c), as far as memory is concerned
 static _Thread_local int here;
 static int again_left, gave_back, commands;
 static VkCommandBuffer rec;
+#ifndef REAL_GPU
 static uint64_t rec_fence;
+#endif
 uint64_t vk_exec_recording_fence(void) { return here ? rec_fence : 0; }
 int vk_exec_runs_again(void) { return here && again_left; }
 int vk_exec_leave_out(void) { return vk_mem_back_wanted() && vk_mem_refused_yet() && vk_exec_runs_again(); }
@@ -617,11 +754,24 @@ static void pool_make(pool_t *p, uint64_t at_, uint64_t size) {
     p->mem = (void *)(uintptr_t)at_, p->size = size, p->flags = 0xa2;
     CHECK(vk_pool_init(p));
 }
+static void space_make(int watch) {
+    for (uint64_t a = 0x100000000ull; !base && a < 0x7000000000ull; a += 1ull << 30) if (plat_mem_reserve(a, SPACE, watch)) base = a;
+    CHECK(base);
+}
+static void pools_make(int whole) {
+    vk_mem_class_log(&ctx.props, &ctx.mem_props);
+    uint64_t small = base + 0x1fc000;
+    big = base + 0x6fd000;                     // not at a 64 KiB border, as in the game
+    uint64_t shader = big + BIG + 0x3000;
+    if (whole) piece(big, BIG - PAGE);         // a driver takes no import of memory that is not there
+    piece(small, 4 * MB), piece(big, PIECE), piece(big + BIG - PIECE, PIECE - PAGE), piece(big + 2040 * MB, PIECE), piece(shader, 80 * MB);
+    pool_make(&small_pool, small, 4 * MB), pool_make(&big_pool, big, BIG), pool_make(&shader_pool, shader, 80 * MB);
+}
+#ifndef REAL_GPU
 static void start(const Card *c) {
     card = c, old_kernel = c->old_kernel;
     if (c->shadow) set("TOTK_SHADOW", c->shadow);
-    for (uint64_t a = 0x100000000ull; !base && a < 0x7000000000ull; a += 1ull << 30) if (plat_mem_reserve(a, SPACE, 0)) base = a;
-    CHECK(base);
+    space_make(0);
     dirty = calloc(1, SPACE / PAGE);
     CHECK(dirty);
     VkPhysicalDeviceMemoryProperties *m = &ctx.mem_props;
@@ -637,13 +787,9 @@ static void start(const Card *c) {
     ctx.props.deviceType = c->discrete ? VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU : VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     snprintf(ctx.props.deviceName, sizeof ctx.props.deviceName, "%s", c->name);
     vkCreateSemaphore(NULL, NULL, NULL, &ctx.timeline);
-    vk_mem_class_log(&ctx.props, &ctx.mem_props);
-    uint64_t small = base + 0x1fc000;
-    big = base + 0x6fd000;                     // not at a 64 KiB border, as in the game
-    uint64_t shader = big + BIG + 0x3000;
-    piece(small, 4 * MB), piece(big, PIECE), piece(big + BIG - PIECE, PIECE - PAGE), piece(big + 2040 * MB, PIECE), piece(shader, 80 * MB);
-    pool_make(&small_pool, small, 4 * MB), pool_make(&big_pool, big, BIG), pool_make(&shader_pool, shader, 80 * MB);
+    pools_make(0);
 }
+#endif
 static const PoolRec *record_of(const pool_t *p) {
     for (int i = 0; i < pool_index.n; i++) if (pool_index.e[i].key == p) return pool_index.e[i].buf;
     return NULL;
@@ -687,6 +833,7 @@ static void exercise(void) {
     CHECK(!wrong && !left_out);
 }
 
+#ifndef REAL_GPU
 // Integrated GPUs: AMD's driver for Windows shows a third of the memory it may use as system memory and two thirds as its
 // own (public reports: a Radeon 740M, 780M, 890M; a 890M in a PC with 96 GB), Intel's one heap, RADV the same thirds. The
 // wants: the line about the large pool that a player's log must have.
@@ -943,6 +1090,31 @@ static void failed_shadow(void) {              // no import and no shadow: nothi
     CHECK(!shadow_any);
 }
 
+#endif
+
+#ifdef REAL_GPU
+// <device> <large pool's memory: pieces|whole> <what the log must say of the large pool> [KEY=VALUE ...]
+int main(int argc, char **argv) {
+    CHECK(argc >= 2);
+    int n = device_make(atoi(argv[1]));
+    if (argc < 4) return printf("%d %s\n", n, ctx.props.deviceName), 0;
+    for (int i = 4; i < argc; i++) {
+        char *eq = strchr(argv[i], '=');
+        CHECK(eq);
+        *eq = 0, set(argv[i], eq + 1);
+    }
+    space_make(1);
+    pools_make(!strcmp(argv[2], "whole"));
+    exercise();
+    fputs(all_log, stdout);
+    CHECK(said(argv[3]) && !n_import_failures && !invalid);
+    uint64_t page;
+    printf("passed on %s: %d parts, staged %d, partial %d, %s\n", ctx.props.deviceName, (int)record_of(&big_pool)->nx, record_of(&big_pool)->staged,
+           record_of(&big_pool)->partial, mem_written_peek(base, PAGE, &page, 1) == UINT64_MAX ? "no write watch" : "write watch");
+    fflush(stdout);
+    _Exit(0);
+}
+#else
 int main(int argc, char **argv) {
     CHECK(argc >= 2);
     const char *what = argv[1], *arg = argc > 2 ? argv[2] : "";
@@ -963,3 +1135,4 @@ int main(int argc, char **argv) {
     fflush(stdout);
     _Exit(0);                                  // the completion thread sleeps on
 }
+#endif

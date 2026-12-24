@@ -81,7 +81,8 @@ static volatile int64_t import_bytes;
 #define IMPORT_OVERLAP (128ull << 10)   // vk_memory.c's 256 and 768 MiB, at this fixture's size
 #define IMPORT_LEAVES (256ull << 10)
 static void partial_free(VkCtx *c, PoolRec *r) {(void)c;(void)r;CHECK(0);}
-static int shadow_on, no_watch, mirror_uma, staged_only, freeze_idle = 60;
+static int shadow_on, no_watch, mirror_uma, staged_only;
+static void freeze_off(void) {}
 static volatile int32_t shadow_any, n_staged;
 static void limits_log(VkCtx *c) {(void)c;}
 static void pool_way(const PoolRec *r, const char *why) {(void)r;(void)why;}

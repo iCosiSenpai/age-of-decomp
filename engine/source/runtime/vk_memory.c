@@ -130,6 +130,7 @@ static void mirror_retire(void *arg);    // completion thread: destroys a finali
 static void pool_let_go(VkCtx *c, PoolRec *r);
 static void limits_log(VkCtx *c);
 static void pool_way(const PoolRec *r, const char *why);
+static void freeze_off(void);
 static void grow(void **arr, int *cap, size_t elem);
 
 static PlatMutex pool_lock = PLAT_MUTEX_INIT;
@@ -451,12 +452,7 @@ static int import_last(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
     if (r->mbuf && ((r->import_lo | r->import_hi) & (al - 1))) return 0;   // a partial mirror's offsets stay as they are
     mem_thaw(addr, size);
-#ifndef _WIN32
-    // The kernel gives a driver no write access to a page that is read-only, as those of a frozen region are.
-    plat_mutex_lock(&gen_lock);
-    freeze_idle = 0;
-    plat_mutex_unlock(&gen_lock);
-#endif
+    freeze_off();
     return import_memory(c, r, addr, size, 1) > 0;
 }
 
@@ -1176,6 +1172,16 @@ static uint32_t reg_tried[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep o
 static uint32_t *fcand;                       // gen_lock: regions to try at the next freeze pass
 static int nfcand, cfcand;
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
+
+// A pool is imported although its pages are watched (import_last). On Linux the kernel gives a driver no write access to a
+// page that is read-only, as a frozen region's are: a submission that needs it would be refused.
+static void freeze_off(void) {
+#ifndef _WIN32
+    plat_mutex_lock(&gen_lock);
+    freeze_idle = 0;
+    plat_mutex_unlock(&gen_lock);
+#endif
+}
 
 static uint32_t *slot_in(uint32_t **chunks, uint64_t page_addr, int create) {
     uint64_t ci = page_addr >> GEN_CHUNK_SHIFT;

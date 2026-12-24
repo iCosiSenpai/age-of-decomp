@@ -8,6 +8,8 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/utsname.h>
 #endif
 #include "platform/platform.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -99,6 +101,25 @@ int main(void) {
     printf("one answer %.2f us\n", us);
 #endif
     CHECK(us < 100);
+
+    // Whether the pages written are told at all is what the question about them gets for an answer: every one of them,
+    // or that nobody knows, with the reason (Linux before 6.7 cannot).
+    uint64_t pages[4];
+    int watch = plat_mem_watch();
+    *(volatile uint8_t *)(uintptr_t)(at + 5 * PAGE) = 2;
+    while (plat_mem_written(at, big, pages, 4, 1) == 4) {}
+    *(volatile uint8_t *)(uintptr_t)(at + 7 * PAGE) = 3;
+    uint64_t n = plat_mem_written(at, big, pages, 4, 1);
+    CHECK(watch == PLAT_WATCH_ON ? n == 1 && pages[0] == at + 7 * PAGE : n == UINT64_MAX);
+#ifndef _WIN32
+    struct utsname u;
+    int major = 0, minor = 0;
+    CHECK(!uname(&u) && sscanf(u.release, "%d.%d", &major, &minor) == 2);
+    CHECK(major * 100 + minor < 607 ? watch == PLAT_WATCH_OLD : watch != PLAT_WATCH_OLD);
+    printf("Linux %s: write watch %d\n", u.release, watch);
+#else
+    CHECK(watch == PLAT_WATCH_ON);
+#endif
     puts("page states checked");
     return 0;
 }
