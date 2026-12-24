@@ -31,6 +31,8 @@ logs to find and fix problems: please report what you see, with the newest `game
 - After a power cut during a setup, the next one goes on by itself. And when a setup fails it says why, in plain words:
   a full disk with the space that is missing, too little memory, or the first error.
 - A setting changed while the game is being built stays as you set it.
+- On Windows 11 the game keeps its pace while its window is minimised or covered: Windows made its short waits 15 ms long
+  there.
 - The first session after a build no longer waits for a small file to be written after each game file it opens.
 - On Linux, a game folder on an exFAT drive no longer compiles the whole game again at every setup, and folder names with
   characters such as ( or & work.

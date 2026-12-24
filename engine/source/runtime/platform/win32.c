@@ -277,10 +277,10 @@ uint64_t plat_counter(void) {
 uint64_t plat_counter_hz(void) { return qpc_freq(); }
 
 // The default timer tick is 15.6 ms; a 1 ms wait would cost a full tick.
-// Windows 11 keeps a process' 1 ms timer only while one of its windows can be seen, and gives a process without one the
-// slower "eco" share of the processor: with its window covered, minimised or behind the lock screen a game that has time
-// to spare ran at 55 to 56 fps, not 60. Asking for neither (a mask with its state left 0) keeps both as they are in front.
-// Windows 10 knows only the second one and refuses the first.
+// Windows 11 takes a process' 1 ms timer away while none of its windows can be seen: with the window minimised a wait of
+// 1 ms took 15.5 to 16.2 ms here, and the guest's timed waits are made of those (kernel.c block_inner). It may also give
+// such a process the slower "eco" share of the processor. A mask with its state left 0 refuses both: 1.2 to 1.4 ms again.
+// Windows 10 does not know the first flag and then refuses the call.
 #ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
 #define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
 #endif
