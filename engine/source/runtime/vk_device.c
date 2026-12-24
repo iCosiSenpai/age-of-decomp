@@ -772,6 +772,7 @@ void vk_device_fault_report(VkResult r) {
     static PlatMutex lock = PLAT_MUTEX_INIT;
     static int done;
     if (r != VK_ERROR_DEVICE_LOST) return;
+    rt_fatal_code = RT_EXIT_DEVICE_LOST;   // whichever call ends the game now, this is why
     plat_mutex_lock(&lock);
     if (done) { plat_mutex_unlock(&lock); return; }
     done = 1;
