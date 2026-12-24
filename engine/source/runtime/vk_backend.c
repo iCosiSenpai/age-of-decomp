@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "aod_dlss.h"
+#include "black_picture.h"
 #include "cfg.h"
 #include "flight.h"
 #include "gfx.h"
@@ -31,6 +32,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
+#include "ui/menu.h"
 
 #define WEAK __attribute__((weak))
 
@@ -121,6 +123,187 @@ void vk_present_drain(void) {
     perf_end(PERF_DRAIN, p0);
 }
 
+// ---- whether there is a picture (black_picture.h; Age of Decomp)
+// The game's own picture, before ours is drawn over it, is looked at every LOOK_EVERY presents until one is not black: a
+// blit down to LOOK_W x LOOK_H, read once the graphics card is done with it. A cell stands for a few of its texels, and
+// each look takes others, so that a small loading sign on black is found too.
+enum { LOOK_W = 64, LOOK_H = 36, LOOK_EVERY = 30, LOOK_BLACK = 8 };   // LOOK_BLACK of 255 looks black
+static struct {
+    VkImage image;
+    VkBuffer buffer;
+    VmaAllocation image_alloc, buffer_alloc;
+    const uint8_t *px;
+    uint64_t value;                                        // the timeline value that says px is there, 0: none asked for
+    uint64_t looked;                                       // pictures found black
+    int over;                                              // one was not, or there is no memory to look with
+} look;
+
+static void look_end(void) {
+    look.over = 1;
+    vk_defer_image(look.image, look.image_alloc);
+    vk_defer_buffer(look.buffer, look.buffer_alloc);
+    look.image = VK_NULL_HANDLE, look.buffer = VK_NULL_HANDLE, look.px = NULL;
+}
+
+static int look_make(VkFormat of) {
+    VkCtx *c = vk_ctx();
+    int srgb = of == VK_FORMAT_R8G8B8A8_SRGB || of == VK_FORMAT_B8G8R8A8_SRGB;   // the blit keeps the picture's own codes
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, .extent = {LOOK_W, LOOK_H, 1},
+                            .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = LOOK_W * LOOK_H * 4,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ia = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VmaAllocationCreateInfo ba = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VmaAllocationInfo info = {0};
+    if (vmaCreateImage(c->vma, &ii, &ia, &look.image, &look.image_alloc, NULL) != VK_SUCCESS) look.image = VK_NULL_HANDLE;
+    else if (vmaCreateBuffer(c->vma, &bi, &ba, &look.buffer, &look.buffer_alloc, &info) != VK_SUCCESS) look.buffer = VK_NULL_HANDLE;
+    look.px = info.pMappedData;
+    return look.px != NULL;
+}
+
+static void look_barrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 src,
+                         VkAccessFlags2 wrote, VkPipelineStageFlags2 dst, VkAccessFlags2 access) {
+    VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = src, .srcAccessMask = wrote,
+                               .dstStageMask = dst, .dstAccessMask = access, .oldLayout = from, .newLayout = to,
+                               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                               .image = image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b};
+    vkCmdPipelineBarrier2(cb, &d);
+}
+
+// img: the picture this present shows, its drawing already on the queue. Recorded into the upload batch, which goes to the
+// queue right after. value: the present's own timeline value, 0 when it is not known yet.
+static void picture_look(const VkTexImage *img, const int crop[4], uint64_t frame, uint64_t value) {
+    if (look.over) return;
+    if (look.value && vk_sync_fence_done() >= look.value) {
+        int bright = 0;
+        look.value = 0;
+        vmaInvalidateAllocation(vk_ctx()->vma, look.buffer_alloc, 0, VK_WHOLE_SIZE);
+        for (int i = 0; i < LOOK_W * LOOK_H * 4 && !bright; i++) bright = i % 4 != 3 && look.px[i] > LOOK_BLACK;
+        if (bright) {   // a window that stays black after this line: our passes, the presentation or what lies over it
+            rt_log("picture: the game's own is not black by present %llu, after %llu black ones looked at",
+                   (unsigned long long)frame, (unsigned long long)look.looked);
+            look_end();
+            return;
+        }
+        look.looked++;
+    }
+    if (look.value || frame % LOOK_EVERY) return;
+    int x = 0, y = 0, w = (int)img->width, h = (int)img->height;
+    if (crop && crop[2] > 0 && crop[3] > 0) {              // as gfx_present.c crops it
+        x = crop[0] > 0 ? crop[0] : 0, y = crop[1] > 0 ? crop[1] : 0;
+        w = crop[2] < w - x ? crop[2] : w - x, h = crop[3] < h - y ? crop[3] : h - y;
+    }
+    int cw = w / LOOK_W, ch = h / LOOK_H;                  // a cell of the picture
+    if (cw < 1 || ch < 1) return;
+    if (!look.image && !look_make(img->format)) {
+        rt_log("picture: no memory to look whether it is black");
+        look_end();
+        return;
+    }
+    x += (int)(look.looked * 7 % (uint64_t)cw), y += (int)(look.looked * 5 % (uint64_t)ch);
+    VkCommandBuffer cb = vk_upload_begin();
+    look_barrier(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                 VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    look_barrier(cb, look.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .srcOffsets = {{x, y, 0}, {x + w - (cw - 1), y + h - (ch - 1), 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {LOOK_W, LOOK_H, 1}}};
+    vkCmdBlitImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, look.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                   VK_FILTER_LINEAR);
+    look_barrier(cb, look.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {LOOK_W, LOOK_H, 1}};
+    vkCmdCopyImageToBuffer(cb, look.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, look.buffer, 1, &bc);
+    VkMemoryBarrier2 host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                             .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                             .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+    VkDependencyInfo hd = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &host};
+    vkCmdPipelineBarrier2(cb, &hd);
+    look_barrier(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);   // a later drawing into it waits for the blit
+    vk_upload_end();
+    // The previous present's value may not be handed out yet (its blit is submitted by the present thread): one more.
+    look.value = value ? value : vk_sync_issued() + 2;
+}
+
+static const struct { const char *why; UiTextId head, text; } black_says[BLACK_REASONS] = {
+    [BLACK_TRANSLATOR] = {"no shader translator answers", UI_MENU_BLACK_TRANSLATOR,
+#ifdef _WIN32
+                          UI_MENU_BLACK_TRANSLATOR_DO},
+#else
+                          UI_MENU_BLACK_REPORT},
+#endif
+    [BLACK_SHADERS] = {"nothing is drawn, its shaders cannot be translated", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_WAITING] = {"nothing is drawn, and no shader or pipeline has been finished for three minutes", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_PIPELINES] = {"nothing is drawn, the driver refuses its pipelines", UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO},
+    [BLACK_MEMORY] = {"what it draws lies in memory without a GPU buffer", UI_MENU_BLACK_MEMORY, UI_MENU_BLACK_REPORT},
+    [BLACK_DRAWN] = {"everything is drawn, and black for a minute", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+};
+
+// At every present: the counters of gfx_stats, and every BLACK_WINDOW_MS whether there is a picture. When there is none
+// the log says why, once for each reason and with every counter, and the player is told in the picture (our own pipelines
+// draw the notice), half of every minute it lasts, and in the window's title.
+static void picture_check(uint64_t frame) {
+    static BlackState state;
+    static uint64_t next_ms, told_ms, since_ms;
+    static int told, logged[BLACK_REASONS];
+    VkExecFrame x;
+    vk_exec_totals(&x);
+    __atomic_store_n(&gfx_counters.no_shader, x.left_shader, __ATOMIC_RELAXED);
+    __atomic_store_n(&gfx_counters.no_pipeline, x.left_pipe, __ATOMIC_RELAXED);
+    __atomic_store_n(&gfx_counters.no_memory, x.left_memory, __ATOMIC_RELAXED);
+    __atomic_store_n(&gfx_counters.draws_waiting, x.left_wait, __ATOMIC_RELAXED);
+    __atomic_store_n(&gfx_counters.draws_skipped, x.left_shader + x.left_pipe + x.left_memory, __ATOMIC_RELAXED);
+    __atomic_store_n(&gfx_counters.shader_failures, gfx_shader_failures(), __ATOMIC_RELAXED);
+    uint64_t now = plat_now_ms();
+    if (now < next_ms) return;
+    next_ms = now + BLACK_WINDOW_MS;
+    GfxTranslator t;
+    VkPipeStats p;
+    VkMemStats m;
+    uint64_t keys, translated;
+    gfx_shader_translator(&t), vk_pipeline_stats(&p), vk_mem_stats(&m), gfx_shader_counts(&keys, &translated);
+    BlackCounts n = {.ms = now, .presents = frame, .drawn = x.draws, .shader = x.left_shader, .wait = x.left_wait,
+                     .pipeline = x.left_pipe, .memory = x.left_memory,
+                     .made = translated + gfx_shader_failures() + p.graphics + p.compute + p.failures,
+                     .xlate_lost = t.lost, .xlate_answers = t.answers, .xlate_down = t.down, .pools = (int)m.import_failures,
+                     .looked = look.looked, .seen = look.over}, l = state.last;
+    int why = black_why(&state, &n);
+    if (!why) {
+        if (told) {
+            rt_log("picture: there is one again, after %.0f s", (now - since_ms) / 1000.0);
+            gfx_window_note(NULL);
+        }
+        told = 0;
+        return;
+    }
+    if (!told) since_ms = now;
+    if (!logged[why]++)
+        rt_log("picture: %s. Since the last look %.1f s ago / since the start: drawn %llu / %llu, no shader %llu / %llu, "
+               "shader or pipeline on its way %llu / %llu, no pipeline %llu / %llu, no memory %llu / %llu. Translator: %llu "
+               "answers, %llu processes started, %llu gave none%s%s. %llu shaders translated, %llu failed; %llu pipelines "
+               "built, %llu refused; %d memory pools without a GPU buffer; %llu pictures looked at%s; present %llu",
+               black_says[why].why, (now - l.ms) / 1000.0, (unsigned long long)(n.drawn - l.drawn), (unsigned long long)n.drawn,
+               (unsigned long long)(n.shader - l.shader), (unsigned long long)n.shader, (unsigned long long)(n.wait - l.wait),
+               (unsigned long long)n.wait, (unsigned long long)(n.pipeline - l.pipeline), (unsigned long long)n.pipeline,
+               (unsigned long long)(n.memory - l.memory), (unsigned long long)n.memory, (unsigned long long)t.answers,
+               (unsigned long long)t.started, (unsigned long long)t.lost, t.why[0] ? ", the last one: " : "", t.why,
+               (unsigned long long)translated, (unsigned long long)gfx_shader_failures(),
+               (unsigned long long)(p.graphics + p.compute), (unsigned long long)p.failures, n.pools,
+               (unsigned long long)n.looked, n.seen ? ", then one that is not black" : ", all black", (unsigned long long)frame);
+    if (told == why && now - told_ms < 60000) return;
+    if (told != why) gfx_window_note(menu_text(black_says[why].head));
+    menu_notice(black_says[why].head, black_says[why].text, 30);
+    told = why, told_ms = now;
+}
+
 // The present after the frame count: resolves the image and hands the blit to the present thread. queued: when the game
 // presented; value: the timeline value queued for this present (asynchronous replay), 0 for the next one (synchronous).
 static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uint64_t queued, uint64_t frame,
@@ -130,6 +313,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_mem_census(frame);
     if (vk_dump_armed || vk_dump_polling) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
+    picture_check(frame);
     const VkTexImage *img = vk_texture_get(t);
     if (!img || !(img->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
         if (plat_inc32(&n_skipped) <= 8)
@@ -149,6 +333,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
     }
+    picture_look(img, crop, frame, value);
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
     plat_mutex_lock(&pl);
     if (!present_thread) {
@@ -635,6 +820,7 @@ void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
     gfx_exit_log();
     vk_present_drain();
+    if (!look.over) look_end();
     vk_sync_shutdown();
     vk_mem_shutdown();
     vk_shutdown();

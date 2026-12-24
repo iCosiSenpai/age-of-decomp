@@ -160,6 +160,15 @@ void vk_exec_frame_written(const tex_t *t) {
     fw[nfw++].n = 1;
 }
 
+static VkExecFrame frames_logged;       // what vk_exec_frame_log took out of vk_exec_frame
+_Static_assert(sizeof(VkExecFrame) % sizeof(uint64_t) == 0, "VkExecFrame holds uint64_t counters only");
+
+void vk_exec_totals(VkExecFrame *out) {
+    const uint64_t *now = (const uint64_t *)&vk_exec_frame, *before = (const uint64_t *)&frames_logged;
+    for (size_t i = 0; i < sizeof *out / sizeof *now; i++)
+        ((uint64_t *)out)[i] = __atomic_load_n(&now[i], __ATOMIC_RELAXED) + before[i];
+}
+
 void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
     vk_temporal_present();
     readback_diagnostics_frame(frame);
@@ -182,6 +191,7 @@ void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
            p ? (const void *)p->mem : NULL, p ? p->d.width : 0, p ? p->d.height : 0, p ? (uint32_t)p->d.format : 0,
            hit, (unsigned long long)f->fb_draws, (unsigned long long)f->fb_barriers, (unsigned long long)f->fb_restarts,
            (unsigned long long)f->fb_layouts, list);
+    vk_exec_totals(&frames_logged);
     memset(f, 0, sizeof *f);
     nfw = 0;
 }

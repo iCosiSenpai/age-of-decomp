@@ -124,8 +124,17 @@ typedef struct {                                           // one translator chi
     int busy;                                              // a request owns it (under S.lock)
     int raised;                                            // runs at normal priority (svc_raise, under S.lock)
     int spare;                                             // its child is kept for the threads the picture waits for
+    int fresh;                                             // its child has not answered yet
+    int barred;                                            // its child was not started: an outage began meanwhile
+    int late;                                              // its child had its time and was ended (watch_main, under S.lock)
+    uint32_t limit_ms, waited_ms, still_ms;                // under S.lock: how long its request may take (0: none is out),
+                                                           // has taken, and for how long the child has done nothing
+    uint64_t work;                                         // under S.lock: plat_child_work, at the last look
     size_t in_len;
     char inbuf[LINE_MAX_LEN * 2];
+    int nsaid;
+    char said[600];                                        // the first lines of its child that are no replies (its stderr)
+    char why[700];                                         // why there was no answer
 } Svc;
 
 static struct {
@@ -134,6 +143,15 @@ static struct {
     int limit;                                             // children in use at most (0: svc_runtime_limit)
     int warming;                                           // busy with ready_main's programs: nobody waits for those
     Svc s[MAX_SVC];
+    // "no answer" below
+    PlatCond asked;                                        // watch_main: a request is out
+    int watching;                                          // 1 it runs, -1 no thread could be created
+    int outage;                                            // times in a row that no translator answered, 0: they do
+    Svc *trier;                                            // in an outage: whose child may be started
+    uint64_t again_ms, since_ms;                           // in an outage: not before then; when it began
+    int row;                                               // programs in a row that translators ended on
+    uint64_t started, lost, answers;                       // gfx_shader_translator
+    char why[700];
 } S = {PLAT_MUTEX_INIT, PLAT_COND_INIT};
 
 static struct {                                            // translations in flight: cache key, or code hash while the
@@ -404,31 +422,40 @@ static void child_stop(Svc *v) {                           // S.lock not held: a
 
 static int child_start(Svc *v) {
     paths();
-    if (!xlate_exe[0] || !file_exists(xlate_exe)) {
-        rt_log("gfx_shader: translator not found (%s); set TOTK_XLATE", xlate_exe[0] ? xlate_exe : "<none>");
-        return 0;
-    }
-    uint32_t err = 0;
-    PlatChild *c = plat_child_start(xlate_exe, "--serve", &err);
-    if (!c) {
-        rt_log("gfx_shader: cannot start %s (error %lu)", xlate_exe, (unsigned long)err);
-        return 0;
-    }
-    v->in_len = 0;
+    v->why[0] = v->said[0] = 0, v->nsaid = 0, v->in_len = 0;
     plat_mutex_lock(&S.lock);
-    v->child = c;
-    plat_child_priority(c, v->raised ? PLAT_PRIO_NORMAL : PLAT_PRIO_BELOW_NORMAL);
+    v->barred = S.outage && S.trier != v;
+    if (!v->barred) S.started++;
     plat_mutex_unlock(&S.lock);
-    return 1;
+    if (v->barred) return 0;
+    uint32_t err = 0;
+    PlatChild *c = NULL;
+    if (!xlate_exe[0] || !file_exists(xlate_exe))
+        snprintf(v->why, sizeof v->why, "not found (%s); set TOTK_XLATE", xlate_exe[0] ? xlate_exe : "<none>");
+    else if (!(c = plat_child_start(xlate_exe, "--serve", &err)))
+        snprintf(v->why, sizeof v->why, "cannot start %s (error %lu)", xlate_exe, (unsigned long)err);
+    plat_mutex_lock(&S.lock);
+    v->child = c, v->fresh = 1;
+    if (c) plat_child_priority(c, v->raised ? PLAT_PRIO_NORMAL : PLAT_PRIO_BELOW_NORMAL);
+    else S.lost++;
+    plat_mutex_unlock(&S.lock);
+    return c != NULL;
 }
 
-// One line out, one line in (no newline in the reply). 0 when the pipe broke.
-static int child_exchange_raw(Svc *v, const char *line, char *reply, size_t reply_size) {
-    if (!v->child && !child_start(v)) return 0;
-    plat_inc64(&n_requests);
-    size_t n = strlen(line);
-    if (!plat_child_write(v->child, line, n)) return 0;
-    if (!plat_child_write(v->child, "\n", 1)) return 0;
+// A line of the child that is no reply: its stderr, which says why when the child ends.
+static void child_said(Svc *v, const char *line) {
+    size_t n = strlen(v->said);
+    if (!line[0] || v->nsaid == 3) return;
+    v->nsaid++;
+    snprintf(v->said + n, sizeof v->said - n, "%s%.190s", n ? " | " : "", line);
+    for (char *p = v->said + n; *p; p++)
+        if ((unsigned char)*p < ' ') *p = ' ';
+}
+
+// The child's reply to the request about the shader key into reply, without its newline. A reply that names another
+// shader is none to this request: the child is out of step, and each later answer would be taken for the wrong shader.
+// key NULL (the probe's own lines): whatever reply comes. 0: there is none, v->why says so when it is known.
+static int child_reply(Svc *v, const char *key, char *reply, size_t reply_size) {
     for (;;) {
         char *nl = memchr(v->inbuf, '\n', v->in_len);
         if (nl) {
@@ -438,18 +465,44 @@ static int child_exchange_raw(Svc *v, const char *line, char *reply, size_t repl
             reply[keep] = 0;
             memmove(v->inbuf, nl + 1, v->in_len - len - 1);
             v->in_len -= len + 1;
-            return 1;
+            const char *name = !strncmp(reply, "ok ", 3) ? reply + 3 : !strncmp(reply, "fail ", 5) ? reply + 5 : NULL;
+            size_t n = key ? strlen(key) : 0;
+            if (!name) {
+                child_said(v, reply);
+                continue;
+            }
+            if (!key || !strncmp(name, "? ", 2) || (!strncmp(name, key, n) && (!name[n] || name[n] == ' ')))
+                return v->said[0] = 0, v->nsaid = 0, 1;    // what it said before an answer is not why it ends later
+            return snprintf(v->why, sizeof v->why, "it answered for another shader (%.80s)", reply), 0;
         }
         if (v->in_len == sizeof v->inbuf) v->in_len = 0;  // an overlong line: drop it, wait for its end
         long got = plat_child_read(v->child, v->inbuf + v->in_len, sizeof v->inbuf - v->in_len);
-        if (got <= 0) return 0;
+        if (got <= 0) {
+            size_t n = v->in_len < reply_size - 1 ? v->in_len : reply_size - 1;
+            memcpy(reply, v->inbuf, n), reply[n] = 0;      // its last words may lack the newline
+            return child_said(v, reply), 0;
+        }
         v->in_len += (size_t)got;
     }
 }
 
-static int child_exchange(Svc *v, const char *line, char *reply, size_t reply_size) {
+static void child_asked(Svc *v, uint32_t ms);
+
+// One line out, one line in within ms. 0 when the child gave no answer, or none could be started.
+static int child_exchange_raw(Svc *v, const char *line, const char *key, uint32_t ms, char *reply, size_t reply_size) {
+    if (!v->child && !child_start(v)) return 0;
+    plat_inc64(&n_requests);
+    child_asked(v, ms);
+    int ok = plat_child_write(v->child, line, strlen(line)) && plat_child_write(v->child, "\n", 1);
+    if (!ok) child_asked(v, 2000);                         // it has ended: only its last words are left to read
+    ok = child_reply(v, key, reply, reply_size) && ok;
+    child_asked(v, 0);
+    return ok;
+}
+
+static int child_exchange(Svc *v, const char *line, const char *key, uint32_t ms, char *reply, size_t reply_size) {
     uint64_t p0 = perf_begin();   // TOTK_TRACE=perf: render-thread time spent translating
-    int ok = child_exchange_raw(v, line, reply, reply_size);
+    int ok = child_exchange_raw(v, line, key, ms, reply, reply_size);
     perf_end(PERF_XLATE, p0);
     return ok;
 }
@@ -515,27 +568,39 @@ static int svc_spares(void) {                              // caller holds S.loc
     return n;
 }
 
-// A child for one request: an idle running one, else a new slot while fewer than S.limit are in use, else waits.
+// Whether a request may reach a translator now: there is no outage, or the time to try one again came after_ms ago.
+static int svc_reachable(uint32_t after_ms) {
+    return !__atomic_load_n(&S.outage, __ATOMIC_ACQUIRE) || (!__atomic_load_n(&S.trier, __ATOMIC_RELAXED) &&
+           plat_now_ms() >= __atomic_load_n(&S.again_ms, __ATOMIC_RELAXED) + after_ms);
+}
+
+// A child for one request: an idle running one, else a new slot while fewer than S.limit are in use, else waits. In an
+// outage one background thread at a time gets a new slot, when the pause is over; the others wait for a child that is at
+// work, and get NULL when there is none, as a thread the picture waits for does at once.
 static Svc *svc_get(void) {
     plat_mutex_lock(&S.lock);
     if (!S.limit) S.limit = svc_runtime_limit();
     Svc *v;
     for (;;) {
         Svc *empty = NULL;
+        int runs = 0;
         v = NULL;
         for (int i = 0; i < MAX_SVC && !v; i++) {
             Svc *c = &S.s[i];
             if (c->spare && !c->busy && !c->child) c->spare = 0;   // it died
+            runs |= c->busy && c->child && !c->spare && c != S.trier;
             if (c->busy || (t_background && c->spare)) continue;   // ready_main's, kept for the others
             if (c->child) v = c;
             else if (!empty) empty = c;
         }
-        if (!v && empty && svc_used() < S.limit + (t_background ? svc_spares() : SVC_SPARE + S.warming)) v = empty;
-        if (v) break;
+        if (!v && empty && svc_used() < S.limit + (t_background ? svc_spares() : SVC_SPARE + S.warming)) {
+            if (!S.outage) v = empty;
+            else if (t_background && svc_reachable(0)) __atomic_store_n(&S.trier, v = empty, __ATOMIC_RELAXED);
+        }
+        if (v || (S.outage && !(runs && t_background))) break;
         plat_cond_wait(&S.freed, &S.lock);
     }
-    v->busy = 1;
-    svc_raise(v, !t_background);
+    if (v) v->busy = 1, svc_raise(v, !t_background);
     plat_mutex_unlock(&S.lock);
     return v;
 }
@@ -571,15 +636,172 @@ static void svc_set_limit(int n) {
     plat_cond_broadcast(&S.freed);
 }
 
-// One request on a child; a dead child is restarted once. 0 when the translator is unavailable. The caller has given
-// up its virtual core (kern_core_away): the wait for a child and the translation are host time.
-static int svc_request(const char *line, char *reply, size_t reply_size) {
+// ---- no answer
+// A translator that cannot be reached is not a program that cannot be translated. One that does not start (a Windows
+// without the updates .NET needs, an antivirus that took it away or holds it) fails every program alike, and mostly for a
+// while; up to 0.4.5 each program asked for meanwhile stayed without its shader for the session, two processes each, and
+// the game ran on with a black picture. After a request without an answer a new process is therefore asked first whether
+// it can answer at all (svc_ask):
+// - It cannot: an outage. No process is started for 5, 15, then 60 seconds, then a single one. What is asked for
+//   meanwhile is missing (LOST_OUTAGE), and as good as never asked for when the outage is over.
+// - It can: it is the program's own (LOST_ENDED), which is asked for again after the same pauses, and not a fourth time.
+// The translator's own "fail <key>" is about the program, and final.
+static uint32_t answer_ms = 60000;                         // what a request may take, three times that at work (watch_main)
+static uint32_t hello_ms = 20000;                          // a new process's first word, when a request has just failed: a
+                                                           // thread the picture waits for has waited for that already
+static uint32_t pause_ms[3] = {5000, 15000, 60000};
+enum { ROW = 4 };                                          // so many different programs in a row: it is not the programs
+
+static uint32_t pause_after(int times) { return pause_ms[times < 3 ? times - 1 : 2]; }
+
+// Ends a child that has had its time and has done nothing for a third of it (it is stuck, or something holds it), which
+// ends the read or the write its thread waits in. One that is at work is slow, not stuck, and gets three times as long: a
+// player's PC took 31 s for one shader, and needed seconds for each file a program opens (RecompLauncher report 163106).
+// The thread counts its own steps, not the clock: a PC that slept takes nobody's time away. A background request that has
+// had a sixth of its time goes on at normal priority: below it, on a PC with every processor busy, it may get none.
+static void watch_main(void *arg) {
+    (void)arg;
+    uint64_t last = plat_now_ms();
+    plat_mutex_lock(&S.lock);
+    for (;;) {
+        uint32_t step = answer_ms / 60 ? answer_ms / 60 : 1;
+        uint64_t now = plat_now_ms(), gone = now - last < 2 * step ? now - last : 2 * step;
+        int out = 0;
+        last = now;
+        for (int i = 0; i < MAX_SVC; i++) {
+            Svc *v = &S.s[i];
+            if (!v->limit_ms || !v->child) continue;
+            out = 1;
+            v->waited_ms += (uint32_t)gone;
+            if (v->waited_ms < v->limit_ms / 6 || v->late) continue;
+            uint64_t work = plat_child_work(v->child);
+            v->still_ms = work == v->work ? v->still_ms + (uint32_t)gone : 0, v->work = work;
+            svc_raise(v, 1);
+            if ((v->waited_ms >= v->limit_ms && v->still_ms >= v->limit_ms / 3) || v->waited_ms / 3 >= v->limit_ms)
+                v->late = 1, plat_child_kill(v->child);
+        }
+        if (out) {
+            plat_mutex_unlock(&S.lock);
+            plat_sleep_ms(step);
+            plat_mutex_lock(&S.lock);
+        } else {
+            plat_cond_wait(&S.asked, &S.lock);
+            last = plat_now_ms();
+        }
+    }
+}
+
+// v's child gets a request that may take ms; 0: the request is over.
+static void child_asked(Svc *v, uint32_t ms) {
+    plat_mutex_lock(&S.lock);
+    if (!v->limit_ms) v->late = 0;                         // a new request
+    v->limit_ms = ms;
+    if (ms) {
+        if (!v->late) v->waited_ms = v->still_ms = 0;
+        if (!S.watching) S.watching = plat_thread_spawn(watch_main, NULL, "xlate watch", 256 << 10) ? 1 : -1;
+        plat_cond_signal(&S.asked);
+    }
+    plat_mutex_unlock(&S.lock);
+}
+
+// v's child gave no answer: v->why says what is known about it, and the child is gone.
+static void child_lost(Svc *v) {
+    if (v->child) {
+        uint32_t code;
+        if (v->late) snprintf(v->why, sizeof v->why, "no answer in %.0f s, %s", v->waited_ms / 1000.0,
+                              v->still_ms >= v->waited_ms / 9 ? "and it did nothing at the end" : "and still at work");
+        else if (!v->why[0] && plat_child_ended(v->child, 2000, &code))
+            snprintf(v->why, sizeof v->why, code > 255 ? "exit code %#x" : "exit code %u", (unsigned)code);
+        else if (!v->why[0]) snprintf(v->why, sizeof v->why, "it closed its output");
+        size_t n = strlen(v->why);
+        if (v->said[0]) snprintf(v->why + n, sizeof v->why - n, "; it said: %s", v->said);
+        plat_mutex_lock(&S.lock);
+        S.lost++;
+        plat_mutex_unlock(&S.lock);
+    }
+    child_stop(v);
+}
+
+// v's child answered: a request, or (hello) only that it can. Its first answer ends an outage; one that began with
+// programs nobody could translate (ROW) ends when one is.
+static void svc_answered(Svc *v, int hello) {
+    plat_mutex_lock(&S.lock);
+    if (!hello) S.answers++, S.row = 0;
+    int over = S.outage && v->fresh && S.row < ROW;
+    uint64_t since = S.since_ms;
+    if (over) __atomic_store_n(&S.trier, NULL, __ATOMIC_RELAXED), __atomic_store_n(&S.outage, 0, __ATOMIC_RELEASE);
+    if (over || !hello) v->fresh = 0;
+    plat_mutex_unlock(&S.lock);
+    if (over) rt_log("gfx_shader: the shader translator answers again, after %.1f s", (plat_now_ms() - since) / 1000.0);
+}
+
+enum { ASK_NONE, ASK_GOT, ASK_ENDED };                     // svc_ask: no translator answers; the reply is there; the
+                                                           // translator works, but not on this request
+
+// No translator answers, as v has just seen. An outage another thread has found meanwhile is this one.
+static int svc_down(Svc *v) {
+    plat_mutex_lock(&S.lock);
+    int n = !S.outage || S.trier == v ? S.outage + 1 : 0;
+    if (n) {
+        if (n == 1) S.since_ms = plat_now_ms();
+        __atomic_store_n(&S.again_ms, plat_now_ms() + pause_after(n), __ATOMIC_RELAXED);
+        __atomic_store_n(&S.trier, NULL, __ATOMIC_RELAXED);
+        __atomic_store_n(&S.outage, n, __ATOMIC_RELEASE);
+        snprintf(S.why, sizeof S.why, "%s", v->why);
+    }
+    plat_mutex_unlock(&S.lock);
+    plat_cond_broadcast(&S.freed);
+    if (n && (n <= 3 || !(n & (n - 1))))
+        rt_log("gfx_shader: the shader translator gives no answer (%d): %s. It is started again in %g s; until then no new "
+               "shader is made, and what needs one is not drawn", n, v->why, pause_after(n) / 1000.0);
+    return ASK_NONE;
+}
+
+// One request on v's child, or on a new one when that gives no answer. ASK_NONE, ASK_ENDED: v->why says why. again: the
+// program has ended a translator before.
+static int svc_ask(Svc *v, const char *line, const char *key, int again, char *reply, size_t reply_size) {
+    int trial = __atomic_load_n(&S.trier, __ATOMIC_RELAXED) == v, late = 0;   // svc_get gave v for this very request
+    char why[sizeof v->why], hello[64];
+    if (!trial) {
+        if (child_exchange(v, line, key, answer_ms, reply, reply_size)) return svc_answered(v, 0), ASK_GOT;
+        int started = v->child != NULL;
+        child_lost(v);
+        if (v->barred) return ASK_NONE;
+        if (!started) return svc_down(v);
+        late = v->late, memcpy(why, v->why, sizeof why);
+    }
+    if (!child_exchange(v, "?", "?", trial ? answer_ms : hello_ms, hello, sizeof hello)) {   // does a new process answer?
+        child_lost(v);
+        return v->barred ? ASK_NONE : svc_down(v);
+    }
+    svc_answered(v, 1);
+    if (!late) {
+        if (child_exchange(v, line, key, answer_ms, reply, reply_size)) return svc_answered(v, 0), ASK_GOT;
+        child_lost(v);
+    } else memcpy(v->why, why, sizeof why);
+    plat_mutex_lock(&S.lock);
+    int row = S.row += !again;
+    plat_mutex_unlock(&S.lock);
+    if (row >= ROW) svc_down(v);
+    return ASK_ENDED;
+}
+
+// One request, by svc_ask on a child of its own; without an answer reply holds why. The caller has given up its virtual
+// core (kern_core_away): the wait for a child and the translation are host time.
+static int svc_request(const char *line, const char *key, int again, char *reply, size_t reply_size) {
     Svc *v = svc_get();
-    int ok = 0;
-    for (int attempt = 0; attempt < 2 && !ok; attempt++)
-        if (!(ok = child_exchange(v, line, reply, reply_size))) child_stop(v);
+    if (!v) return ASK_NONE;
+    int got = svc_ask(v, line, key, again, reply, reply_size);
+    if (got != ASK_GOT) snprintf(reply, reply_size, "%s", v->why);
     svc_put(v);
-    return ok;
+    return got;
+}
+
+void gfx_shader_translator(GfxTranslator *t) {
+    plat_mutex_lock_shared(&S.lock);
+    *t = (GfxTranslator){.started = S.started, .lost = S.lost, .answers = S.answers, .down = S.outage};
+    snprintf(t->why, sizeof t->why, "%s", S.why);
+    plat_mutex_unlock_shared(&S.lock);
 }
 
 // One translation per id at a time (F); F.id full also waits.
@@ -1671,9 +1893,9 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
 int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size) {
     int away = kern_core_away();
     Svc *v = svc_get();
-    int ok = child_exchange(v, line, reply, reply_size);
-    if (!ok) child_stop(v);
-    svc_put(v);
+    int ok = v && child_exchange(v, line, NULL, answer_ms, reply, reply_size);
+    if (v && !ok) child_lost(v);
+    if (v) svc_put(v);
     kern_core_back(&away);
     return ok;
 }
@@ -1888,8 +2110,10 @@ static void ans_note(const Req *r, int stage, const uint8_t *control, const uint
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending);
 
-static int known_failed(const uint8_t key[32]);
-static void note_failed(const uint8_t key[32]);
+enum { SH_NEW, SH_MISSING, SH_DUE };
+static int lost_state(const uint8_t key[32]);
+static int failed_now(const uint8_t key[32], int *again);
+static void note_lost(const uint8_t key[32]);
 static void drop_prefetched(const uint8_t code_hash[32]);
 static void alt_put(const uint8_t h[32], const GfxShaderAnswers *a, const GfxShader *sh);
 static const GfxShader *alt_get(const Req *r, const GfxShaderAnswers *a);
@@ -1904,12 +2128,15 @@ static void get_note(const Req *r, int stage, const uint8_t *control, const uint
 }
 
 // The synchronous path (compute dispatches, awaited stages) remembers failures as the background one does
-// (X.waits): a shader that does not translate is not sent to the translator again on every dispatch or draw.
+// (X.waits): a shader that does not translate is not sent to the translator again on every dispatch or draw. One that is
+// worth another try gets it in the background: the picture has waited for it once.
 static const GfxShader *get_one(const Req *r, int stage, const uint8_t *control, const uint8_t *code,
                                 const GfxShaderAnswers *a) {
     GfxShader *s = mem_find(r->key);
     if (s) return shader_matches_request(s, r) ? (plat_inc64(&n_hits), s) : fail("cached stage contract differs from request", NULL);
-    if (known_failed(r->key)) return NULL;
+    int lost = lost_state(r->key), pending;
+    if (lost == SH_MISSING) return NULL;
+    if (lost == SH_DUE && a && !t_background) return get_async_one(*r, stage, control, code, a, &pending);
     paths();
     if (!cache_dir[0]) return fail("no cache directory", NULL);
     if (r->final && (s = request_disk_load(r, r->key, r->iid))) return plat_inc64(&n_hits), mem_insert(s);
@@ -1918,8 +2145,7 @@ static const GfxShader *get_one(const Req *r, int stage, const uint8_t *control,
     if (stage == GFX_STAGE_CS && !t_background) alt_miss_note(r, a);
     drop_prefetched(r->code_hash);                         // this translation replaces it
     const GfxShader *t = translate(r, stage, control, code, a);
-    if (!t) note_failed(r->key);
-    else if (a && !t_alt_hit) alt_put(r->code_hash, a, t);
+    if (t && a && !t_alt_hit) alt_put(r->code_hash, a, t);
     return t;
 }
 
@@ -2388,6 +2614,13 @@ static const GfxShader *alt_get(const Req *r, const GfxShaderAnswers *a) {
     return NULL;
 }
 
+// Why translate_one gave no shader, for note_lost. LOST: for good. LOST_FOR_NOW: a file or memory, which may be there the
+// next time. LOST_ENDED: the translator ended on it. LOST_OUTAGE: no translator answers.
+enum { LOST_NOTED, LOST, LOST_FOR_NOW, LOST_ENDED, LOST_OUTAGE };
+static _Thread_local int t_lost;
+static _Thread_local char t_why[sizeof(((Svc *)0)->why)];
+static const GfxShader *lost(int how, const char *why) { return snprintf(t_why, sizeof t_why, "%s", why), t_lost = how, NULL; }
+
 static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a) {
     const uint8_t *key = r->key;
@@ -2402,6 +2635,8 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     if (look && (s = request_disk_load(r, look, look_iid))) return plat_inc64(&n_hits), mem_insert(s);
     const GfxShader *same = alt_get(r, a);
     if (same) return plat_inc64(&n_hits), same;
+    int again;
+    if (failed_now(key, &again)) return lost(LOST_NOTED, "");   // or have found that it cannot be translated
 
     uint64_t skip = stage == GFX_STAGE_CS ? 0 : CODE_SKIP;
     char hex[65], code_path[PATH_CAP + 80], spv_path[PATH_CAP + 80], res_path[PATH_CAP + 80];
@@ -2410,21 +2645,23 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     snprintf(code_path, PATH_CAP + 80, "%s/%s.code", cache_dir, hex);
     snprintf(spv_path, PATH_CAP + 80, "%s/%s.spv", cache_dir, hex);
     snprintf(res_path, PATH_CAP + 80, "%s/%s.res.json", cache_dir, hex);
-    if (!write_file(code_path, code + skip, (size_t)(r->length - skip))) return fail("cannot write the code file", hex);
+    if (!write_file(code_path, code + skip, (size_t)(r->length - skip))) return lost(LOST_FOR_NOW, "cannot write the code file");
     size_t cap = 2 * PATH_CAP * 6 + 2 * r->c1_len + 8192;
     char *req = malloc(cap), reply[LINE_MAX_LEN];
-    if (!req) return plat_file_delete(code_path), fail("out of memory", hex);
+    if (!req) return plat_file_delete(code_path), lost(LOST_FOR_NOW, "out of memory");
     build_request(req, hex, r->stage_name, code_path, r->c1, r->c1_len, a, control);
-    int ok = svc_request(req, reply, sizeof reply);
-    if (ok && strncmp(reply, "ok ", 3)) dump_failed_request(hex, req, reply, code + skip, (size_t)(r->length - skip));
+    int got = svc_request(req, hex, again, reply, sizeof reply);
+    if ((got == ASK_ENDED && !again) || (got == ASK_GOT && strncmp(reply, "ok ", 3)))
+        dump_failed_request(hex, req, reply, code + skip, (size_t)(r->length - skip));
     free(req);
     plat_file_delete(code_path);
-    if (!ok) return fail("translator unavailable", hex);
+    if (got == ASK_NONE) return lost(LOST_OUTAGE, "");
+    if (got == ASK_ENDED) return lost(LOST_ENDED, reply);
     if (strncmp(reply, "ok ", 3)) {
         plat_file_delete(spv_path), plat_file_delete(res_path);
         return fail(reply, hex);
     }
-    if (!(s = request_disk_load(r, key, r->iid))) return fail("translator output missing or malformed", hex);
+    if (!(s = request_disk_load(r, key, r->iid))) return lost(LOST_FOR_NOW, "translator output missing or malformed");
     FilesJob f = {.learned = !r->final, .stage = stage, .r = *r};
     if (a) f.a = *a;
     memcpy(f.from, key, 32), memcpy(f.code_hash, r->code_hash, 32);
@@ -2448,7 +2685,9 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
     int away = kern_core_away();
     const uint8_t *id = r->final ? r->key : r->code_hash;
     flight_enter(id);
+    t_lost = LOST;
     const GfxShader *s = translate_one(r, stage, control, code, a);
+    if (!s) note_lost(r->key);                             // before the next thread enters with the same program
     flight_leave(id);
     kern_core_back(&away);
     return s;
@@ -2457,7 +2696,9 @@ static const GfxShader *translate(const Req *r, int stage, const uint8_t *contro
 // ---- background translation (gfx_shader_get_async)
 // svc_runtime_limit() workers, one per translator child. A job owns copies of the control section and the code, so the
 // guest may free or rewrite its program while the job waits. A key stays in X.waits while its job is queued or running,
-// and for good when the translation failed, so a failing shader is not sent again on every draw.
+// and when the translation failed, so a failing shader is not sent again on every draw. A failure that may pass has its
+// time to be asked for again (wait_due), by the next draw or dispatch that needs it and in the background: until it is
+// there, its requests are told that it is missing, not that it is on its way, and nothing waits for it.
 // Four queues, the first one that holds a job is served: what a draw or a dispatch asked for, what a recorded command
 // list will ask for when it is replayed (gfx_shader_ahead), what real play is known to use (gfx_shader_known), and the
 // guesses made when the game registers a program (gfx_shader_prefetch). The guesses are made for known programs too: the
@@ -2491,7 +2732,12 @@ typedef struct XDraw { struct XDraw *next; AheadDraw *draw; int stage; } XDraw;
 typedef struct XWait {
     struct XWait *next;
     uint8_t key[32];
-    int failed;
+    int failed;                                            // LOST, LOST_FOR_NOW or LOST_OUTAGE; 0 queued or running
+    int again;                                             // it has failed before, and nothing waits for it any more
+    int counted;                                           // in n_failures
+    int tries;                                             // how often it failed for reasons of its own
+    int ended;                                             // it has ended a translator
+    uint64_t again_ms;                                     // LOST_FOR_NOW: not before then
     XJob *job;                                             // while it is still queued
     XDraw *draws;                                          // recorded draws with this shader (ahead_stage when it is there)
 } XWait;
@@ -2513,20 +2759,60 @@ static XWait **wait_slot(const uint8_t key[32]) {
     return w;
 }
 
-static int known_failed(const uint8_t key[32]) {
-    plat_mutex_lock(&X.lock);
-    XWait *w = *wait_slot(key);
-    int f = w && w->failed;
-    plat_mutex_unlock(&X.lock);
+// Whether a shader that failed is to be asked for again now. In an outage one that has ended a translator itself leaves
+// the others a second to be the one that is tried: it may come first in every picture, and an outage that such programs
+// began (ROW) would last until all of them are given up. Caller holds X.lock.
+static int wait_due(const XWait *w) {
+    if (w->failed == LOST || (w->failed == LOST_FOR_NOW && plat_now_ms() < w->again_ms)) return 0;
+    return svc_reachable(w->ended ? pause_ms[0] / 5 : 0);
+}
+
+// Whether it failed in an outage that is over: nothing is known against it, and its first draw or dispatch may wait for it
+// as for any other. In an outage the one that is tried is made in the background. Caller holds X.lock.
+static int wait_afresh(const XWait *w) { return w->failed == LOST_OUTAGE && !__atomic_load_n(&S.outage, __ATOMIC_ACQUIRE); }
+
+// SH_NEW: it has not failed (its first job may be on its way). SH_MISSING: it has, and is not to be asked for now, or
+// is being made again. SH_DUE: its time has come.
+static int lost_state(const uint8_t key[32]) {
+    plat_mutex_lock_shared(&X.lock);
+    const XWait *w = *wait_slot(key);
+    int st = !w || !(w->failed || w->again) || wait_afresh(w) ? SH_NEW : w->failed && wait_due(w) ? SH_DUE : SH_MISSING;
+    plat_mutex_unlock_shared(&X.lock);
+    return st;
+}
+
+// For the thread that is about to translate it. *again: it has ended a translator before.
+static int failed_now(const uint8_t key[32], int *again) {
+    plat_mutex_lock_shared(&X.lock);
+    const XWait *w = *wait_slot(key);
+    int f = w && w->failed && !wait_due(w);
+    *again = w && w->ended;
+    plat_mutex_unlock_shared(&X.lock);
     return f;
 }
 
-static void note_failed(const uint8_t key[32]) {
+// The translation of key gave no shader, for t_lost's reason. A program is counted and logged when it fails first, and
+// logged again when it is given up; an outage has a line of its own (svc_down).
+static void note_lost(const uint8_t key[32]) {
+    int how = t_lost, first = 0, tries = 0;
+    if (how == LOST_NOTED) return;
     plat_mutex_lock(&X.lock);
-    XWait **w = wait_slot(key);
-    if (!*w && (*w = calloc(1, sizeof **w))) memcpy((*w)->key, key, 32);
-    if (*w) (*w)->failed = 1;
+    XWait **w = wait_slot(key), *e = *w;
+    if (!e && (e = calloc(1, sizeof *e))) memcpy(e->key, key, 32), *w = e;
+    if (e) {
+        first = !e->counted && how != LOST;                // LOST: fail() has counted and logged it
+        e->counted = 1;
+        if (how == LOST_FOR_NOW || how == LOST_ENDED) tries = ++e->tries;
+        if (how == LOST_ENDED) e->ended = 1, how = tries <= 3 ? LOST_FOR_NOW : LOST;
+        if (how == LOST_FOR_NOW) e->again_ms = plat_now_ms() + pause_after(tries);
+        e->failed = how, e->again = 1;
+    }
     plat_mutex_unlock(&X.lock);
+    if (first) plat_inc64(&n_failures);
+    char hex[65];
+    key_hex(key, hex);
+    if (first && tries) rt_log("gfx_shader: translation failed (%s): %s; asked for again in %g s", hex, t_why, pause_after(tries) / 1000.0);
+    else if (tries && how == LOST) rt_log("gfx_shader: translation given up (%s): %s, %d times", hex, t_why, tries);
 }
 
 // A prefetch's second guess is worth a translation only when the first one's translation read a slot where the two
@@ -2588,12 +2874,13 @@ static void draws_tell(XDraw *d, const GfxShader *s) {
     }
 }
 
-// Takes key's entry out (a failed one stays, without its job). Returns the draws that wait for it. Caller holds X.lock.
+// Takes key's entry out; one whose translation failed stays (note_lost). Returns the draws that wait for it. Caller holds
+// X.lock.
 static XDraw *wait_done(const uint8_t key[32], int failed) {
     XWait **w = wait_slot(key), *e = *w;
     if (!e) return NULL;
     XDraw *d = e->draws;
-    e->draws = NULL, e->job = NULL, e->failed = failed;
+    e->draws = NULL;
     if (!failed) *w = e->next, free(e);
     return d;
 }
@@ -2718,18 +3005,19 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (s) return shader_matches_request(s, &r) ? (plat_inc64(&n_hits), s) : fail("cached stage contract differs from request", NULL);
     plat_mutex_lock_shared(&X.lock);
     XWait *w = *wait_slot(r.key);
-    int failed = w && w->failed, join = w && !failed && (t_draw || t_also || (w->job && w->job->queue > t_queue));
+    int due = w && w->failed && wait_due(w), missing = w && (w->failed || w->again);
+    int join = w && !w->failed && (t_draw || t_also || (w->job && w->job->queue > t_queue));
     plat_mutex_unlock_shared(&X.lock);
     if (join) {
         plat_mutex_lock(&X.lock);
         if ((w = *wait_slot(r.key))) {
-            wait_join(w), failed = w->failed;
+            wait_join(w), missing = w->failed || w->again;
             if (t_also && w->job && !w->job->has_also) w->job->also = *t_also, w->job->has_also = 1, t_also = NULL;
         }
         plat_mutex_unlock(&X.lock);
         if (!w && (s = mem_find(r.key))) return plat_inc64(&n_hits), s;   // it came in between
     }
-    if (w) return *pending = !failed, NULL;
+    if (w && !due) return *pending = !missing, NULL;
     paths();
     if (!cache_dir[0]) return fail("no cache directory", NULL);
     if (r.final && (s = request_disk_load(&r, r.key, r.iid))) return plat_inc64(&n_hits), mem_insert(s);
@@ -2742,25 +3030,28 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     uint8_t *ctl = malloc(CONTROL_SIZE), *cd = malloc(r.length);
     plat_mutex_lock(&X.lock);
     int run = workers_run();
-    XWait **slot = wait_slot(r.key);
-    int raced = *slot != NULL;                             // another thread queued it between the checks
-    int queued = !raced && run && j && e && ctl && cd;
+    XWait **slot = wait_slot(r.key), *old = *slot;
+    due = old && old->failed && wait_due(old);
+    int raced = old && !due;                               // another thread queued it between the checks
+    int queued = !raced && run && j && (e || old) && ctl && cd;
     if (queued) {
         memcpy(ctl, control, CONTROL_SIZE), memcpy(cd, code, r.length);
         *j = (XJob){.stage = stage, .r = r, .control = ctl, .code = cd, .a = *a, .queue = t_queue,
                     .has_also = t_also != NULL};
         if (j->has_also) j->also = *t_also, t_also = NULL;
         j->r.c1 = cd + (r.length - r.c1_len);
-        memcpy(e->key, r.key, 32);
-        e->job = j, *slot = e;
+        if (!old) memcpy(e->key, r.key, 32), *slot = old = e, e = NULL;
+        else if (wait_afresh(old)) old->again = 0;
+        old->job = j, old->failed = 0;
         queue_put(j);
         plat_cond_signal(&X.work);
     }
-    if (queued || raced) wait_join(*slot);
+    if (queued || raced) wait_join(old), *pending = !(old->failed || old->again);
     plat_mutex_unlock(&X.lock);
-    if (queued) return *pending = 1, NULL;
-    free(j), free(e), free(ctl), free(cd);
-    if (raced) return *pending = 1, NULL;
+    free(e);
+    if (queued) return NULL;
+    free(j), free(ctl), free(cd);
+    if (raced) return NULL;
     if (t_queue != XQ_DEMAND) return NULL;                 // a guess never translates on the calling thread
     return translate(&r, stage, control, code, a);         // no worker or out of memory
 }
@@ -2782,7 +3073,7 @@ const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8
         if (!t0) t0 = p0;
         plat_mutex_lock(&X.lock);
         XWait *w = *wait_slot(r.key);
-        XJob *mine = w && !w->failed ? w->job : NULL, *prev = NULL;
+        XJob *mine = w && !w->failed && !w->again ? w->job : NULL, *prev = NULL;
         if (mine) {                                        // still queued: this thread translates it, not a worker
             for (XJob *j = X.head[mine->queue]; j && j != mine; j = j->next) prev = j;
             queue_cut(mine->queue, prev), w->job = NULL;
@@ -2794,7 +3085,7 @@ const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8
             plat_mutex_unlock(&X.lock);
             svc_raise_busy();
             plat_mutex_lock(&X.lock);
-            while ((w = *wait_slot(r.key)) && !w->failed) plat_cond_wait(&X.done, &X.lock);
+            while ((w = *wait_slot(r.key)) && !w->failed && !w->again) plat_cond_wait(&X.done, &X.lock);
         }
         plat_mutex_unlock(&X.lock);
         perf_end(PERF_XLATE, p0);
@@ -3566,8 +3857,8 @@ static int ready_pick(const uint8_t *rec, size_t n, ReadyPrg out[3 * READY_SHADE
     return k;
 }
 
-// One translation on child v, its files deleted. A failure does not matter.
-static void ready_one(Svc *v, int slot, const uint8_t *rec, const ReadyPrg *p) {
+// One translation on child v, its files deleted. 0 when there was no answer; whether it succeeded does not matter.
+static int ready_one(Svc *v, int slot, const uint8_t *rec, const ReadyPrg *p) {
     const uint8_t *control = rec + p->off, *code = control + CONTROL_SIZE, *c1 = code + p->length;
     GfxShaderAnswers a;
     Req r;
@@ -3579,7 +3870,8 @@ static void ready_one(Svc *v, int slot, const uint8_t *rec, const ReadyPrg *p) {
             memcpy(&l, control + 0x748 + 4 * k, 4);
             a.local[k] = (uint16_t)(l ? l : 1);
         }
-    if (!req_init(&r, p->stage, control, code, p->length, c1, &a)) return;
+    if (!req_init(&r, p->stage, control, code, p->length, c1, &a)) return 1;
+    int got = ASK_GOT;
     char name[32], path[PATH_CAP + 80], reply[LINE_MAX_LEN];
     uint64_t skip = p->stage == GFX_STAGE_CS ? 0 : CODE_SKIP;
     snprintf(name, sizeof name, "ready-%d", slot);
@@ -3587,7 +3879,7 @@ static void ready_one(Svc *v, int slot, const uint8_t *rec, const ReadyPrg *p) {
     char *req = malloc(2 * PATH_CAP * 6 + 2 * (size_t)r.c1_len + 8192);
     if (req && write_file(path, code + skip, (size_t)(r.length - skip))) {
         build_request(req, name, r.stage_name, path, r.c1, r.c1_len, &a, control);
-        if (!child_exchange_raw(v, req, reply, sizeof reply)) child_stop(v);
+        got = svc_ask(v, req, name, 0, reply, sizeof reply);
     }
     free(req);
     static const char *const ext[3] = {"code", "spv", "res.json"};
@@ -3595,16 +3887,17 @@ static void ready_one(Svc *v, int slot, const uint8_t *rec, const ReadyPrg *p) {
         snprintf(path, sizeof path, "%s/%s.%s", cache_dir, name, ext[i]);
         plat_file_delete(path);
     }
+    return got == ASK_GOT;
 }
 
-// A free slot without a child, taken as svc_get takes one; NULL when READY_CHILDREN run already. spare: the waiting
-// thread's own, however many the workers run (in the first session they started theirs at the first guesses).
+// A free slot without a child, taken as svc_get takes one; NULL when READY_CHILDREN run already, and in an outage. spare:
+// the waiting thread's own, however many the workers run (in the first session they started theirs at the first guesses).
 static Svc *ready_slot(int *slot, int spare) {
     Svc *v = NULL;
     plat_mutex_lock(&S.lock);
     if (!S.limit) S.limit = svc_runtime_limit();
     int all = S.limit + SVC_SPARE, most = spare || all < READY_CHILDREN ? all : READY_CHILDREN;
-    for (int i = 0; i < MAX_SVC && !v && svc_used() < most; i++)
+    for (int i = 0; i < MAX_SVC && !v && !S.outage && svc_used() < most; i++)
         if (!S.s[i].busy && !S.s[i].child) v = &S.s[i], *slot = i;
     if (v) v->busy = 1, v->spare = !svc_spares(), S.warming++, svc_raise(v, 0);
     plat_mutex_unlock(&S.lock);
@@ -3632,14 +3925,14 @@ static void ready_main(void *arg) {                        // at normal priority
     uint64_t t0 = plat_now_ms();
     if (shaders) mkdir_p(cache_dir);
     for (Svc *v; shaders && (v = ready_slot(&slot, !earlier));) {
-        for (int i = 0; i < shaders; i++) ready_one(v, slot, rec, &pick[i]);
-        int dead = !v->child;
+        int dead = 0;
+        for (int i = 0; i < shaders && !dead; i++) dead = !ready_one(v, slot, rec, &pick[i]);
         started += !dead;
         plat_mutex_lock(&S.lock);
         S.warming--;
         plat_mutex_unlock(&S.lock);
         svc_put(v);
-        if (dead || !earlier) break;                       // it cannot start: the first request says why
+        if (dead || !earlier) break;                       // svc_ask has said why
     }
     free(f);
     if (started)
@@ -3776,7 +4069,7 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
     snprintf(prg, sizeof prg, "%s/seed-programs.bin", dir);
     snprintf(out, sizeof out, "%s/shader-prepared.bin", dir);
     double t0 = (double)plat_now_ms();
-    uint64_t fail0 = (uint64_t)n_failures;
+    uint64_t fail0 = (uint64_t)n_failures, made0 = (uint64_t)n_xlated;
     uint8_t *ab = NULL, (*iid)[32] = NULL;
     long long n = prepare_files(ans, prg, threads, procs, "seed variants", &ab, &iid);
     if (n < 0) return 1;
@@ -3808,6 +4101,15 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
              ok ? "wrote" : "cannot write", out);
     rt_log("%s", msg);
     printf("%s\n", msg);
+    // Every translation there was to make failed, and not because the translator refuses the odd program of a full cache:
+    // what the caller says of it must not be that the shaders are prepared.
+    GfxTranslator t;
+    gfx_shader_translator(&t);
+    if ((uint64_t)n_failures > fail0 && (uint64_t)n_xlated == made0 && (!u || t.down)) {
+        printf("prepare-shaders: no shader could be translated%s%s\n", t.down ? ": the shader translator gives no answer: " : "",
+               t.down ? t.why : "");
+        ok = 0;
+    }
     free(file), free(recs), free(iid), free(ab);
     return ok ? 0 : 1;
 }

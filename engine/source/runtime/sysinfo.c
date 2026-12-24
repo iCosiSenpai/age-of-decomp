@@ -2,6 +2,7 @@
 // from the Vulkan device the game renders on.
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
@@ -38,6 +39,31 @@ int sysinfo_log_folder(char *out, size_t n) {
     if (!s) return 0;
     *s = 0;
     return 1;
+}
+
+// The implicit layers among all the Vulkan loader finds. It does not say which those are: the others are a developer's,
+// Khronos' and LunarG's, and do nothing unless a program asks for them.
+static int developers_layer(const char *name) {
+    return !strncmp(name, "VK_LAYER_KHRONOS_", 17) || !strncmp(name, "VK_LAYER_LUNARG_", 16);
+}
+
+void sysinfo_log(void) {
+    char os[256], cpu[64], names[1200] = "";
+    float used = 0, total = 0, proc = 0;
+    sysinfo_cpu_name(cpu, sizeof cpu);
+    plat_mem_info(&used, &total, &proc);
+    rt_log("system: %s; %s, %u logical processors; %.1f GB of memory, %.1f GB in use",
+           plat_os_version(os, sizeof os) ? os : "unknown system", cpu[0] ? cpu : "unknown processor", plat_cpu_count(),
+           total / 1024, used / 1024);
+    uint32_t n = 0;
+    VkLayerProperties *l = NULL;
+    if (vkEnumerateInstanceLayerProperties(&n, NULL) == VK_SUCCESS && n && (l = calloc(n, sizeof *l)) &&
+        vkEnumerateInstanceLayerProperties(&n, l) >= VK_SUCCESS)   // VK_INCOMPLETE: one came in between
+        for (uint32_t i = 0; i < n; i++)
+            if (!developers_layer(l[i].layerName) && strlen(names) + strlen(l[i].layerName) + 3 < sizeof names)
+                strcat(strcat(names, names[0] ? ", " : ""), l[i].layerName);
+    free(l);
+    rt_log("system: Vulkan layers of other programs, between the game and the driver: %s", names[0] ? names : "none");
 }
 
 typedef struct { char *buf; size_t n, at; } Out;

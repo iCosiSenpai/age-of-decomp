@@ -9,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "runtime"
-NOTES = ("UI_MENU_NOT_OPENED", "UI_MENU_CLOSED_UNDRAWN")
+NOTES = ("UI_MENU_NOT_OPENED", "UI_MENU_CLOSED_UNDRAWN",
+         "UI_MENU_BLACK_TRANSLATOR", "UI_MENU_BLACK_PIPELINES", "UI_MENU_BLACK_MEMORY", "UI_MENU_BLACK")   # vk_backend.c
 
 
 def c_string(body):
