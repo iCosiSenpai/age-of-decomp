@@ -285,3 +285,12 @@ the boot crash inside the driver's `vkGetPipelineCacheData`, called by the runti
 other threads were building pipelines. `0031` serialises that copy with the builds on Intel's Windows driver only;
 `0032` adds a Windows top-level exception filter so a fault outside the executable is reported with its module,
 thread and calling frames. No third-party code was read or copied for either.
+
+## AMD FSR 3.1 on Linux (2026-12-24)
+`engine/fsr3/sdk/` holds files of AMD's FidelityFX SDK v2.4.0 (`7539ae8b6568ad29ed78a753404351daf3b5cca7`, folder
+`Kits/FidelityFX/`), with LF line ends and the changes listed in `engine/fsr3/README.md`. The SDK's default licence is for
+binaries only; its `docs/license.md` names the files under MIT, and every file taken is in that list and carries the MIT
+notice (`tests/hwaoi/test_fsr3_library.py` keeps the notice). `fsr3.cpp`, `shaders.py`, `build.py`, `compat.h` and
+`exports.map` are own code; the order of calls in `fsr3.cpp` follows the SDK's `ffx_provider_fsr3upscale.cpp` (MIT), and the
+shader options come from `CMakeCompileFSR3UpscalerShaders.txt` of SDK v1.1.4 (MIT). AMD's signed DLLs were run to compare
+pictures, never disassembled.

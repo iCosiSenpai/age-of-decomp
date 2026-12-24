@@ -1,6 +1,6 @@
 // Windows: fetches AMD's signed FSR Vulkan DLLs (amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll: FSR 4 and
 // FSR 3.1 upscalers) from the FidelityFX SDK repository into the executable's folder, so FSR works without a manual
-// download. Linux: AMD ships no Vulkan library, so these do nothing (tools/build_fsr4_vk.sh).
+// download. Linux: the game brings its own library (engine/fsr3), so these do nothing.
 #pragma once
 
 #define VK_FFX_FETCH_IDLE 0

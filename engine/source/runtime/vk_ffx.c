@@ -104,6 +104,15 @@ int vk_ffx_lib_present(void) {
 #endif
 }
 
+int vk_ffx_lib_fsr4(void) {
+#ifndef _WIN32
+    char file[PLAT_PATH_MAX + 48];
+    return beside(VK_FFX_LINUX_FSR4, file, sizeof file);
+#else
+    return 1;
+#endif
+}
+
 #ifdef _WIN32
 static int loader_load(void) {
     if (F.tried) return F.loaded;

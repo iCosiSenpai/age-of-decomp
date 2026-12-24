@@ -40,7 +40,7 @@ TRANSLATOR = "translator/totk_xlate.exe" if WINDOWS else "translator/totk_xlate"
 REQUIRED = (("python/python.exe", "llvm/bin/clang.exe", "bin/ninja.exe", "bin/zlib1.dll", "translator/totk_xlate.exe",
              "translator/totk_xlate.id", "deps/include/vma/vk_mem_alloc.h") if WINDOWS else
             ("python/bin/python3", "llvm/bin/clang", "llvm/bin/ld.lld", "bin/ninja", "translator/totk_xlate",
-             "translator/totk_xlate.id", "deps/include/vma/vk_mem_alloc.h", "deps/lib/libSDL3.so.0"))
+             "translator/totk_xlate.id", "deps/include/vma/vk_mem_alloc.h", "deps/lib/libSDL3.so.0", "deps/lib/libaod_fsr3.so"))
 
 
 def require(ok, message):

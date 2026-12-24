@@ -108,7 +108,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_SHARP_DESC] = "Whether the game's own sharpening stays on while FSR 4 runs. Automatic turns it off "
                                  "(FSR 4 sharpens instead); Game's own keeps it; a number sets its strength.",
     [UI_MENU_SCENE_SHARP_AUTO] = "Automatic (off)", [UI_MENU_SCENE_SHARP_GAME] = "Game's own",
-    [UI_MENU_FFX_MISSING] = "Needs amd_fidelityfx_upscaler_vk.so next to the game (tools/build_fsr4_vk.sh).",
+    [UI_MENU_FFX_MISSING] = "The game's FSR library is missing. Build the game again in the launcher.",
     [UI_MENU_FFX_DOWNLOAD] = "Downloads AMD's FSR DLLs (about 36 MB) when selected; restart afterwards.",
     [UI_MENU_FSR_VERSION] = "FSR version",
     [UI_MENU_FSR_VERSION_DESC] = "Auto uses the newest FSR 4 the GPU supports. FSR 3.1 is AMD's non-ML upscaler, for GPUs without FSR 4 or to compare. Applies after restart.",
@@ -545,7 +545,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_SHARP_DESC] = "Остаётся ли собственная резкость игры при работе FSR 4. Автоматически выключена "
                                  "(резкость даёт FSR 4); число задаёт силу.",
     [UI_MENU_SCENE_SHARP_AUTO] = "Авто (выкл.)", [UI_MENU_SCENE_SHARP_GAME] = "Как в игре",
-    [UI_MENU_FFX_MISSING] = "Нужен amd_fidelityfx_upscaler_vk.so рядом с игрой (tools/build_fsr4_vk.sh).",
+    [UI_MENU_FFX_MISSING] = "Нет библиотеки FSR. Соберите игру заново в лаунчере.",
     [UI_MENU_FFX_DOWNLOAD] = "Скачивает DLL FSR от AMD (около 36 МБ) при выборе; затем перезапустите.",
     [UI_MENU_FSR_VERSION] = "Версия FSR",
     [UI_MENU_FSR_VERSION_DESC] = "Авто: новейший FSR 4, который поддерживает GPU. FSR 3.1 - не ML-апскейлер AMD, для GPU без FSR 4 или для сравнения. После перезапуска.",
@@ -992,7 +992,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_SHARP_DESC] = "设置启用 FSR 4 时游戏内锐化的强度。自动由 FSR 4 锐化，原版保留游戏内强度，也可以选用指定百分比。",
     [UI_MENU_SCENE_SHARP_AUTO] = "自动（关闭）",
     [UI_MENU_SCENE_SHARP_GAME] = "游戏原版",
-    [UI_MENU_FFX_MISSING] = "游戏目录需要 amd_fidelityfx_upscaler_vk.so，可用 tools/build_fsr4_vk.sh 构建。",
+    [UI_MENU_FFX_MISSING] = "缺少游戏的 FSR 库。请在启动器中重新构建游戏。",
     [UI_MENU_FFX_DOWNLOAD] = "选择后会下载 AMD 的 FSR DLL，约 36 MB。下载后请重启。",
     [UI_MENU_FSR_VERSION] = "FSR 版本",
     [UI_MENU_FSR_VERSION_DESC] = "自动使用显卡支持的最新 FSR 4。FSR 3.1 使用非机器学习缩放，可供不支持 FSR 4 的显卡使用，也可用于比较。重启后生效。",
@@ -1871,7 +1871,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
         "pensa FSR 4); Del gioco la mantiene; un numero ne imposta l'intensità.",
     [UI_MENU_SCENE_SHARP_AUTO] = "Automatico (spenta)",
     [UI_MENU_SCENE_SHARP_GAME] = "Del gioco",
-    [UI_MENU_FFX_MISSING] = "Serve amd_fidelityfx_upscaler_vk.so accanto al gioco (tools/build_fsr4_vk.sh).",
+    [UI_MENU_FFX_MISSING] = "Manca la libreria FSR del gioco. Ricrea il gioco dal launcher.",
     [UI_MENU_FFX_DOWNLOAD] = "Scarica le DLL FSR di AMD (circa 36 MB) quando lo selezioni; poi riavvia.",
     [UI_MENU_FSR_VERSION] = "Versione di FSR",
     [UI_MENU_FSR_VERSION_DESC] = "Auto usa l'FSR 4 più recente che la scheda video supporta. FSR 3.1 è l'upscaler di AMD senza "

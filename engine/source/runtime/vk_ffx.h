@@ -39,5 +39,6 @@ void vk_ffx_release(void *ctx);
 const char *vk_ffx_version(void);   // the upscaler version in use, for the log ("" before vk_ffx_init)
 int vk_ffx_takes_reactive(void);    // that version is an FSR 3, whose use of the reactive mask is known (FSR 4's is not here)
 int vk_ffx_lib_present(void);       // the library's file is next to the executable
+int vk_ffx_lib_fsr4(void);          // and has FSR 4 too, for the cards that run it (Linux: fsr4-vk's alone)
 #define VK_FFX_LINUX_LIB "libaod_fsr3.so"                    // engine/fsr3, brought by the game
 #define VK_FFX_LINUX_FSR4 "amd_fidelityfx_upscaler_vk.so"   // fsr4-vk (tools/build_fsr4_vk.sh), used when it is there

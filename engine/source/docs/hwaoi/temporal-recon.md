@@ -143,9 +143,10 @@ motion from cached instance matrices (object blocks hold per-instance 3x4 world 
 
 ## Implementation (runtime/vk_temporal.c, runtime/vk_ffx.c)
 
-`HWAOI_TEMPORAL=fsr` (restart: device extensions) runs AMD FSR through the ffx-api of
-`amd_fidelityfx_upscaler_vk.so` next to the executable (fsr4-vk, GPL-3.0, never linked or copied: build it with
-`tools/build_fsr4_vk.sh --work work/fsr4-vk-build --dest work/build/hwaoi196608`). Without the library the log says
+`HWAOI_TEMPORAL=fsr` (restart: device extensions) runs AMD FSR through the ffx-api of a library next to the executable.
+Linux: `libaod_fsr3.so`, FSR 3.1.6 built from AMD's MIT sources (`engine/fsr3` of Age of Decomp's repository, part of every
+build), or `amd_fidelityfx_upscaler_vk.so` when a player put it there (fsr4-vk, FSR 4, GPL-3.0, never linked or copied: build
+it with `tools/build_fsr4_vk.sh --work work/fsr4-vk-build --dest work/build/hwaoi196608`). Without a library the log says
 `fsr: ... FSR off` and `temporal: ... rendering unchanged, no jitter`, and the frame is the game's own.
 
 - Classification as above (G-buffer with formats 43/91/122 + 130, lighting target armed after it, bloom start by
@@ -205,7 +206,7 @@ FSR 3 gets the picture from before the markers, which are put back after it, and
 
 ## Windows
 
-Same code path as Linux; the library is AMD's, not fsr4-vk. `amd_fidelityfx_loader_vk.dll` exports the ffx-api and loads
+Same code path as Linux; the library is AMD's own. (`HWAOI_FSR_LIB=<path>` loads another one, on both systems: a test.) `amd_fidelityfx_loader_vk.dll` exports the ffx-api and loads
 `amd_fidelityfx_upscaler_vk.dll` (FSR 4.1.2 on RDNA 2 and newer, FSR 3.1.6 otherwise) from the executable's folder. When
 FSR 4 is selected and they are missing, `runtime/vk_ffx_fetch_win.c` downloads both with Windows' `curl.exe` from the
 FidelityFX SDK repository (tag v2.4.0, `Kits/FidelityFX/signedbin/`), checks the pinned SHA-256 sums and only then renames

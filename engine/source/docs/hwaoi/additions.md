@@ -67,7 +67,11 @@ NVIDIA and AMD recommend, `none` leaves the bias out; the frame dump prints the 
 fsr3_step`, `temporal_reactive.comp`; not FSR 4, not DLSS; `TOTK_TEMPORAL_REACTIVE=0` off): it holds its history loosest where no motion
 is told, so with a still camera characters and names were cut into slices; the stencil's characters get its two masks, names and
 markers, drawn over the finished picture, go past it and are put back at the output's size (`test_fsr_reactive_gpu.py`, with AMD's
-own library where it is found); two players' battle, a whole scene for each
+own library where it is found); FSR on Linux (`engine/fsr3` of the repository: FSR 3.1.6 and its Vulkan backend built from AMD's MIT
+sources into `libaod_fsr3.so`, which the build puts beside the game; `vk_ffx.c` loads fsr4-vk's library instead where a player put
+it there): built as a DLL its picture is that of AMD's own library to the bit, with 32-bit shaders only (the 16-bit ones made
+moving things flicker), and it takes the depth as the colour copy it is, where AMD's DLL is told a depth target
+(`HWAOI_FSR_LIB=<path>` loads a library in place of the usual one, on Windows too; `test_fsr3_library.py`); two players' battle, a whole scene for each
 in every picture, one after the other, both in the upper half of the same targets (viewport 0 0 1706 480 of 1706x960; the
 grading's scissor then says whose half of the picture a scene goes to, and one EASU scales both together): each has a run of its own,
 camera, motion, last depth, jitter, history, cuts (`vk_temporal.c Run`, `scene_place`), with a Streamline viewport or an FSR

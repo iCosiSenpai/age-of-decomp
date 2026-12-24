@@ -47,10 +47,12 @@ jobs:
         env:
           AOD_REQUIRE_VULKAN: "1"
           AOD_REQUIRE_XLATE: "1"
+          AOD_REQUIRE_FSR3: "1"
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libvulkan-dev libzstd-dev libvulkan-memory-allocator-dev glslang-tools \
             mesa-vulkan-drivers vulkan-validationlayers
+          python tools/engine.py fsr3
           python -m pip install --only-binary :all: --require-hashes -r tools/requirements-engine.txt
           python tools/engine_tests.py
       - name: Catalogue layout
