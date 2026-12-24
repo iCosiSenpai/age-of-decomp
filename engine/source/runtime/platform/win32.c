@@ -288,9 +288,12 @@ void plat_timer_1ms(void) {
     timeBeginPeriod(1);
     PROCESS_POWER_THROTTLING_STATE s = {.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION};
-    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s)) {
+    // looked up: the headers show it only to a build for Windows 8 or later, and the tests build this file without that
+    BOOL (WINAPI *set)(HANDLE, int, LPVOID, DWORD) =
+        (BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation");
+    if (set && !set(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s)) {
         s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+        set(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
     }
 }
 

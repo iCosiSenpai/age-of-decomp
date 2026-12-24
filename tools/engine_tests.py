@@ -38,11 +38,11 @@ TIMEOUT = 900
 # descriptor_pool_registry, geometry_context_log, geometry_replay, native_exit_capture, nvn2_indirect_c0,
 # nvn2_shader_control, nvn_mode_trace, nvn_push_constants, spirv_interface, storage_candidates_runtime, vk_prefix_read,
 # geometry_ordering_probe and shader_failure_replay fail to compile, link or pass against today's runtime.
-OUTSIDE = ["build_xlate_options_test.py", "check_content_test.py", "pack_shader_cache_test.py", "spin_waits_test.py",
-           "worktree_test.py"]
+OUTSIDE = ["build_xlate_options_test.py", "check_content_test.py", "pack_shader_cache_test.py", "spin_waits_test.py"]
 OUTSIDE_WINDOWS = {"geometry_program_control_test.py": ["cc"], "indirect_reset_test.py": ["cc"],
                    "nvn2_compute_c0_test.py": ["cc"], "nvn_wait_sync_test.py": ["cc"],
-                   "stencil_clear_test.py": ["cc", "deps"], "vk_memory_inspect_test.py": ["cc", "deps"]}
+                   "stencil_clear_test.py": ["cc", "deps"], "vk_memory_inspect_test.py": ["cc", "deps"],
+                   "worktree_test.py": []}   # Windows junctions
 
 
 def outside_arguments(name: str) -> list[str]:

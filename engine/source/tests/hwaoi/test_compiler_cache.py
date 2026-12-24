@@ -334,7 +334,7 @@ class CompilerCacheTests(unittest.TestCase):
                 moved = root / "elsewhere" / "source.nup"; moved.parent.mkdir(); nup.rename(moved)
                 calls.clear(); backend.build(bundle, moved, out)
                 self.assertEqual(calls, ["build"])
-                self.assertEqual(json.loads((out / "work/game/romfs/index.json").read_text())["nup_path"], str(moved))
+                self.assertEqual(json.loads((out / "work/game/romfs/index.json").read_text())["nup_path"], str(moved.resolve()))
                 self.assertEqual(json.loads((out / backend.STATE).read_text())["nup"], str(moved))
                 # A setup that ended in stage 3 left a cache cut short: it goes, and an existing game asks for 2 GiB more
                 (out / "work/game/romfs/index.json").unlink(); (out / "work/game/romfs/cache.bin").rename(out / "work/game/romfs/cache.bin.part")
