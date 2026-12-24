@@ -974,7 +974,7 @@ static void pages(const char *kind) {
     }
     if (large_host || r->staged != ST_ON) { fprintf(stderr, "%s\none refused page gave the pool shadow storage for good\n", all_log); exit(1); }
     if (c.discrete) CHECK(gave_back == 1 && commands == before + 2 && left_out == 1 && record_of(&shader_pool)->partial);
-    else CHECK(!left_out && commands == before + 1);
+    else CHECK(!left_out && commands == before + 1 && pages_live > 30);   // of the pages nothing uses only as many as it takes
 }
 
 // ---- a whole staged mirror given back by a thread that holds the upload lock while a submission is on its way

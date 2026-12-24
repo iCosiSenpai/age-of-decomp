@@ -451,9 +451,10 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
 static int import_last(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
     if (r->mbuf && ((r->import_lo | r->import_hi) & (al - 1))) return 0;   // a partial mirror's offsets stay as they are
-    mem_thaw(addr, size);
+    mem_thaw(addr, size);   // and held so for a while: nothing is frozen before freeze_off
+    if (import_memory(c, r, addr, size, 1) <= 0) return 0;
     freeze_off();
-    return import_memory(c, r, addr, size, 1) > 0;
+    return 1;
 }
 
 // Physical pool: device-local memory of the pool size that both buffers and optimal-tiling images can be bound to.
@@ -1492,8 +1493,8 @@ static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
 //   made for are not skipped: the GPU makes them after the copy. Up to 0.4.3 they were, so what the CPU had put into a
 //   buffer that the same submission binds as writable (most of the game's compute buffers are bound so) never reached
 //   the GPU, and the write-back at the fence then put the old bytes over it in guest memory.
-// TOTK_SHADOW=1/0 forces the mode on or off; the default is on for Linux. Without the mode, a pool whose import the
-// driver refuses gets shadow storage alone (vk_pool_init, GitHub #93).
+// TOTK_SHADOW=1/0 forces the mode on or off; the default is on for Linux with a write watch (mirror_mode). Without the
+// mode, a pool whose import the driver refuses gets shadow storage alone (vk_pool_init, GitHub #93).
 typedef struct { uint64_t lo, hi; uint32_t part; } SRange;   // part: the one that records the write (spend_part)
 static PlatMutex shadow_lock = PLAT_MUTEX_INIT;   // after pool_lock; before gen_lock
 static PoolRec **stouch;                          // shadow_lock: pools resolved since the last sync
@@ -3090,6 +3091,8 @@ static void partial_reclaim(VkCtx *c) {
 // submission used stay (sub_done).
 static VkResult page_again(VkCtx *c, PoolRec *r, uint64_t i, VkResult res) {
     mem_short(res);   // the whole mirrors go too, at the next command
+    uint64_t have = (uint64_t)__atomic_load_n(&president, __ATOMIC_RELAXED);
+    if (have < pcap) pcap = have;   // what is resident is all that fits now: evictions take an eighth of that, not of the budget
     for (int step = 0; step < 3 && res != VK_SUCCESS; step++) {
         if (step == 2) vk_sync_fence_wait(vk_sync_issued(), UINT64_MAX);
         if (step) partial_evict(1ull << r->pgshift);
