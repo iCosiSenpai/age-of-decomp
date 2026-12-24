@@ -2625,6 +2625,7 @@
     "70": "The game stopped on an error. Its log says why: send the newest game-*.log from Logs with your report.",
     "71": "The game crashed. Send the newest game-*.log from Logs with your report.",
     "72": "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver if it comes back.",
+    "73": "The game is already running with the same saves. Close that one first, then start the game again.",
     "75": "The game asked to start again right after it started. Press Play."
   },
   "looks": {

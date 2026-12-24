@@ -555,6 +555,7 @@ export const it: Record<string, string> = {
   "The game ended before its window opened.": "Il gioco si è chiuso prima di aprire la sua finestra.",
   "The game stopped on an error.": "Il gioco si è fermato per un errore.",
   "The game crashed.": "Il gioco è andato in crash.",
+  "The game is already running with the same saves. Close that one first, then start the game again.": "Il gioco è già aperto con gli stessi salvataggi. Chiudi prima quello, poi riavvia il gioco.",
   "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver if it comes back.": "Il driver della scheda video ha fermato il gioco. L'ultimo salvataggio è al sicuro: riavvia il gioco, e se succede ancora aggiorna il driver della scheda video.",
   "The game asked to be started again right after its start. Press Play.": "Il gioco ha chiesto di essere riavviato subito dopo l'avvio. Premi Gioca.",
   "Another program ended the game, such as the Task Manager or an antivirus.": "Un altro programma ha chiuso il gioco, per esempio Gestione attività o un antivirus.",

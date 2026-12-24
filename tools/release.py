@@ -214,6 +214,9 @@ def manifest() -> dict:
             # dispatch.h RT_EXIT_DEVICE_LOST
             "72": "The graphics driver stopped the game. Your last save is kept: start the game again, and update the "
                   "graphics driver if it comes back.",
+            # main.c: a second copy of the game on one profile folder
+            "73": "The game is already running with the same saves. Close that one first, then start the game "
+                  "again.",
             # game.rs RESTART_EXIT, seen only when the menu's Restart comes within seconds of the start
             "75": "The game asked to start again right after it started. Press Play.",
         },

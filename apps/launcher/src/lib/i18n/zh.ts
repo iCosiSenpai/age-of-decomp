@@ -555,6 +555,7 @@ export const zh: Record<string, string> = {
   "The game ended before its window opened.": "游戏在打开窗口之前就结束了。",
   "The game stopped on an error.": "游戏因错误而停止。",
   "The game crashed.": "游戏崩溃了。",
+  "The game is already running with the same saves. Close that one first, then start the game again.": "游戏已经在使用同一份存档运行。请先关闭那个游戏，再重新启动。",
   "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver if it comes back.": "显卡驱动使游戏停止了。你最后的存档仍然保留：请重新启动游戏，如果再次出现，请更新显卡驱动。",
   "The game asked to be started again right after its start. Press Play.": "游戏刚启动就要求重新启动。请按“开始游戏”。",
   "Another program ended the game, such as the Task Manager or an antivirus.": "其他程序结束了游戏，例如任务管理器或杀毒软件。",

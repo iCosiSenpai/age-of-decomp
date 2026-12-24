@@ -474,8 +474,8 @@ static void crash_handler(const PlatCrash *x) {
 }
 
 // ---- hang report. The game presented frames and then none for TOTK_HANG_SECONDS (20; 0 turns the report off), or
-// stands at one step of its start (rt_boot_step) for nine times as long without a first picture (180 s: of 45 starts in
-// players' logs the slowest step, on a hard disk, took 83 s): the log gets every thread's name and call stack, once per
+// stands at one step of its start (rt_boot_step) for nine times as long without a first picture (180 s: of 44 starts in
+// players' logs the slowest needed 83 s for all its steps after the guest's start): the log gets every thread's name and call stack, once per
 // stall and three times a run at most. Nothing else changes: the game is left as it is, and a stall that ends (a long
 // load) costs only those lines. Addresses in the game's executable are offsets, the same in every build of one version,
 // with the lifted function they lie in.

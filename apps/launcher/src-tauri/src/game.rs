@@ -247,7 +247,7 @@ fn code_text(code: i32) -> String {
     }
 }
 
-/// The sentence for a game that ended with `code`: `None` only when the player closed it. 70 to 72 are the runtime's own
+/// The sentence for a game that ended with `code`: `None` only when the player closed it. 70 to 73 are the runtime's own
 /// (dispatch.h), the large ones Windows', 128 + n a Linux signal.
 fn end_text(code: Option<i32>, opened: bool, stopped: bool) -> Option<&'static str> {
     if stopped {
@@ -262,6 +262,7 @@ fn end_text(code: Option<i32>, opened: bool, stopped: bool) -> Option<&'static s
             "The graphics driver stopped the game. Your last save is kept: start the game again, and update the graphics driver \
              if it comes back."
         }
+        (73, _) => "The game is already running with the same saves. Close that one first, then start the game again.",
         (RESTART_EXIT, _) => "The game asked to be started again right after its start. Press Play.",
         (1, _) if cfg!(windows) => "Another program ended the game, such as the Task Manager or an antivirus.",
         // Ctrl+C, the end of the session; SIGHUP, SIGINT, SIGQUIT, SIGTERM
@@ -621,6 +622,7 @@ mod tests {
         }
         assert_eq!(say(70), Some("The game stopped on an error."));
         assert!(say(72).unwrap().starts_with("The graphics driver stopped the game."));
+        assert!(say(73).unwrap().starts_with("The game is already running with the same saves."));
         for crash in [71, 0xC000_0005u32 as i32, 0xC000_0409u32 as i32, 128 + 11, 128 + 6] {
             assert_eq!(say(crash), Some("The game crashed."), "{crash}");
         }
