@@ -2324,15 +2324,19 @@ static struct {
     PlatCond more, idle;
     FilesJob *head, *tail;
     int busy, started;                                     // started: 1 running, -1 no thread could be created
+    volatile int32_t hurry;                                // the time to wait for the disk is over (gfx_shader_files_flush)
 } W = {PLAT_MUTEX_INIT, PLAT_COND_INIT, PLAT_COND_INIT};
 
 // sync 0 (the process ends and the disk is slow): no flush and no write-through. Windows still writes the files; only a
 // power cut could tear one, and the next start's checks (reflection_valid, spirv_complete, the headers) refuse that.
+// A write already under way changes over at its next step when that time is over (W.hurry).
+static int files_sync(int sync) { return sync && !__atomic_load_n(&W.hurry, __ATOMIC_ACQUIRE); }
+
 static void files_write(const FilesJob *j, int sync) {
     char hex[2][65], a[PATH_CAP + 80], b[PATH_CAP + 80];
     static const char *const ext[2] = {"spv", "res.json"};
     key_hex(j->from, hex[0]), key_hex(j->key, hex[1]);
-    for (int i = 0; i < 2 && sync; i++) {
+    for (int i = 0; i < 2 && files_sync(sync); i++) {
         snprintf(a, sizeof a, "%s/%s.%s", cache_dir, hex[0], ext[i]);
         plat_file_flush(a);                                // on the disk before its name says it is complete
     }
@@ -2341,11 +2345,12 @@ static void files_write(const FilesJob *j, int sync) {
         for (int i = 0; i < 2 && moved; i++) {
             snprintf(a, sizeof a, "%s/%s.%s", cache_dir, hex[0], ext[i]);
             snprintf(b, sizeof b, "%s/%s.%s", cache_dir, hex[1], ext[i]);
-            if (!sync) plat_file_delete(b);
-            moved = sync ? plat_file_replace(a, b) : plat_fs_rename(a, b, 0) == PLAT_FS_OK;
+            int wait = files_sync(sync);
+            if (!wait) plat_file_delete(b);
+            moved = wait ? plat_file_replace(a, b) : plat_fs_rename(a, b, 0) == PLAT_FS_OK;
         }
         if (moved) {
-            use_store(j->code_hash, &j->m, sync);
+            use_store(j->code_hash, &j->m, files_sync(sync));
         } else {                                           // the mask stays known for this run only
             for (int i = 0; i < 2; i++) {
                 snprintf(a, sizeof a, "%s/%s.%s", cache_dir, hex[0], ext[i]);
@@ -2354,7 +2359,7 @@ static void files_write(const FilesJob *j, int sync) {
             rt_log("gfx_shader: cannot rename %s", hex[0]);
         }
     }
-    in_store(j->iid, j->stage, j->control, j->code, &j->r, &j->a, sync);
+    in_store(j->iid, j->stage, j->control, j->code, &j->r, &j->a, files_sync(sync));
 }
 
 static void files_free(FilesJob *j) { free(j->control), free(j->code), free(j); }
@@ -2421,6 +2426,7 @@ void gfx_shader_files_flush(uint32_t ms) {
             plat_cond_wait_ms(&W.idle, &W.lock, (uint32_t)(end - now < 100 ? end - now : 100));
             continue;
         }
+        __atomic_store_n(&W.hurry, 1, __ATOMIC_RELEASE);
         FilesJob *j = files_take();
         if (!j) {                                          // the thread still writes the last one: as long again
             if (now >= end + ms) break;
@@ -2432,6 +2438,7 @@ void gfx_shader_files_flush(uint32_t ms) {
         files_free(j);
         plat_mutex_lock(&W.lock);
     }
+    __atomic_store_n(&W.hurry, 0, __ATOMIC_RELEASE);
     plat_mutex_unlock(&W.lock);
 }
 
