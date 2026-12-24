@@ -7,6 +7,31 @@ until 2026-12-23. A `TOTK_` switch is set as `HWAOI_<name>` in the environment o
 
 Add an entry here when a change adds a switch, a rule another part relies on or a finding that must not be lost.
 
+## Which way a memory pool goes to the GPU
+
+`runtime/vk_memory.c`; `tests/hwaoi/test_pool_memory.py` keeps every row, on a made-up card, and
+`test_pool_memory_gpu.py` on the drivers of the PC. The log's `mem: limits:` line has what the driver allows, and one
+`mem: the pool of 4655 MiB at ...` line each way taken and why (again when it changes). For the game's large pool:
+
+| PC | Way |
+|---|---|
+| dedicated card | imported, and a whole or a partial mirror from its first GPU use |
+| integrated GPU, Windows, room for an import | imported (`IMPORT_LEAVES` stays free); none of the mirrors' bookkeeping runs |
+| integrated GPU, Windows, no room or refused | partial mirror and no other copy (`staged_only`): AMD's driver calls a third of the memory system memory, too little in 24 of 44 public reports. Mirrors go on at the next submission's start |
+| Linux 6.7 or newer | partial or whole mirror and no other copy |
+| no write watch (`plat_mem_watch`: Linux before 6.7) | imported, on an integrated GPU counted against all of its heaps |
+| none of these can be made (a driver without buffers over 4 GiB, no sparse buffers) | shadow storage, and where that fails too an import whatever spoke against it (`import_last`) |
+
+- To see an AMD integrated GPU's way on any card: `MEMORY_CLASS=uma IMPORT_PART_MB=2048 HOST_BUDGET=5426`.
+- A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
+  ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
+  `vk_mem_refused`: walk would run a whole called command buffer twice).
+- `vkQueueBindSparse` out of memory: the binds go again in pieces (`sparse_again`); a page refused alone is not resident.
+- The completion thread publishes a value before `vk_mem_collect`, which takes the upload lock: a thread that holds that
+  lock may wait for the value (`stage_settle`).
+
+## Everything else, in the order it was added
+
 What we added to the engine before and after the import, with the switches a developer may need: Linux x86-64 build in
 `compiler/backend.py`; SDL HIDAPI hints for every supported pad; the menu on a synthetic Vulkan scene
 (`tests/menu_preview*`, no game needed); the menu redesign "Seal of the Imprisoned" (`runtime/ui/`, Inter + Cinzel
@@ -115,26 +140,3 @@ program loses the device there); GitHub #64's test switches `CS_TEST=<NVN 2 name
 optimiser or with MaximallyReconvergesKHR (`runtime/spirv_reconverge.h`; VK_KHR_shader_maximal_reconvergence is turned on
 only in that mode), or their dispatches left out (`vk_exec_draw.c compute_ready`, `vk_pipeline_compute_test`). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder
 default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Linux client).
-
-## Which way a memory pool goes to the GPU
-
-`runtime/vk_memory.c`; `tests/hwaoi/test_pool_memory.py` keeps every row, on a made-up card, and
-`test_pool_memory_gpu.py` on the drivers of the PC. The log's `mem: limits:` line has what the driver allows, and one
-`mem: the pool of 4655 MiB at ...` line each way taken and why (again when it changes). For the game's large pool:
-
-| PC | Way |
-|---|---|
-| dedicated card | imported, and a whole or a partial mirror from its first GPU use |
-| integrated GPU, Windows, room for an import | imported (`IMPORT_LEAVES` stays free); none of the mirrors' bookkeeping runs |
-| integrated GPU, Windows, no room or refused | partial mirror and no other copy (`staged_only`): AMD's driver calls a third of the memory system memory, too little in 24 of 44 public reports. Mirrors go on at the next submission's start |
-| Linux 6.7 or newer | partial or whole mirror and no other copy |
-| no write watch (`plat_mem_watch`: Linux before 6.7) | imported, on an integrated GPU counted against all of its heaps |
-| none of these can be made (a driver without buffers over 4 GiB, no sparse buffers) | shadow storage, and where that fails too an import whatever spoke against it (`import_last`) |
-
-- To see an AMD integrated GPU's way on any card: `MEMORY_CLASS=uma IMPORT_PART_MB=2048 HOST_BUDGET=5426`.
-- A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
-  ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
-  `vk_mem_refused`: walk would run a whole called command buffer twice).
-- `vkQueueBindSparse` out of memory: the binds go again in pieces (`sparse_again`); a page refused alone is not resident.
-- The completion thread publishes a value before `vk_mem_collect`, which takes the upload lock: a thread that holds that
-  lock may wait for the value (`stage_settle`).
