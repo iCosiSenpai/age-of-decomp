@@ -1167,6 +1167,52 @@
       }
     },
     {
+      "id": "coop_60",
+      "label": "60 FPS with two players",
+      "help": "The game runs at 30 FPS with two players. On, it runs at 60, if your PC is fast enough. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "coop_60": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "coop_60": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "coop_60": "0"
+      }
+    },
+    {
+      "id": "coop_enemies",
+      "label": "More enemies with two players",
+      "help": "The game shows fewer enemies at once with two players. On, as many as with one player. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "coop_enemies": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "coop_enemies": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "coop_enemies": "0"
+      }
+    },
+    {
       "id": "cheat_rupees",
       "label": "Infinite rupees",
       "help": "A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is.",
