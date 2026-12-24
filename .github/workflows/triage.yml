@@ -27,6 +27,7 @@ jobs:
   triage:
     if: github.event_name != 'issue_comment' || (github.event.action == 'created' && contains(github.event.issue.labels.*.name, 'needs-info'))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
@@ -50,6 +51,7 @@ jobs:
       (github.event_name == 'issues' && github.event.action != 'reopened' &&
       contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
