@@ -593,6 +593,9 @@ static int tfr_match(const TargetFrames *e, const VkExecTarget *t) {
 // HWAoI's scene-load frames waited for about 60 new shaders one after another, 2.9 + 4.6 s of black screen (1.0.3,
 // cold-cache measurement). Targets of this size are per-frame buffers, so their draws are skipped until their shaders
 // are ready (translated in the background, in parallel) and show a frame or two later. TOTK_PIPE_SCENE=0: off.
+// Not in the first picture that draws into such a target, though: a view the game makes once, for a still picture or a
+// cut, would stay without what was left out. Those draws wait, all of a picture together no longer than the views of
+// another size do (vk_exec_draw.c oneshot_scene).
 static VkSceneSize scene;
 
 int vk_exec_scene_view(uint32_t w, uint32_t h) { return vk_scene_view(&scene, w, h); }
@@ -605,6 +608,7 @@ static int scene_sized(const VkExecTarget *t) {
 
 static void tfr_note(const VkExecTarget *t, uint64_t stamp, int view) {
     TargetFrames *e = tfr_slot(t);
+    if (t->img && !t->img->drawn) ((VkTexImage *)t->img)->drawn = stamp;   // no slot of tfr: another target may take it
     if (!tfr_match(e, t)) *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0};
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
     if (stamp && e->prev == stamp - 1 && vk_scene_size_note(&scene, t->width, t->height, t->level, view, stamp))
@@ -612,23 +616,28 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp, int view) {
                scene.w, scene.h);
 }
 
+// 1: per-frame; -1: of the scene's size, but no picture before this one drew into it; 0: neither.
 static int tfr_recent(const VkExecTarget *t, uint64_t stamp) {
     const TargetFrames *e = tfr_slot(t);
-    return (tfr_match(e, t) && (e->last == stamp ? e->prev : e->last) == stamp - 1) || scene_sized(t);
+    if (tfr_match(e, t) && (e->last == stamp ? e->prev : e->last) == stamp - 1) return 1;
+    return !scene_sized(t) ? 0 : t->img && t->img->drawn && t->img->drawn < stamp ? 1 : -1;
 }
 
 int vk_exec_targets_recent(VkExec *ex, int any) {
     resolve_rt(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
-    int n = 0, recent = 0;
+    int n = 0, recent = 0, fresh = 0;
     for (int i = 0; i < 9; i++) {
         const VkExecTarget *t = i < 8 ? &ex->color[i] : &ex->depth;
         if (!t->image) continue;
         n++;
-        if (tfr_recent(t, stamp)) recent++;
+        int r = tfr_recent(t, stamp);
+        if (r > 0) recent++;
+        else if (r < 0) fresh++;
         else if (!any) return 0;
     }
-    return any ? recent > 0 : n > 0;
+    if (any ? recent > 0 : n && recent == n) return 1;
+    return fresh && recent + fresh == n ? -1 : 0;
 }
 
 // One line naming each target of the current pass: format, extent, layer and the two frames it was last rendered in
@@ -956,6 +965,7 @@ static void maybe_split(VkExec *ex) {
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();
+    vk_mem_refused_here();   // what the end of the part was refused is no word about the next command
     part_start = ex->recorded;
     part_t0 = kern_now_ns();
     ex->dirty = VK_EXEC_DIRTY_ALL;
@@ -966,13 +976,14 @@ static void maybe_split(VkExec *ex) {
 
 // An ordered read of the GPU-visible backing at this replay position. In particular, imported guest bytes can be
 // older than their shadow or VRAM mirror. Read through the same resolver/pick path as a buffer copy, never the VA.
+// 1 read, 0 the range is not one to read, -1 no memory to read it with (asked for with vk_mem_refused).
 int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
     if (!x_here || ex != &X || !ex->cb || !out || !addr || !size || size > (8ull << 20) ||
         addr > UINT64_MAX - size || (addr & 3) || (size & 3)) return 0;
     VkMemSpan source;
     if (!vk_mem_resolve(addr, size, &source) || !vk_mem_backed(&source) || source.avail < size || (source.offset & 3)) return 0;
     VK_MEM_PICK(source, size);   // choose an existing mirror; a read does not create a new one
-    if (!source.buffer) return 0;
+    if (!source.buffer) return -1;
     uint64_t diagnostic_start = readback_diagnostics_on() ? perf_begin() : 0;
     VkCtx *c = vk_ctx();
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -982,8 +993,10 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
         .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
-    if (vmaCreateBuffer(c->vma, &bi, &ai, &buffer, &allocation, &mapped) != VK_SUCCESS) return 0;
-    if (!mapped.pMappedData) { vmaDestroyBuffer(c->vma, buffer, allocation); return 0; }
+    if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &buffer, &allocation, &mapped)) != VK_SUCCESS) return -1;
+    if (!mapped.pMappedData) { vmaDestroyBuffer(c->vma, buffer, allocation); return -1; }
+    memset(mapped.pMappedData, 0, (size_t)size);   // read when the prefix is lost (vk_sync.c part_end)
+    vmaFlushAllocation(c->vma, allocation, 0, size);
     vk_exec_barrier(ex);   // end rendering and order all earlier writes before the transfer
     VkBufferCopy copy = {.srcOffset = source.offset, .dstOffset = 0, .size = size};
     vkCmdCopyBuffer(ex->cb, source.buffer, buffer, 1, &copy);
@@ -1006,7 +1019,7 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
     ex->dirty = VK_EXEC_DIRTY_ALL;
     vk_exec_draw_new_cb();
     n_parts++;
-    VkResult result = vmaInvalidateAllocation(c->vma, allocation, 0, size);
+    VkResult result = vk_mem_refused(vmaInvalidateAllocation(c->vma, allocation, 0, size));
     if (result == VK_SUCCESS) memcpy(out, mapped.pMappedData, (size_t)size);
     // split_wait is fatal on submission/wait failure, so this allocation is never freed while the copy is in flight.
     vmaDestroyBuffer(c->vma, buffer, allocation);
@@ -1020,7 +1033,7 @@ int vk_exec_read_buffer(VkExec *ex, uint64_t addr, uint64_t size, void *out) {
         while (elapsed > maximum && !__atomic_compare_exchange_n(&readback_max_ns, &maximum, elapsed, 0,
                                                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     }
-    return result == VK_SUCCESS;
+    return result == VK_SUCCESS ? 1 : -1;
 }
 
 // An allocation was refused: between two commands the whole mirrors go (vk_memory.c "whole mirrors given back"). What the

@@ -428,6 +428,18 @@ static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
     return &slots[cur_slot];
 }
 
+// Ends part cb, or has its recorder end it. 0: the driver had no memory left to. Vulkan makes such a command buffer
+// invalid, so it is left out of its submission, as a picture of gfx_present.c is, and the memory is asked for.
+static int part_end(VkCommandBuffer cb, int crumb, uint64_t n) {
+    VkResult r = vk_mem_refused(rec_end_cb(cb, crumb, n) ? rec_end_result() : vkEndCommandBuffer(cb));
+    if (r == VK_SUCCESS) return 1;
+    static uint64_t lost;
+    if (++lost <= 8 || !(lost & (lost - 1)))
+        rt_log("vk: a part of value %llu did not end (%d): what it draws is left out (%llu so far)",
+               (unsigned long long)cur_fence, (int)r, (unsigned long long)lost);
+    return 0;
+}
+
 // The copies the replay's first accesses to VRAM mirrors queued (vk_memory.c), in a command buffer of their own that is
 // submitted right before the part that needs them and timed like a part; VK_NULL_HANDLE when there are none. After the
 // part was recorded, sub_lock held; may move slots[].
@@ -449,8 +461,13 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     vk_mem_part_sent();
     vk_crumb(cb, VK_CRUMB_MIRROR_END, fence);
     ts_close(cb, pair, fence, NULL);
-    vkEndCommandBuffer(cb);
-    return cb;
+    VkResult r = vk_mem_refused(vkEndCommandBuffer(cb));
+    if (r == VK_SUCCESS) return cb;
+    // The pages count as copied already. A whole mirror is given back now, and what takes its place copies them again;
+    // a partial one would keep the old bytes for good.
+    if (!vk_mem_back_wanted()) rt_fatal("vk: the copies into video memory for value %llu did not end (%d)", (unsigned long long)fence, (int)r);
+    rt_log("vk: the copies into video memory for value %llu did not end (%d)", (unsigned long long)fence, (int)r);
+    return VK_NULL_HANDLE;
 }
 
 static VkCommandBuffer split_impl(int wait) {
@@ -462,12 +479,13 @@ static VkCommandBuffer split_impl(int wait) {
     }
     VkCommandBuffer cb = slots[cur_slot].cb;
     ts_end(cb, cur_fence);
-    if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
+    int ended = part_end(cb, 0, 0);   // every command of the part is in cb, ended by its recorder
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
     VkCommandBuffer pro = prologue(c, cur_fence);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                        .commandBufferInfoCount = (pro ? 1u : 0u) + (ended ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1};
     VkSemaphoreSubmitInfo binds = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
@@ -543,7 +561,7 @@ uint64_t vk_sync_submit_record(VkSyncRecordFn record, void *context, uint64_t su
     if (recorded) ts_end(s->cb, fence);
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
-    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
+    if (!part_end(s->cb, VK_CRUMB_SUBMIT_END, fence)) recorded = 0;
     perf_replay(t0);
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);

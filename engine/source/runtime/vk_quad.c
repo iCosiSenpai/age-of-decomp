@@ -115,7 +115,7 @@ static int quad_make(void) {
         .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
         .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
-    if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &Q.indices, &Q.allocation, &info)) != VK_SUCCESS) return 0;
+    if (vk_mem_refused(vmaCreateBuffer(c->vma, &bi, &ai, &Q.indices, &Q.allocation, &info)) != VK_SUCCESS) return -1;
     if (!info.pMappedData) return 0;
     uint32_t *ix = info.pMappedData;
     static const uint32_t pattern[6] = {0, 1, 2, 0, 2, 3};
@@ -128,7 +128,8 @@ static int quad_make(void) {
 // Made once, by whoever comes first: vk_quad_warm's thread, at the run's first drawing, or the first QUADS draw, which
 // waits for that thread when it is at it. Up to 0.4.4 it was always the first draw, and the game has none before a battle: the picture stood
 // still for 820 ms there on a PC with its memory full (GitHub #99).
-// When the early attempt fails, memory being short while the game loads, the first draw makes the second and last one.
+// When the early attempt fails, memory being short while the game loads, the first draw makes the second one, and the last
+// unless it was memory again: then it is tried once a second, or at once when a whole mirror's memory comes back.
 static void quad_unmake(VkCtx *c) {
     if (Q.indices) vmaDestroyBuffer(c->vma, Q.indices, Q.allocation);
     if (Q.prepare) vkDestroyPipeline(c->device, Q.prepare, NULL);
@@ -137,13 +138,15 @@ static void quad_unmake(VkCtx *c) {
     memset(&Q, 0, sizeof Q);
 }
 static int quad_init(int early) {
+    static uint64_t again;   // no earlier: the last attempt had no memory
     if (!__atomic_load_n(&Q.tried, __ATOMIC_ACQUIRE)) {
         plat_mutex_lock(&init_lock);
-        if (!Q.tried) {
+        if (!Q.tried && plat_now_ns() >= again) {
             int ready = quad_make();
-            if (!ready) quad_unmake(vk_ctx());
-            Q.ready = ready;
-            if (ready || !early) __atomic_store_n(&Q.tried, 1, __ATOMIC_RELEASE);
+            if (ready <= 0) quad_unmake(vk_ctx());
+            Q.ready = ready > 0;
+            again = ready < 0 && !vk_mem_back_wanted() ? plat_now_ns() + 1000000000ull : 0;
+            if (ready > 0 || (!ready && !early)) __atomic_store_n(&Q.tried, 1, __ATOMIC_RELEASE);
         }
         plat_mutex_unlock(&init_lock);
     }

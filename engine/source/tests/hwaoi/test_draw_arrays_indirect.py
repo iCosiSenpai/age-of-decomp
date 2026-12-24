@@ -19,7 +19,8 @@ from nvn2_compute_c0_test import function
 def source(mutation=None):
     draw=(ROOT/"runtime/vk_exec_draw.c").read_text()
     cmd=(ROOT/"runtime/nvn_api_cmd.c").read_text()
-    code=(function(draw,"static int indirect_batch_on(")+function(draw,"static int indirect_can_stay_in_pass(")+
+    note="static void left_out_note(const char *what) {"
+    code=((function(draw,note) if note in draw else "")+function(draw,"static int indirect_batch_on(")+function(draw,"static int indirect_can_stay_in_pass(")+
           function(draw,"static void op_draw(")+function(draw,"static void op_draw_ind("))
     if mutation=="no-quads":
         code=code.replace("if (d->prim == NVN_DRAW_PRIMITIVE_QUADS)","if (0)",1)
@@ -39,7 +40,11 @@ def source(mutation=None):
 #define VK_MEM_USE(s, n) do { (void)(n); used++; (s).buffer=(VkBuffer)(uintptr_t)0x2222; } while(0)
 #define VK_MEM_BOUND(s, n) do { (void)(n); bound++; } while(0)
 VkExecFrame vk_exec_frame;
-int vk_exec_leave_out(void){return 0;}
+static int runs_again;
+int vk_exec_leave_out(void){return runs_again;}
+enum {W_INDIRECT};
+static unsigned warned;
+static void warn_once(int key,const char *fmt,...){CHECK(key==W_INDIRECT);(void)fmt;warned++;}
 static int gpu_quads_draw(VkExec *ex,const p_draw_ind *d){(void)ex;(void)d;return 0;}
 static unsigned used,bound,barriers,reads,prepares,draws,indexed,notes,counts;
 static unsigned expected_barriers=1;
@@ -55,9 +60,11 @@ static int prepare_draw(VkExec *ex,int primitive,int32_t n,int restart) {
     (void)ex;CHECK(primitive==NVN_DRAW_PRIMITIVE_QUADS || primitive==NVN_DRAW_PRIMITIVE_TRIANGLES);
     CHECK(restart==0);seen_count=(uint32_t)n;prepares++;return prepare_ok;
 }
-static void bind_index(VkExec *ex,const void *data,uint64_t bytes,VkIndexType type) {
+static int no_index;   // no memory for the indices
+static int bind_index(VkExec *ex,const void *data,uint64_t bytes,VkIndexType type) {
+    if(no_index)return 0;
     CHECK(type==VK_INDEX_TYPE_UINT32 && bytes<=sizeof indices);memcpy(indices,data,(size_t)bytes);
-    index_count=(unsigned)(bytes/4);ex->recorded++;
+    index_count=(unsigned)(bytes/4);ex->recorded++;return 1;
 }
 void rc_vkCmdDrawIndexed(VkCommandBuffer cb,uint32_t n,uint32_t inst,uint32_t first,int32_t vertex,uint32_t base) {
     (void)cb;CHECK(n==index_count && first==0 && vertex==0); indexed++;seen_instances=inst;seen_base=base;
@@ -71,7 +78,7 @@ void rc_vkCmdDrawIndirect(VkCommandBuffer cb,VkBuffer buffer,VkDeviceSize offset
 }
 void vk_exec_barrier(VkExec *ex) { (void)ex;CHECK(used==1);barriers++; }
 int vk_exec_read_buffer(VkExec *ex,uint64_t addr,uint64_t size,void *out) {
-    (void)ex;CHECK(addr==0x10000 && size==16);reads++;if(read_ok)memcpy(out,&gpu,16);return read_ok;
+    (void)ex;CHECK(addr==0x10000 && size==16);reads++;if(read_ok>0)memcpy(out,&gpu,16);return read_ok;
 }
 int vk_mem_resolve(uint64_t addr,uint64_t size,VkMemSpan *out) {
     CHECK(addr==0x10000 && size==16);
@@ -117,6 +124,9 @@ int main(int argc,char **argv) {
     else if(!strcmp(mode,"short")){d.prim=NVN_DRAW_PRIMITIVE_TRIANGLES;short_range=1;}
     else if(!strcmp(mode,"overflow-offset")){d.prim=NVN_DRAW_PRIMITIVE_TRIANGLES;overflow=1;}
     else if(!strcmp(mode,"read-fail"))read_ok=0;
+    else if(!strcmp(mode,"no-memory"))read_ok=-1;
+    else if(!strcmp(mode,"no-memory-yet"))read_ok=-1,runs_again=1;
+    else if(!strcmp(mode,"no-index"))no_index=1;
     else if(!strcmp(mode,"too-many"))gpu.vertexCount=(1u<<20)+4;
     else if(!strcmp(mode,"first-overflow"))gpu.firstVertex=UINT32_MAX;
     else if(!strcmp(mode,"instance-overflow"))gpu.instanceCount=UINT32_MAX;
@@ -124,6 +134,12 @@ int main(int argc,char **argv) {
     else if(!strcmp(mode,"prepare-fail"))prepare_ok=0;
     else CHECK(!strcmp(mode,"quads"));
     op_draw_ind(&ex,&d);
+    if(read_ok<=0 || !backed || unaligned || short_range || overflow) {   // the draw is left out, the game goes on
+        CHECK(!draws && !indexed && !prepares && !ex.recorded && !vk_exec_frame.draws);
+        CHECK(vk_exec_frame.left_memory==(runs_again?0u:1u) && warned==(read_ok<0?0u:1u));   // one that runs again is none left out
+        puts("left out");return 0;
+    }
+    if(no_index) {CHECK(prepares==1 && !indexed && !ex.recorded && !vk_exec_frame.draws);puts("left out");return 0;}
     CHECK(!memcmp(&untouched,(uint32_t[4]){0,0,0,0},16));
     if(d.prim==NVN_DRAW_PRIMITIVE_TRIANGLES) {
         CHECK(!reads && draws==1 && !indexed && ex.recorded==1 && vk_exec_frame.draws==1);
@@ -148,8 +164,8 @@ class DrawArraysIndirectTests(unittest.TestCase):
     def test_production_recording_replay_and_failure_paths(self):
         out=ROOT/"work/build";out.mkdir(parents=True,exist_ok=True)
         good=("quads","native","native-batched","native-writer","zero","partial","zero-instance","disabled","prepare-fail")
-        bad=("bad-primitive","bad-address","overflow-address","unbacked","unaligned","short","overflow-offset",
-             "read-fail","too-many","first-overflow","instance-overflow","base-overflow")
+        good+=("unbacked","unaligned","short","overflow-offset","read-fail","no-memory","no-memory-yet","no-index")
+        bad=("bad-primitive","bad-address","overflow-address","too-many","first-overflow","instance-overflow","base-overflow")
         with tempfile.TemporaryDirectory(prefix="arrays-indirect-",dir=out) as folder:
             p=Path(folder)/"fixture.c";exe=p.with_suffix(".exe")
             for opt in ("-O0","-O2"):

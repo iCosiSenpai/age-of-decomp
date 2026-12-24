@@ -202,6 +202,8 @@ void rec_end(void) {
 // or the scene turned green, then white. The handoff in rec_drain orders the two threads, so Vulkan allows the old
 // split; the driver did not cope with it. TOTK_REC_END=0 brings the old split back.
 typedef struct { int kind; uint64_t n; } A_EndCb;
+static VkResult rec_ended;               // written by the recorder before it publishes the tail rec_end_cb waits for
+VkResult rec_end_result(void) { return rec_ended; }
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
     static int mode = -1;
     if (mode < 0) {
@@ -683,7 +685,7 @@ static void exec_packet(uint32_t op, void *p) {
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);
-        vkEndCommandBuffer(cb);
+        rec_ended = vkEndCommandBuffer(cb);
         break;
     }
     default: rt_fatal("vk_rec: unknown packet %u", op);

@@ -86,6 +86,7 @@ static struct {
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int f_geometry, f_vertex_stores, f_gs_point_size, f_clip, f_cull;
+    int fbl;                           // VK_FEEDBACK_LAYOUT: pipelines may carry the feedback-loop flags
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkShaderStageFlags subgroup_stages;
@@ -130,6 +131,8 @@ typedef struct Pipe {
     VkPipeInfo info;
     VkPipeBinding *bindings;
     int building;                      // a background job owns info.pipeline (under P.lock)
+    uint32_t refusals;                 // builds in a row the driver had no memory for (pipe_built)
+    uint64_t again;                    // plat_now_ns the next one may start at; 0: none to come
     struct Job *job;                   // that job while building
     const struct Layout *lay;          // graphics: the layout it was entered with
     VkPipeline fast;                   // GPL: the fast-linked pipeline (kept until shutdown: recorded draws use it)
@@ -140,6 +143,14 @@ typedef struct Pipe {
 
 static Layout *layouts[LAYOUT_BUCKETS];
 static Pipe *pipes[PIPE_BUCKETS];
+
+// Why the build this thread is at fails, when it is for want of memory: such a pipeline is no broken one (pipe_built).
+static _Thread_local VkResult no_memory;
+
+static VkResult made(VkResult r) {
+    if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) no_memory = r;
+    return r;
+}
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
@@ -233,6 +244,7 @@ static int ensure_init(void) {
     P.max_push = pd.maxPushDescriptors;
     P.indep = vk_caps.gpl;
     P.gpl = vk_caps.gpl;
+    P.fbl = c->feedback == VK_FEEDBACK_LAYOUT;
     rt_log(P.gpl ? "vk_pipeline: graphics pipeline library on: a draw whose pipeline is building gets a fast-linked one, "
                    "the optimised build replaces it when done"
                  : "vk_pipeline: graphics pipeline library off: draws wait for or skip pipelines that are building");
@@ -1021,7 +1033,7 @@ static VkShaderModule make_module_linked(const uint32_t *w, uint64_t words, int 
     if (cold) free(fixed), fixed = cold, w = cold, words = cold_n;
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
-    VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
+    VkResult r = made(vkCreateShaderModule(P.device, &ci, NULL, &m));
     free(fixed);
     return r == VK_SUCCESS ? m : VK_NULL_HANDLE;
 }
@@ -1618,13 +1630,13 @@ static Layout *layout_get(Bindings *B) {
     VkDescriptorSetLayoutCreateInfo si = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = l->n, .pBindings = l->b};
-    if (vkCreateDescriptorSetLayout(P.device, &si, NULL, &l->set) != VK_SUCCESS) {
+    if (made(vkCreateDescriptorSetLayout(P.device, &si, NULL, &l->set)) != VK_SUCCESS) {
         free(l);
         return NULL;
     }
     VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &l->set};
-    if (vkCreatePipelineLayout(P.device, &pi, NULL, &l->layout) != VK_SUCCESS) {
+    if (made(vkCreatePipelineLayout(P.device, &pi, NULL, &l->layout)) != VK_SUCCESS) {
         vkDestroyDescriptorSetLayout(P.device, l->set, NULL);
         free(l);
         return NULL;
@@ -1668,11 +1680,11 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     VkDescriptorSetLayoutCreateInfo s1 = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push1 ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = n - n0, .pBindings = l->b + n0};
-    if (vkCreateDescriptorSetLayout(P.device, &s0, NULL, &l->set) != VK_SUCCESS) {
+    if (made(vkCreateDescriptorSetLayout(P.device, &s0, NULL, &l->set)) != VK_SUCCESS) {
         free(l);
         return NULL;
     }
-    if (vkCreateDescriptorSetLayout(P.device, &s1, NULL, &l->set1) != VK_SUCCESS) {
+    if (made(vkCreateDescriptorSetLayout(P.device, &s1, NULL, &l->set1)) != VK_SUCCESS) {
         vkDestroyDescriptorSetLayout(P.device, l->set, NULL);
         free(l);
         return NULL;
@@ -1681,7 +1693,7 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                                      .flags = VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT, .setLayoutCount = 2,
                                      .pSetLayouts = sets};
-    if (vkCreatePipelineLayout(P.device, &pi, NULL, &l->layout) != VK_SUCCESS) {
+    if (made(vkCreatePipelineLayout(P.device, &pi, NULL, &l->layout)) != VK_SUCCESS) {
         vkDestroyDescriptorSetLayout(P.device, l->set, NULL);
         vkDestroyDescriptorSetLayout(P.device, l->set1, NULL);
         free(l);
@@ -1745,13 +1757,58 @@ static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
     return NULL;
 }
 
-// Stores a result (a failed one too, so it is not retried every draw). Caller holds P.lock.
+// The entry a lookup goes by: none when it is missing or its next build is due (pipe_built). Caller holds P.lock.
+static Pipe *pipe_known(const void *key, size_t size, uint64_t h) {
+    Pipe *p = pipe_find(key, size, h);
+    return p && __builtin_expect(p->again != 0, 0) && plat_now_ns() >= p->again ? NULL : p;
+}
+
+// A build of p ended, on this thread. A pipeline the driver had no memory for is made again when it is next asked for: at
+// once when a whole mirror gives its memory back for it (vk_memory.c), else a second later, then after twice as long
+// each time, up to a minute. Any other failure is for the session, so it is not repeated every draw. Caller holds P.lock.
+static void pipe_built(Pipe *p, const char *why) {
+    static uint64_t refused;
+    p->again = 0;
+    if (p->info.pipeline) {
+        if (p->refusals) rt_log("vk_pipeline: a pipeline the driver had no memory for %u times is made now", p->refusals);
+        p->refusals = 0;
+        return;
+    }
+    if (!no_memory) {
+        P.stats.failures++;
+        rt_log("vk_pipeline: %s pipeline not built: %s", p->info.bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? "compute" : "graphics", why);
+        return;
+    }
+    vk_mem_refused(no_memory);
+    uint64_t s = p->refusals < 6 ? 1ull << p->refusals : 60;
+    p->refusals++;
+    p->again = vk_mem_back_wanted() ? 1 : plat_now_ns() + s * 1000000000ull;
+    if (++refused <= 8 || !(refused & (refused - 1)))
+        rt_log("vk_pipeline: no memory for a pipeline (%d, %llu so far): what it draws is left out until it is made, %s",
+               (int)no_memory, (unsigned long long)refused, p->again == 1 ? "with the memory of a whole mirror" : "tried again soon");
+}
+
+int vk_pipeline_no_memory(const VkPipeInfo *info) {
+    if (!info) return 0;
+    const Pipe *p = (const Pipe *)(const void *)((const char *)info - offsetof(Pipe, info));
+    plat_mutex_lock(&P.lock);
+    int again = !p->building && p->again;
+    plat_mutex_unlock(&P.lock);
+    if (again && vk_mem_back_wanted()) vk_mem_refused(VK_ERROR_OUT_OF_DEVICE_MEMORY);   // on this thread too
+    return again;
+}
+
+// Stores a result (a failed one too), in the entry of an earlier build that had no memory if there is one. Caller holds
+// P.lock.
 static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipeline, const Layout *l, const Bindings *B,
                       VkPipelineBindPoint bp, uint32_t vs_inputs) {
-    Pipe *p = calloc(1, sizeof *p + size);
-    if (!p) return NULL;
+    Pipe *p = pipe_find(key, size, h), *had = p;
+    if (!p && !(p = calloc(1, sizeof *p + size))) return NULL;
     p->hash = h, p->key_size = size;
     memcpy(p->key, key, size);
+    p->again = 0, p->fast_tried = 0;
+    free(p->bindings);   // of a pipeline that never was: no draw has them
+    p->bindings = NULL;
     if (l && B) {
         p->bindings = malloc(B->n * sizeof *p->bindings);
         if (p->bindings) memcpy(p->bindings, B->pb, B->n * sizeof *p->bindings);
@@ -1763,6 +1820,7 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
     p->info.n_sets = l && l->set1 ? 2 : 1;
     if (l) p->info.tpl[0] = l->tpl[0], p->info.tpl[1] = l->tpl[1];
     p->lay = l;
+    if (had) return p;
     Pipe **head = &pipes[h % PIPE_BUCKETS];
     p->next = *head;
     *head = p;
@@ -1843,7 +1901,7 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     k->topo_class = (uint8_t)topology_class(vk_pipeline_topology(s->prim));
     k->minus_w = s->depth_minus_w != 0;
     k->dsb = s->fs && P.f_dual_src && uses_src1(s);
-    k->fbl = s->fs ? s->feedback : 0;
+    k->fbl = s->fs && P.fbl ? s->feedback : 0;   // a known or a recorded state may come from a card with the layout
     if (!P.dyn_clamp) k->clamp = s->depth_clamp && P.f_depth_clamp;
     if (!P.dyn_poly) k->poly_mode = (uint8_t)polygon_mode(s->poly.mode);
     if (!P.dyn_a2c) k->a2c = s->ms.a2c != 0;
@@ -2038,7 +2096,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     uint64_t p0 = perf_begin();
     cache_build_begin();
-    VkResult r = vkCreateGraphicsPipelines(P.device, P.cache, 1, &pi, NULL, &pipe);
+    VkResult r = made(vkCreateGraphicsPipelines(P.device, P.cache, 1, &pi, NULL, &pipe));
     cache_build_end();
     perf_end(PERF_PIPE, p0);   // counts on the render thread only, so background builds stay out of it
     if (r != VK_SUCCESS) {
@@ -2699,6 +2757,7 @@ static void pipe_worker(void *arg) {
             }
         }
         plat_mutex_unlock(&P.lock);
+        no_memory = VK_SUCCESS;
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
         if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
@@ -2708,10 +2767,11 @@ static void pipe_worker(void *arg) {
         if (pipe) {
             P.stats.graphics++, P.stats.async_built++;
             if (!j->prebuild) keys_note(&j->s);
-        } else {
+        } else if (j->p->fast) {
             P.stats.failures++;
-            rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
+            rt_log("vk_pipeline: an optimised pipeline was not built: its fast-linked one stays");
         }
+        pipe_built(j->p, "pipeline creation failed");
         if (j->prebuild && !j->known) {
             if (pipe) K.built++;
             else K.failed++;
@@ -2809,6 +2869,7 @@ static void promote(Pipe *p) {
 // known to use it (3, vk_pipeline_known). Failures are entered too. *queued: 1 when a job owns it. Caller holds P.lock.
 static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode, int *queued) {
     *queued = 0;
+    no_memory = VK_SUCCESS;
     const char *why = NULL;
     Bindings B = {0};
     Layout *l = NULL;
@@ -2835,15 +2896,13 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     } else if (!why && !(pipe = create_graphics(s, k, l, fs_off))) {
         why = "pipeline creation failed";
     }
-    if (why) {
-        P.stats.failures++;
-        rt_log("vk_pipeline: graphics pipeline not built: %s", why);
-    } else if (!j) {
+    if (!why && !j) {
         P.stats.graphics++;
         if (mode < 2) keys_note(s);
     }
     Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
     if (!j || !p) {
+        if (p) pipe_built(p, why);
         free(j);
         return p;
     }
@@ -3058,7 +3117,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     gkey_fill(s, &k);
     uint64_t h = key_hash(&k, sizeof k);
     plat_mutex_lock(&P.lock);
-    Pipe *p = pipe_find(&k, sizeof k, h);
+    Pipe *p = pipe_known(&k, sizeof k, h);
     int queued;
     if (p) {
         if (!p->building) P.stats.hits++;
@@ -3155,6 +3214,7 @@ static void warm_builder(void *arg) {
         j->next = j->prev = NULL;
         j->low = 0;                    // not on a pool thread: promote() has nothing to raise
         plat_mutex_unlock(&P.lock);
+        no_memory = VK_SUCCESS;
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
         if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
@@ -3164,9 +3224,9 @@ static void warm_builder(void *arg) {
         if (pipe) {
             P.stats.graphics++, P.stats.async_built++, K.built++;
         } else {
-            P.stats.failures++, K.failed++;
-            rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
+            K.failed++;
         }
+        pipe_built(j->p, "pipeline creation failed");
         K.promoted += j->demanded;
         K.left--;
         if (!--A.inflight) plat_cond_broadcast(&A.idle);
@@ -3312,7 +3372,7 @@ static VkPipeline compute_build(const GfxShader *cs, const Layout *l, unsigned t
     pin_subgroup32(&ci.stage, &rqc, code, words);
     VkPipeline pipe = VK_NULL_HANDLE;
     cache_build_begin();
-    if (vkCreateComputePipelines(P.device, P.cache, 1, &ci, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
+    if (made(vkCreateComputePipelines(P.device, P.cache, 1, &ci, NULL, &pipe)) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     cache_build_end();
     vkDestroyShaderModule(P.device, m, NULL);
     return pipe;
@@ -3429,7 +3489,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     int claim = 0;
     for (int round = 0;; round++) {
         plat_mutex_lock(&P.lock);
-        p = pipe_find(&k, sizeof k, h);
+        p = pipe_known(&k, sizeof k, h);
         if (p) {
             P.stats.hits++;
             plat_mutex_unlock(&P.lock);
@@ -3447,12 +3507,13 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
             }
         }
         plat_mutex_lock(&P.lock);
-        p = pipe_find(&k, sizeof k, h);
+        p = pipe_known(&k, sizeof k, h);
         if (p) {
             P.stats.hits++;
             plat_mutex_unlock(&P.lock);
             break;
         }
+        no_memory = VK_SUCCESS;
         const char *why = NULL;
         Bindings B = {0};
         Layout *l = compute_layout(cs, &B, &why);
@@ -3467,20 +3528,18 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
                                                   : "built here, not queued ahead");
             plat_mutex_lock(&P.lock);
             if (!pipe) why = "pipeline creation failed";
-            else if ((p = pipe_find(&k, sizeof k, h))) {   // built elsewhere meanwhile
+            else if ((p = pipe_find(&k, sizeof k, h)) && p->info.pipeline) {   // built elsewhere meanwhile
                 vkDestroyPipeline(P.device, pipe, NULL);
                 P.stats.hits++;
-            }
+            } else p = NULL;
         }
         if (!p) {
-            if (why) {
-                P.stats.failures++;
-                rt_log("vk_pipeline: compute pipeline not built: %s", why);
-            } else {
+            if (!why) {
                 P.stats.compute++;
                 LB.cs_draw++;
             }
             p = pipe_add(&k, sizeof k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
+            if (p) pipe_built(p, why);
         }
         plat_mutex_unlock(&P.lock);
         break;
