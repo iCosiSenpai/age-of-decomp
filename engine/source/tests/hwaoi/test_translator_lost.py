@@ -378,19 +378,42 @@ static void guilty(const char *how) {
     CHECK(lines("saved failed translation") == 1);         // SHADER_FAILURE_DUMP: one copy of it is enough
 }
 
-// It dies on four programs in a row, which come first in every picture: taken for an outage, but the others do not wait
-// behind them. One of the others is asked for first when the pause is over, and ends it.
-static void guilty_row(void) {
-    mode("die-up-to 4");
-    play(0, 4, 15000, 0);
-    CHECK(lines("gives no answer") == 1);
+// Pictures with those four first, until every other program is there.
+static void others_come(void) {
     int have = 0;
     for (uint64_t end = plat_now_ms() + 15000; have < N - 4 && plat_now_ms() < end; plat_sleep_ms(5)) have = draws(0, N, &(int){0});
     CHECK(have == N - 4);
     CHECK(lines("gives no answer") == 1 && lines("answers again") == 1);
 }
 
+// It dies on four programs in a row, which come first in every picture: taken for an outage, but the others do not wait
+// behind them. One of the others is asked for first when the pause is over, and ends it.
+static void guilty_row(void) {
+    mode("die-up-to 4");
+    play(0, 4, 15000, 0);
+    CHECK(lines("gives no answer") == 1);
+    others_come();
+}
+
 #if HAS_LIMITS
+// The same four, and one of them is what the translator is tried with after the pause: nothing else is asked for (alone), or
+// the first picture comes long after the pause and has them first (late). The new process answers and ends on it as before,
+// and no other program waits for that: every pause after the first one is longer here than this test lasts.
+static void guilty_trial(int late) {
+    pause_ms[1] = pause_ms[2] = 600000;
+    mode("die-up-to 4");
+    uint64_t end = plat_now_ms() + 30000;
+    for (; !lines("gives no answer") && plat_now_ms() < end; plat_sleep_ms(5)) draws(0, 4, &(int){0});
+    CHECK(lines("gives no answer") == 1);
+    if (late) while (plat_now_ms() < S.again_ms + pause_ms[0]) plat_sleep_ms(5);
+    else for (int tried = 0; !tried && plat_now_ms() < end; plat_sleep_ms(5)) {
+        draws(0, 4, &(int){0});
+        for (int i = 1; i <= 4; i++) tried |= asked(i) % 2;   // a program ends two processes when it is asked for, one in a trial
+        tried = tried && !trying();
+    }
+    others_come();
+}
+
 // An outage that four programs in a row began. The program of the trial after it ends its translator too, and meanwhile the
 // translator kept for the picture's threads has answered one of them: the trial is over all the same.
 static void trial_spare(void) {
@@ -619,6 +642,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "die-row")) guilty_row();
     else if (!strcmp(what, "die-work")) no_work();
 #if HAS_LIMITS
+    else if (!strcmp(what, "die-row-alone")) guilty_trial(0);
+    else if (!strcmp(what, "die-row-late")) guilty_trial(1);
     else if (!strcmp(what, "trial-spare")) trial_spare();
     else if (!strcmp(what, "hang-trial")) hang_trial();
 #endif
@@ -701,6 +726,11 @@ class TranslatorLost(unittest.TestCase):
 
     def test_programs_it_dies_on_in_a_row_do_not_hold_up_the_others(self):
         self.case("die-row")
+
+    def test_a_trial_that_one_of_them_ends_does_not_either(self):
+        for name in ("die-row-alone", "die-row-late"):
+            with self.subTest(name):
+                self.case(name)
 
     def test_one_that_dies_on_every_program_loses_none(self):
         self.case("die-work")

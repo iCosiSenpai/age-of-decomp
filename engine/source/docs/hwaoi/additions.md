@@ -34,7 +34,8 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
   ends the game: its commands are recorded, and zeros from there would go into the game's memory.
 - The completion thread never waits for the upload lock (`vk_mem_collect_try`): who holds it may wait for the callbacks of
   every submission on its way (`stage_settle`). A value is done before what was retired for it is freed: who waits for a
-  value to get memory collects itself (`finish_and_collect`).
+  value to get memory collects itself (`finish_and_collect`). What is retired when nothing is on its way goes with the end
+  of the next submission.
 
 ## Everything else, in the order it was added
 
@@ -195,6 +196,11 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
 - **The shader translator's outages** (`gfx_shader.c`): a translator that dies or does not answer is tried again after 5,
   15 and 60 s, one process at a time; what was asked for meanwhile comes back by itself. Its exit code and stderr are in
   the log. `black_picture.h` decides when a picture counts as black and why; `vk_backend.c` asks it every 5 s.
+  An outage that four bad programs in a row began: a trial that one of them ends again says nothing about the translator,
+  so only such programs wait longer after it, and any other is tried at once (`svc_trial_told_nothing`;
+  `test_translator_lost.py` die-row-alone and die-row-late).
+- **A child process is made in a job** on Windows (`win32.c child_create`): CreateProcessW lets it run last, and a game that
+  ended before that left it suspended for good, with the log and the translator's file open (`test_exit.py`).
 - **The hang report** watches from the start on: `HANG_SECONDS` for a picture, nine times that for one step of the start
   (`rt_boot_step` names it).
 - **The game's speed below 60** (GitHub #155): the game makes 60 updates of one tick a second and leaves none out.
