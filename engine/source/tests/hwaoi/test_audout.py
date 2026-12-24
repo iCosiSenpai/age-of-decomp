@@ -93,6 +93,13 @@ class AudioOutTests(unittest.TestCase):
     def test_five_one_is_mixed_to_stereo_for_a_stereo_device(self):
         self.run_case("downmix")
 
+    def test_a_device_that_appears_after_the_start_plays(self):   # up to 0.4.5: silent until the game was closed
+        self.run_case("late-stereo")
+        self.run_case("late-surround")
+
+    def test_no_device_is_taken_that_nobody_wants(self):
+        self.run_case("late-unwanted")
+
 
 if __name__ == "__main__":
     unittest.main()

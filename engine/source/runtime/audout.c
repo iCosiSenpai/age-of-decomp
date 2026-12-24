@@ -5,7 +5,8 @@
 // guest buffer) without it: HWAoI keeps only four 5-ms buffers in flight, and
 // releasing them only when the device pulled their bytes left less queued than
 // one SDL/PipeWire period (1024 frames), so every period ended in silence.
-// Explicit AUDIO=none or an unavailable audio device uses a real-time sample clock instead.
+// Explicit AUDIO=none or an unavailable audio device uses a real-time sample clock instead. A device that appears later
+// (a headset or a receiver switched on after the game) is taken within 3 s; one that goes away SDL replaces by itself.
 // Only the default device is exposed; unsupported formats/modes fail visibly.
 // The SDL gain is the game's own volume (SetAudioOutVolume) times the player's: TOTK_VOLUME (0..300 %, the launcher's
 // and the menu's master volume) and, with TOTK_MUTE_UNFOCUSED=1, silence while the game window is not in front. Both
@@ -25,6 +26,7 @@
 #include "platform/platform.h"
 
 #define OUT_MAX_BUFFERS 64
+#define OUT_RETRY_NS 3000000000ull
 #define OUT_MAX_BYTES (16u * 1024u * 1024u)
 typedef struct { uint64_t next, address, capacity, size, offset; } OutWire;
 _Static_assert(sizeof(OutWire) == 40, "AudioOutBuffer");
@@ -34,6 +36,8 @@ typedef struct {
     PlatThread *thread;
     SDL_AudioStream *stream;
     int sdl_audio;             // this stream holds a reference on SDL's audio subsystem (released in out_close)
+    int wanted;                // not AUDIO=none: without a stream the worker looks for a device every OUT_RETRY_NS
+    uint64_t tried_ns;         // when it last did
     volatile int32_t running;
     uint32_t event, state, rate, channels, lead;
     uint32_t sdl_channels;     // what the SDL stream takes: channels, or 2 when 5.1 is mixed to stereo here
@@ -92,6 +96,68 @@ static const char *out_latency_frames(void) {
     const char *v = cfg_value("TOTK_AUDIO_LATENCY");
     return !strcmp(v, "high") ? "1920" : !strcmp(v, "normal") ? "960" : "480";
 }
+typedef struct { SDL_AudioStream *stream; uint32_t channels, lead; } OutDevice;   // channels: sdl_channels
+// Opens the default output; d->stream NULL without a usable one. Called while no other thread has o, or by the worker
+// without o->lock: a device may take its time to open.
+static void out_open(AudioOut *o, OutDevice *d) {
+    *d = (OutDevice){.channels = o->channels};
+    if (!o->sdl_audio && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    o->sdl_audio = 1;
+    if (o->channels == 6 && out_mix_to_stereo()) d->channels = 2;
+    SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)d->channels, (int)o->rate};
+    // A 10-ms device period keeps the lead short; AUDIO_LATENCY trades it for fewer underruns on slow or Bluetooth
+    // outputs. An explicit SDL hint still wins.
+    if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES))
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, out_latency_frames());
+    d->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (!d->stream) return;
+    SDL_AudioSpec device;
+    int period = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(d->stream), &device, &period) || period <= 0 || device.freq <= 0) {
+        period = 1024;
+        device.freq = (int)o->rate;
+    }
+    // SDL reports frames at the DEVICE rate; queued bytes are measured
+    // at the guest stream's rate. Round up before adding two periods.
+    uint64_t guest_period = ((uint64_t)period * o->rate + (unsigned)device.freq - 1) / (unsigned)device.freq;
+    uint64_t lead = (2 * guest_period + o->rate / 200) * 2u * o->channels;
+    out_need(lead <= OUT_MAX_BYTES, "unsupported audio device period");
+    d->lead = (uint32_t)lead;
+}
+
+// The game's samples, whole frames, into the stream.
+static void out_put(AudioOut *o, const uint8_t *pcm, uint64_t bytes) {
+    if (!bytes) return;
+    if (o->sdl_channels == o->channels) {
+        out_need(SDL_PutAudioStreamData(o->stream, pcm, (int)bytes), "SDL sample submission failed");
+        return;
+    }
+    // 5.1 mixed to stereo (out_mix_to_stereo): SDL gets a third of the bytes; the accounting stays in the game's.
+    size_t frames = (size_t)(bytes / 12);
+    if (frames > o->mix_frames) {
+        int16_t *grown = realloc(o->mix, frames * 4);
+        out_need(grown != NULL, "downmix allocation");
+        o->mix = grown, o->mix_frames = frames;
+    }
+    audio_downmix_51((const int16_t *)pcm, o->mix, frames);
+    out_need(SDL_PutAudioStreamData(o->stream, o->mix, (int)(frames * 4)), "SDL sample submission failed");
+}
+
+// The stream takes over from the silent clock (lock held): what the clock has not played of the pending buffers goes
+// into it, and the accounting starts with it.
+static void out_adopt(AudioOut *o, const OutDevice *d) {
+    o->stream = d->stream, o->sdl_channels = d->channels, o->lead = d->lead;
+    o->gain = 1;   // SDL streams start at gain 1
+    o->submitted = o->consumed = o->fraction = 0;
+    for (unsigned i = 0; i < o->npending; i++) {
+        OutBuffer *b = &o->pending[i];
+        out_put(o, b->data + b->used, b->bytes - b->used);
+        b->end = o->submitted += b->bytes - b->used;
+    }
+    out_apply_gain(o);
+    if (!o->state) out_need(SDL_ResumeAudioStreamDevice(o->stream), "SDL resume failed");
+}
+
 static IpcBuffer out_input(const IpcRequest *rq) {
     if (rq->na && rq->a[0].size) return rq->a[0];
     return rq->nx ? rq->x[0] : (IpcBuffer){0};
@@ -169,12 +235,22 @@ static void out_tick(AudioOut *o, uint64_t now) {
         out_consume(o, frames * (2 * o->channels), 1);
     }
 }
+static void out_step(AudioOut *o) {
+    OutDevice d = {0};
+    uint64_t now = kern_now_ns();
+    if (!o->stream && o->wanted && now - o->tried_ns >= OUT_RETRY_NS) o->tried_ns = now, out_open(o, &d);
+    plat_mutex_lock(&o->lock);
+    out_tick(o, kern_now_ns());
+    if (d.stream) out_adopt(o, &d);
+    plat_mutex_unlock(&o->lock);
+    if (d.stream)
+        rt_log("audout: an audio device is there now: SDL output%s, lead %u frames",
+               d.channels != o->channels ? " (5.1 mixed to stereo here)" : "", d.lead / (2u * o->channels));
+}
 static void out_worker(void *state) {
     AudioOut *o = state;
     while (plat_cas32(&o->running, 0, 0)) {
-        plat_mutex_lock(&o->lock);
-        out_tick(o, kern_now_ns());
-        plat_mutex_unlock(&o->lock);
+        out_step(o);
         plat_sleep_ms(2);
     }
 }
@@ -217,18 +293,7 @@ static void out_append(AudioOut *o, const IpcRequest *rq) {
     uint8_t *copy = malloc(w.size ? (size_t)w.size : 1);
     out_need(copy != NULL, "sample allocation");
     memcpy(copy, source + w.offset, (size_t)w.size);
-    if (o->stream && w.size && o->sdl_channels != o->channels) {
-        // 5.1 mixed to stereo (out_mix_to_stereo): SDL gets a third of the bytes; the accounting stays in the game's.
-        size_t frames = (size_t)(w.size / 12);
-        if (frames > o->mix_frames) {
-            int16_t *grown = realloc(o->mix, frames * 4);
-            out_need(grown != NULL, "downmix allocation");
-            o->mix = grown, o->mix_frames = frames;
-        }
-        audio_downmix_51((const int16_t *)copy, o->mix, frames);
-        out_need(SDL_PutAudioStreamData(o->stream, o->mix, (int)(frames * 4)), "SDL sample submission failed");
-    } else if (o->stream && w.size)
-        out_need(SDL_PutAudioStreamData(o->stream, copy, (int)w.size), "SDL sample submission failed");
+    if (o->stream) out_put(o, copy, w.size);
     o->submitted += w.size;
     if (rt_trace & RT_TRACE_AUDIO) {
         uint64_t f = w.size / (2 * o->channels);
@@ -334,32 +399,12 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         plat_mutex_init(&o->lock);
         const char *mode = cfg_get("TOTK_AUDIO");
         const int silent = (mode && !strcmp(mode, "none")) || cfg_get("TOTK_AUDIO_OFF");
-        if (!silent) {
-            if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-                o->sdl_audio = 1;
-                if (channels == 6 && out_mix_to_stereo()) o->sdl_channels = 2;
-                SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)o->sdl_channels, (int)rate};
-                // A 10-ms device period keeps the lead short; AUDIO_LATENCY trades it for fewer underruns on slow
-                // or Bluetooth outputs. An explicit SDL hint still wins.
-                if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES))
-                    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, out_latency_frames());
-                o->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-            }
-            if (!o->stream) rt_log("audout: no usable SDL audio device (%s); playing without sound", SDL_GetError());
-        }
-        if (o->stream) {
-            SDL_AudioSpec device;
-            int period = 0;
-            if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(o->stream), &device, &period) || period <= 0 || device.freq <= 0) {
-                period = 1024;
-                device.freq = (int)rate;
-            }
-            // SDL reports frames at the DEVICE rate; queued bytes are measured
-            // at the guest stream's rate. Round up before adding two periods.
-            uint64_t guest_period = ((uint64_t)period * rate + (unsigned)device.freq - 1) / (unsigned)device.freq;
-            uint64_t lead = (2 * guest_period + rate / 200) * 2u * channels;
-            out_need(lead <= OUT_MAX_BYTES, "unsupported audio device period");
-            o->lead = (uint32_t)lead;
+        o->wanted = !silent, o->tried_ns = o->last_ns;
+        if (o->wanted) {
+            OutDevice d;
+            out_open(o, &d);
+            if (d.stream) o->stream = d.stream, o->sdl_channels = d.channels, o->lead = d.lead;
+            else rt_log("audout: no usable SDL audio device (%s); playing without sound until there is one", SDL_GetError());
         }
         out_apply_gain(o);   // the player's volume from the first sample (no other thread has o yet)
         o->running = 1;
