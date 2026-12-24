@@ -9,7 +9,11 @@ DLSS left dark copies of the outline in the game (#35; with the edge of its colo
 dark, so they do not come from that edge); with FSR the marked pixels point far outside it, which FSR takes as "no
 history here". The plain motion (mv_out, frame generation's) is never outside. A copy of vk_temporal.c's choice as
 0.3.9 had it (the drop for every upscaler) must fail the DLSS run. This checks the choice and the shader; DLSS itself is
-not in the loop (it is tried in the game: docs/AUDIT.md A-119)."""
+not in the loop (it is tried in the game: docs/AUDIT.md A-119).
+
+Two players' halves (vk_temporal.c Eye) are two dispatches with their own cameras. On random pictures, each half must come
+out bit for bit as it does alone, as a picture of its own; what a half takes from over the border is dropped where FSR,
+which has one history for both, asks for it."""
 import hashlib
 import re
 import subprocess
@@ -97,10 +101,15 @@ static void barrier(VkCommandBuffer cb, VkPipelineStageFlags from, VkAccessFlags
 '''
 
 MAIN = r'''
-int main(int argc, char **argv) {
-    REQUIRE(argc == 4 && (!strcmp(argv[1], "dlss") || !strcmp(argv[1], "fsr")));
-    float game_exposure = !strcmp(argv[2], "nan") ? NAN : (float)atof(argv[2]);   // what the game's texture holds
-    int dlss = !strcmp(argv[1], "dlss");
+PC_STRUCT   // vk_temporal.c mv_pass's own push constants
+typedef struct {
+    float z[W * H], hist[W * H], expo[W * H];
+    uint16_t mv[W * H * 2], mvsr[W * H * 2];
+    uint8_t bias[W * H];
+} Out;
+
+// The pass over one picture: a dispatch for each of the n parts pcs describes.
+static void pass(const float *depth, const float *prev, const uint8_t *sten, float game_exposure, const Pc *pcs, int parts, Out *o) {
     VkApplicationInfo ai = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
     VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai};
     VkInstance inst;
@@ -133,16 +142,6 @@ int main(int argc, char **argv) {
     VkQueue queue;
     vkGetDeviceQueue(dev, q, 0, &queue);
 
-    // The frame: last frame's character at columns 2..4, this frame's at 10..12, rows 4..11.
-    float depth[W * H], prev[W * H];
-    uint8_t sten[W * H];
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            int row = y >= 4 && y <= 11, now = row && x >= 10 && x <= 12, was = row && x >= 2 && x <= 4;
-            depth[y * W + x] = now ? 0.5f : 0.1f;
-            sten[y * W + x] = now ? 1 : 2;
-            prev[y * W + x] = was ? -0.5f : 0.1f;
-        }
     const VkImageUsageFlags in = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     const VkImageUsageFlags out = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     Img zin = image(VK_FORMAT_R32_SFLOAT, in), ph = image(VK_FORMAT_R32_SFLOAT, in), st = image(VK_FORMAT_R8_UINT, in);
@@ -150,10 +149,10 @@ int main(int argc, char **argv) {
     Img zout = image(VK_FORMAT_R32_SFLOAT, out), hout = image(VK_FORMAT_R32_SFLOAT, out), bias = image(VK_FORMAT_R8_UNORM, out);
     Img ein = image(VK_FORMAT_R32_SFLOAT, in), eout = image(VK_FORMAT_R32_SFLOAT, out | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     Img all[10] = {zin, ph, st, mv, mvsr, zout, hout, bias, ein, eout};
-    Buf up = buffer(W * H * 17, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), down = buffer(W * H * 13, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    memcpy(up.map, depth, sizeof depth);
-    memcpy(up.map + W * H * 4, prev, sizeof prev);
-    memcpy(up.map + W * H * 8, sten, sizeof sten);
+    Buf up = buffer(W * H * 17, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), down = buffer(W * H * 21, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    memcpy(up.map, depth, W * H * 4);
+    memcpy(up.map + W * H * 4, prev, W * H * 4);
+    memcpy(up.map + W * H * 8, sten, W * H);
     float expo[W * H], before[W * H];   // the game's texture: the exposure, then other numbers; the last scene's exposure
     for (int i = 0; i < W * H; i++) expo[i] = i ? 0.25f : game_exposure, before[i] = 7.0f;
     memcpy(up.map + W * H * 9, expo, sizeof expo);
@@ -196,13 +195,7 @@ int main(int argc, char **argv) {
         wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds,
             .dstBinding = (uint32_t)i, .descriptorCount = 1, .descriptorType = types[i], .pImageInfo = &ii[i]};
     vkUpdateDescriptorSets(dev, 10, wr, 0, NULL);
-    // vk_temporal.c mv_pass's own push constants, filled as it fills them
-    PC_STRUCT
-    for (int i = 0; i < 16; i++) pc.r[i] = (float)(i % 5 == 0);   // the camera did not move
-    pc.size[0] = W, pc.size[1] = H, pc.jitter[0] = pc.jitter[1] = 0, pc.pjitter[0] = pc.pjitter[1] = 0;
-    pc.history = 1, pc.tolerance = BIAS_TOLERANCE, pc.chars = 1;
-    pc.drop = (uint32_t)temporal_drop_default(dlss), pc.expo = (uint32_t)atoi(argv[3]);
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Pc)};
     VkPipelineLayoutCreateInfo plci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &sl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VkPipelineLayout pl;
@@ -243,27 +236,139 @@ int main(int argc, char **argv) {
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
-    vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-    vkCmdDispatch(cb, W / 8, H / 8, 1);
+    for (int i = 0; i < parts; i++) {
+        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcs[i], &pcs[i]);
+        vkCmdDispatch(cb, ((uint32_t)pcs[i].size[0] + 7) / 8, ((uint32_t)pcs[i].size[1] + 7) / 8, 1);
+    }
     barrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_TRANSFER_READ_BIT);
     copy(cb, down.buf, 0, mv.img, 0);
     copy(cb, down.buf, W * H * 4, mvsr.img, 0);
     copy(cb, down.buf, W * H * 8, bias.img, 0);
     copy(cb, down.buf, W * H * 9, eout.img, 0);
+    copy(cb, down.buf, W * H * 13, zout.img, 0);
+    copy(cb, down.buf, W * H * 17, hout.img, 0);
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     VK(vkEndCommandBuffer(cb));
     VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
     VK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
     VK(vkQueueWaitIdle(queue));
+    memcpy(o->mv, down.map, sizeof o->mv), memcpy(o->mvsr, down.map + W * H * 4, sizeof o->mvsr);
+    memcpy(o->bias, down.map + W * H * 8, sizeof o->bias), memcpy(o->expo, down.map + W * H * 9, sizeof o->expo);
+    memcpy(o->z, down.map + W * H * 13, sizeof o->z), memcpy(o->hist, down.map + W * H * 17, sizeof o->hist);
+    vkDestroyPipeline(dev, pipe, NULL);
+    vkDestroyShaderModule(dev, sm, NULL);
+    vkDestroyPipelineLayout(dev, pl, NULL);
+    vkDestroyDescriptorPool(dev, dp, NULL);
+    vkDestroyDescriptorSetLayout(dev, sl, NULL);
+    vkDestroySampler(dev, samp, NULL);
+    vkDestroyCommandPool(dev, pool, NULL);
+    for (int i = 0; i < 10; i++) {
+        vkDestroyImageView(dev, all[i].view, NULL);
+        vkDestroyImage(dev, all[i].img, NULL);
+        vkFreeMemory(dev, all[i].mem, NULL);
+    }
+    vkDestroyBuffer(dev, up.buf, NULL), vkFreeMemory(dev, up.mem, NULL);
+    vkDestroyBuffer(dev, down.buf, NULL), vkFreeMemory(dev, down.mem, NULL);
+    vkDestroyDevice(dev, NULL);
+    vkDestroyInstance(inst, NULL);
+}
+
+// ---- two players: the upper part 10 rows high, the lower one 6 (no multiple of the shader's groups of 8)
+enum { UP = 10, LOW = H - UP };
+static uint32_t seed = 1;
+static float chance(float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f; }
+static int row_differs(const Out *a, int ya, const Out *b, int yb) {
+    return memcmp(a->mv + ya * W * 2, b->mv + yb * W * 2, W * 4) || memcmp(a->mvsr + ya * W * 2, b->mvsr + yb * W * 2, W * 4) ||
+           memcmp(a->bias + ya * W, b->bias + yb * W, W) || memcmp(a->z + ya * W, b->z + yb * W, W * 4) ||
+           memcmp(a->hist + ya * W, b->hist + yb * W, W * 4);
+}
+static int halves(void) {
+    int bad = 0, over = 0, kept = 0, chars = 0;
+    for (int round = 0; round < 12; round++) {
+        float depth[W * H], prev[W * H];
+        uint8_t sten[W * H];
+        for (int i = 0; i < W * H; i++) {
+            int now = chance(0, 1) < 0.3f, was = chance(0, 1) < 0.3f;
+            depth[i] = chance(0.05f, 0.2f), sten[i] = now ? 1 : 2, prev[i] = was ? -chance(0.05f, 0.2f) : chance(0.05f, 0.2f);
+            chars += now;
+        }
+        Pc p[2];
+        for (int k = 0; k < 2; k++) {   // each camera moves its own way, the upper picture's content over the border and back
+            memset(&p[k], 0, sizeof p[k]);
+            for (int i = 0; i < 16; i++) p[k].r[i] = (float)(i % 5 == 0) + chance(-0.02f, 0.02f);
+            p[k].r[12] = chance(-0.4f, 0.4f), p[k].r[13] = chance(0.2f, 0.7f) * (k ? 1 : -1);
+            p[k].size[0] = W, p[k].size[1] = k ? LOW : UP, p[k].y = k ? UP : 0;
+            p[k].jitter[0] = 0.25f, p[k].jitter[1] = -0.375f, p[k].pjitter[0] = -0.125f, p[k].pjitter[1] = 0.4375f;
+            p[k].history = 1, p[k].tolerance = BIAS_TOLERANCE, p[k].chars = 1, p[k].drop = round & 1 ? 3 : 1;
+        }
+        static Out both, one, alone[2];
+        pass(depth, prev, sten, 1, p, 2, &both);
+        for (int k = 0; k < 2; k++) {   // the part's rows on top of a picture that is otherwise not its
+            float d[W * H], v[W * H];
+            uint8_t s[W * H];
+            for (int i = 0; i < W * H; i++) d[i] = 0.7f, v[i] = -0.7f, s[i] = 1;
+            int from = k ? UP : 0, rows = k ? LOW : UP;
+            memcpy(d, depth + from * W, (size_t)(rows * W) * 4), memcpy(v, prev + from * W, (size_t)(rows * W) * 4), memcpy(s, sten + from * W, (size_t)(rows * W));
+            Pc q = p[k];
+            q.y = 0;
+            pass(d, v, s, 1, &q, 1, &alone[k]);
+            for (int y = 0; y < rows; y++)
+                if (row_differs(&both, from + y, &alone[k], y)) fprintf(stderr, "round %d: row %d of part %d is not as it is alone\n", round, y, k), bad++;
+            for (int y = 0; y < rows; y++)
+                for (int x = 0; x < W; x++) {
+                    int i = (from + y) * W + x;
+                    float my = half_to_float(both.mv[2 * i + 1]), sx = half_to_float(both.mvsr[2 * i]), sy = half_to_float(both.mvsr[2 * i + 1]);
+                    float at = y + 0.5f + my, abs_x = x + 0.5f + sx, abs_y = from + y + 0.5f + sy;
+                    int crosses = k ? at < -0.01f : at > UP + 0.01f, inside = abs_x >= 0 && abs_x < W && abs_y >= 0 && abs_y < H;
+                    if (!crosses) continue;
+                    over++;
+                    if (round & 1 && (inside || both.bias[i] < 128)) fprintf(stderr, "round %d: %d,%d takes the other part's history\n", round, x, y), bad++;
+                    if (!(round & 1) && inside) kept++;
+                }
+        }
+        p[1].history = 2, p[1].drop = p[0].drop = 3;   // the lower part starts a new history alone
+        pass(depth, prev, sten, 1, p, 2, &one);
+        p[1].history = 1;
+        pass(depth, prev, sten, 1, p, 2, &both);
+        for (int y = 0; y < UP; y++) if (row_differs(&one, y, &both, y)) fprintf(stderr, "round %d: a cut below changes row %d above\n", round, y), bad++;
+        for (int i = UP * W; i < W * H; i++)
+            if (one.bias[i] < 128 || i / W + 0.5f + half_to_float(one.mvsr[2 * i + 1]) >= 0) fprintf(stderr, "round %d: pixel %d keeps its history\n", round, i), bad++;
+    }
+    printf("temporal mv halves: %d places over the border, %d of them kept without the drop, %d characters, %d problems\n", over, kept, chars, bad);
+    return bad || !over || !kept;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "halves")) return halves();
+    REQUIRE(argc == 4 && (!strcmp(argv[1], "dlss") || !strcmp(argv[1], "fsr")));
+    float game_exposure = !strcmp(argv[2], "nan") ? NAN : (float)atof(argv[2]);   // what the game's texture holds
+    int dlss = !strcmp(argv[1], "dlss");
+    // The frame: last frame's character at columns 2..4, this frame's at 10..12, rows 4..11.
+    float depth[W * H], prev[W * H];
+    uint8_t sten[W * H];
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int row = y >= 4 && y <= 11, now = row && x >= 10 && x <= 12, was = row && x >= 2 && x <= 4;
+            depth[y * W + x] = now ? 0.5f : 0.1f;
+            sten[y * W + x] = now ? 1 : 2;
+            prev[y * W + x] = was ? -0.5f : 0.1f;
+        }
+    Pc pc;   // filled as vk_temporal.c fills them
+    for (int i = 0; i < 16; i++) pc.r[i] = (float)(i % 5 == 0);   // the camera did not move
+    pc.size[0] = W, pc.size[1] = H, pc.jitter[0] = pc.jitter[1] = 0, pc.pjitter[0] = pc.pjitter[1] = 0;
+    pc.history = 1, pc.tolerance = BIAS_TOLERANCE, pc.chars = 1, pc.x = pc.y = 0;
+    pc.drop = (uint32_t)temporal_drop_default(dlss), pc.expo = (uint32_t)atoi(argv[3]);
+    static Out o;
+    pass(depth, prev, sten, game_exposure, &pc, 1, &o);
 
     int bad = 0, marked = 0, outside = 0;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             int i = y * W + x, row = y >= 4 && y <= 11;
             int expect = row && ((x >= 2 && x <= 4) || (x >= 10 && x <= 12));   // uncovered ground, the character's new place
-            int b = down.map[W * H * 8 + i] > 127;
-            const uint16_t *m = (const uint16_t *)down.map + 2 * i, *s = (const uint16_t *)(down.map + W * H * 4) + 2 * i;
+            int b = o.bias[i] > 127;
+            const uint16_t *m = o.mv + 2 * i, *s = o.mvsr + 2 * i;
             float mx = half_to_float(m[0]), my = half_to_float(m[1]), sx = half_to_float(s[0]), sy = half_to_float(s[1]);
             float px = x + 0.5f + mx, py = y + 0.5f + my, qx = x + 0.5f + sx, qy = y + 0.5f + sy;
             int out_m = !(px >= 0 && px <= W && py >= 0 && py <= H), out_s = !(qx >= 0 && qx <= W && qy >= 0 && qy <= H);
@@ -282,25 +387,7 @@ int main(int argc, char **argv) {
         }
     printf("temporal mv %s: drop %u, %d pixels in the history mask, %d upscaler motions outside the picture, %d problems\n",
            argv[1], pc.drop, marked, outside, bad);
-    float exposure[2];
-    memcpy(exposure, down.map + W * H * 9, sizeof exposure);
-    printf("exposure %g, beside it %g\n", exposure[0], exposure[1]);
-    vkDestroyPipeline(dev, pipe, NULL);
-    vkDestroyShaderModule(dev, sm, NULL);
-    vkDestroyPipelineLayout(dev, pl, NULL);
-    vkDestroyDescriptorPool(dev, dp, NULL);
-    vkDestroyDescriptorSetLayout(dev, sl, NULL);
-    vkDestroySampler(dev, samp, NULL);
-    vkDestroyCommandPool(dev, pool, NULL);
-    for (int i = 0; i < 10; i++) {
-        vkDestroyImageView(dev, all[i].view, NULL);
-        vkDestroyImage(dev, all[i].img, NULL);
-        vkFreeMemory(dev, all[i].mem, NULL);
-    }
-    vkDestroyBuffer(dev, up.buf, NULL), vkFreeMemory(dev, up.mem, NULL);
-    vkDestroyBuffer(dev, down.buf, NULL), vkFreeMemory(dev, down.mem, NULL);
-    vkDestroyDevice(dev, NULL);
-    vkDestroyInstance(inst, NULL);
+    printf("exposure %g, beside it %g\n", o.expo[0], o.expo[1]);
     return bad ? 1 : 0;
 }
 '''
@@ -309,14 +396,14 @@ int main(int argc, char **argv) {
 def source(mutate=None):
     """The fixture, with vk_temporal.c's own push constants, tolerance and drop choice (mutate: text -> text)."""
     temporal = (ROOT / "runtime/vk_temporal.c").read_text(encoding="utf-8")
-    pc = re.search(r"struct \{ float r\[16\], size\[2\][^;]*; uint32_t chars, drop, expo; \} pc;", temporal)
+    pc = re.search(r"(struct \{ float r\[16\], size\[2\][^;]*; uint32_t chars, drop, expo, x, y; \}) pc;", temporal)
     tolerance = re.search(r"#define BIAS_TOLERANCE [0-9.]+f", temporal)
     if not pc or not tolerance:
         raise AssertionError("vk_temporal.c's push constants or tolerance moved: update this test")
     choice = function(temporal, "static int temporal_drop_default(")
     if mutate:
         choice = mutate(choice)
-    return HEAD + tolerance[0] + "\n" + choice + "\n" + MAIN.replace("PC_STRUCT", pc[0])
+    return HEAD + tolerance[0] + "\n" + choice + "\n" + MAIN.replace("PC_STRUCT", f"typedef {pc[1]} Pc;")
 
 
 @unittest.skipUnless(aod_toolchain.gpu_fixtures(), "local Vulkan GPU/compiler required")
@@ -357,6 +444,15 @@ class TemporalMotionGpuTests(unittest.TestCase):
             self.assertIn("DLSS's motion outside the picture", p.stderr)
 
 
+    def test_each_players_half_is_as_a_picture_of_its_own(self):
+        with tempfile.TemporaryDirectory(prefix="hwaoi-temporal-halves-") as tmp:
+            folder = Path(tmp)
+            self.build(folder, source())
+            p = subprocess.run([str(folder / EXE), "halves"], cwd=folder, capture_output=True, text=True, timeout=120)
+            aod_toolchain.skip_without_vulkan(self, p)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr[:3000])
+            self.assertIn(" 0 problems", p.stdout)
+
     def test_dlss_gets_the_games_exposure(self):
         """GitHub #128: DLSS judges its history in the brightness it is told. In a dark cave the game's exposure is about
         2,500 and DLSS's own measure was far below it, so it kept the copies a turning camera leaves there."""
@@ -379,12 +475,12 @@ class TemporalMotionGpuTests(unittest.TestCase):
         self.assertIn("int decoded = copy && cf == VK_FORMAT_R8G8B8A8_SRGB && exposure_told();", temporal)
         self.assertIn(".expo = {decoded || (!copy && T.expo_ok) ? T.expo.img : VK_NULL_HANDLE,", temporal)
         self.assertIn(".hdr = !copy || decoded,", temporal)
-        self.assertIn("pc.expo = ev ? 1 : one ? 2 : 0;", temporal)
+        self.assertIn("pc.expo = n ? 0 : ev ? 1 : one ? 2 : 0;", temporal)   # once: with the first half
         self.assertIn("mv_pass(ex, zv, sv, ev, !hdr, w, h, T.ux, T.uy);", temporal)
         dlss = (ROOT / "runtime/aod_dlss.cpp").read_text(encoding="utf-8")
         self.assertIn("o.useAutoExposure = expo ? sl::Boolean::eFalse : sl::Boolean::eTrue;", dlss)
         self.assertIn("sl::kBufferTypeExposure", dlss)
-        self.assertIn("|| expo != own_expo) {", dlss)   # the options follow when the texture comes or goes
+        self.assertIn("|| expo != set.expo) {", dlss)   # the options follow when the texture comes or goes
 
 
 if __name__ == "__main__":

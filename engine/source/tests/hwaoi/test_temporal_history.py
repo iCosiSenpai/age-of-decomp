@@ -6,7 +6,11 @@ A cut of the camera, or a scene after a movie or a loading screen, must start a 
 the reset flag there): 0.4.5 hands them the motion from the old camera to the new one with the old picture. The camera of
 a battle, turned as fast as the settings allow, must keep it. A work image refused once, or one evaluation that fails,
 must not end the upscaler for the rest of the run, and one that never works again leaves the scene to frame generation.
-The textures of a scene smaller than the output take the LOD bias of its size in every scene the upscaler draws."""
+The textures of a scene smaller than the output take the LOD bias of its size in every scene the upscaler draws.
+
+Two players' battle is one scene whose upper half is the first player's and whose lower half the second's (seen in the
+game on 2026-12-24): up to 0.4.5 the lower half moved with the first player's camera. Each has its own camera, motion and
+cuts, and with DLSS a history of its own."""
 import math
 import os
 from pathlib import Path
@@ -58,16 +62,33 @@ void res_sizes(unsigned out[2], unsigned scene[2]) { out[0] = 2560, out[1] = 144
 #undef vkCmdPipelineBarrier2
 #undef vkCmdPushConstants
 void rc_vkCmdBindPipeline(VkCommandBuffer a, VkPipelineBindPoint b, VkPipeline c) { (void)a, (void)b, (void)c; }
+static int tell;   // two players: what each half gets, a line each
 void rc_vkCmdBlitImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageBlit *g, VkFilter h) {
-    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g, (void)h; }
+    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)h;
+    if (tell && g->dstSubresource.mipLevel == 0)
+        printf("BLIT scene %d %dx%d to %d,%d-%d,%d\n", scene_no, g->srcOffsets[1].x, g->srcOffsets[1].y, g->dstOffsets[0].x,
+               g->dstOffsets[0].y, g->dstOffsets[1].x, g->dstOffsets[1].y); }
 void rc_vkCmdClearColorImage(VkCommandBuffer a, VkImage b, VkImageLayout c, const VkClearColorValue *d, uint32_t e, const VkImageSubresourceRange *f) {
     (void)a, (void)b, (void)c, (void)d, (void)e, (void)f; }
 void rc_vkCmdCopyImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageCopy *g) {
     (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; }
-void rc_vkCmdDispatch(VkCommandBuffer a, uint32_t x, uint32_t y, uint32_t z) { (void)a, (void)x, (void)y, (void)z; }
+// the motion pass's constants, as temporal_mv.comp declares them
+static struct { float r[16], size[2], jitter[2], pjitter[2], history, tolerance; uint32_t chars, drop, expo, x, y; } pushed;
+static uint32_t pushed_n;
+void rc_vkCmdDispatch(VkCommandBuffer a, uint32_t x, uint32_t y, uint32_t z) {
+    (void)a, (void)z;
+    if (!tell) return;
+    // the motion it gives a surface 2000 units away in the middle of the part, as the shader works it out
+    float d = 64.0f / 2000 - 64.0f / 210000, c[4];
+    for (int k = 0; k < 4; k++) c[k] = d * pushed.r[8 + k] + pushed.r[12 + k];
+    printf("MOTION scene %d part %u,%u %gx%g groups %ux%u history %g drop %u expo %u jitter %.4f,%.4f moves %.2f,%.2f\n", scene_no,
+           pushed.x, pushed.y, pushed.size[0], pushed.size[1], x, y, pushed.history, pushed.drop, pushed.expo, pushed.jitter[0],
+           pushed.jitter[1], c[0] / c[3] * 0.5f * pushed.size[0], -c[1] / c[3] * 0.5f * pushed.size[1]);
+}
 void rc_vkCmdPipelineBarrier2(VkCommandBuffer a, const VkDependencyInfo *d) { (void)a, (void)d; }
 void rc_vkCmdPushConstants(VkCommandBuffer a, VkPipelineLayout l, VkShaderStageFlags s, uint32_t o, uint32_t n, const void *p) {
-    (void)a, (void)l, (void)s, (void)o, (void)n, (void)p; }
+    (void)a, (void)l, (void)s;
+    memcpy((char *)&pushed + o, p, n), pushed_n = n; }
 #define NEW(T) ((T)(uintptr_t)++handles)
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *i, const VkAllocationCallbacks *a, VkPipeline *o) { (void)d, (void)c, (void)n, (void)i, (void)a; *o = NEW(VkPipeline); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkDescriptorSetLayout *o) { (void)d, (void)i, (void)a; *o = NEW(VkDescriptorSetLayout); return VK_SUCCESS; }
@@ -84,7 +105,7 @@ VkResult vmaCreateImage(VmaAllocator v, const VkImageCreateInfo *i, const VmaAll
     return VK_SUCCESS;
 }
 void vmaDestroyImage(VmaAllocator v, VkImage img, VmaAllocation m) { (void)v, (void)img, (void)m; images--; }
-int vk_dlss_wanted(void) { return !with_fsr; }
+int vk_dlss_wanted(void) { return !with_fsr && !getenv("FG_ALONE"); }
 int vk_dlss_available(void) { return 1; }
 const char *vk_dlss_quality(void) { return "native"; }
 int vk_ffx_wanted(void) { return with_fsr; }
@@ -94,18 +115,22 @@ __typeof__(vk_ffx_create) vk_ffx_create;
 __typeof__(vk_ffx_create(0, 0, 0, 0, 0, 0, 0)) vk_ffx_create(uint32_t a, uint32_t b, uint32_t c, uint32_t d, int e, int f, int g) { (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; images++; return &images; }
 int vk_ffx_dispatch(void *c, VkCommandBuffer cb, const VkFfxDispatch *d) {
     (void)c, (void)cb;
-    printf("FSR scene %d reset %d fov %.2f\n", scene_no, d->reset, d->fov_y * 180 / 3.14159265358979);
+    printf("FSR scene %d reset %d fov %.2f jitter %.4f,%.4f\n", scene_no, d->reset, d->fov_y * 180 / 3.14159265358979, d->jx, d->jy);
     return 1;
 }
 void vk_ffx_release(void *c) { if (c == &images) images--; }
 int vk_fg_available(void) { return with_fg; }
 int vk_fg_wanted(void) { return with_fg; }
-int vk_fg_scene(VkCommandBuffer cb, const VkDlssDispatch *d) { (void)cb, (void)d; printf("FG scene %d\n", scene_no); return 1; }
+int vk_fg_scene(VkCommandBuffer cb, const VkDlssDispatch *d) { (void)cb; printf("FG scene %d reset %d\n", scene_no, d->reset); return 1; }
 static int ran;
 int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d) {
     (void)cb;
     if (eval_fail_at >= 0 && scene_no >= eval_fail_at && eval_fail_n > 0) { eval_fail_n--; return 0; }
-    printf("DLSS scene %d reset %d moving %d\n", scene_no, d->reset, d->moving);
+    if (!d->half) printf("DLSS scene %d reset %d moving %d\n", scene_no, d->reset, d->moving);
+    // whose camera it is: how far to the right it looks (the third column of the view-projection is that way for depth)
+    else printf("HALF %d scene %d reset %d moving %d part %u,%u %ux%u of %ux%u out %ux%u jitter %.4f,%.4f looks %.1f from %d\n",
+                d->half, scene_no, d->reset, d->moving, d->x, d->y, d->w, d->h, d->color.width, d->color.height, d->out.width,
+                d->out.height, d->jx, d->jy, atan2(d->vp[3], d->vp[11]) * 180 / 3.14159265358979, d->prev_vp != NULL);
     return ran = 1;
 }
 void vk_exec_barrier(VkExec *ex) { ex->in_pass = 0; }
@@ -120,6 +145,7 @@ const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *h
 
 // the camera's block: vec4 [11] the position, [12..15] the view-projection (row vectors, reversed Z)
 static float block[20];
+static double shape = 16 / 9.0;   // the camera's: 32:9 for a player's half of a 16:9 picture
 int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *out, size_t n) {
     (void)ex;
     if (stage != 1 || slot || off != CAM_OFF || n != sizeof block) return 0;
@@ -128,7 +154,7 @@ int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *
 }
 static void camera(double x, double y, double z, double yaw_deg, double fov_deg) {
     double a = yaw_deg * 3.14159265358979 / 180, s = sin(a), c = cos(a), near = 64, far = 210000;
-    double ys = 1 / tan(fov_deg * 3.14159265358979 / 360), xs = ys * 9 / 16;
+    double ys = 1 / tan(fov_deg * 3.14159265358979 / 360), xs = ys / shape;
     double view[4][4] = {{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}, {0, 0, 0, 1}};
     double p[3] = {x, y, z};
     for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) view[3][k] -= p[i] * view[i][k];
@@ -144,26 +170,61 @@ static VkTexImage img_light, img_depth, img_g[2], img_bloom;
 static VkExecTarget target(VkTexImage *i, uintptr_t h, VkFormat f, uint32_t w, uint32_t hh) {
     return (VkExecTarget){.image = (VkImage)h, .format = f, .width = w, .height = hh, .samples = 1, .layers = 1, .img = i};
 }
-static int views = 1, half;   // scenes a picture; and the lighting's viewport covers half of the target
+static int views = 1, half;   // scenes a picture; and the lighting's viewport covers half of the target, the other is not lit
+// Two players: the camera's block of each half. by_player: all that one half's scene is made of before the other's begins,
+// else each kind of pass draws both; lower_first: the second player's half comes first. The runtime takes them all.
+static float blocks[2][20];
+static int players, by_player, lower_first;
+static int drawn(VkExec *ex, int n, int32_t count) {   // a draw into player n's half
+    int lower = n ^ lower_first, jit;
+    ex->has_vp = 1, ex->vp[0][0] = 0, ex->vp[0][1] = lower ? (float)(sh / 2) : 0, ex->vp[0][2] = (float)sw, ex->vp[0][3] = (float)(sh / 2);
+    memcpy(block, blocks[lower], sizeof block);
+    jit = vk_temporal_draw(ex, NULL, count);
+    if (jit & VK_TEMPORAL_JITTER) {   // where record_fixed puts it, and what that is in the half's clip space
+        float x = ex->vp[0][0], y = ex->vp[0][1];
+        vk_temporal_viewport(&x, &y);
+        printf("DRAWN %d scene %d by %.4f,%.4f clip %.6f,%.6f\n", lower + 1, scene_no, x - ex->vp[0][0], y - ex->vp[0][1],
+               2 * (x - ex->vp[0][0]) / ex->vp[0][2], -2 * (y - ex->vp[0][1]) / ex->vp[0][3]);
+    }
+    return jit;
+}
+static void two_players(VkExec *ex, VkExecTarget z) {
+    VkExecTarget g[3] = {target(&img_g[0], 2, FMT_T0, sw, sh), target(&img_g[1], 3, FMT_T1, sw, sh), target(&img_light, 4, FMT_LIGHT, sw, sh)};
+    for (int turn = 0; turn < (by_player ? 2 : 1); turn++)
+        for (int pass = 0; pass < 3; pass++) {   // depth, G-buffer, the light with the transparents after it
+            ex->depth = z, ex->pass_ncolor = pass == 0 ? 0 : pass == 1 ? 3 : 1;
+            for (int i = 0; i < ex->pass_ncolor; i++) ex->color[i] = pass == 2 ? g[2] : g[i];
+            vk_temporal_pass(ex);
+            ex->ubo[1][0].size = 0x600;
+            for (int n = by_player ? turn : 0; n < (by_player ? turn + 1 : 2); n++) {
+                if (pass == 2) for (int k = 0; k < 3; k++) drawn(ex, n, 6);   // the lighting has three draws
+                drawn(ex, n, 300);
+            }
+        }
+    ex->has_vp = 0;
+}
 static void scene(void) {
     static VkExec ex;
+    int prepass = 0, gbuffer = 0;
     scene_no++, clock_ns += scene_ns, refused = twice = 0;
     VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, sw, sh), none = {0};
     ex.depth = target(&img_depth, 9, FMT_DEPTH, 2048, 2048), ex.pass_ncolor = 0;      // a shadow map
     vk_temporal_pass(&ex);
     int shadow = vk_temporal_draw(&ex, NULL, 300);
+    if (players) { two_players(&ex, z); goto bloom; }
     ex.depth = z, ex.pass_ncolor = 0;                                   // the depth prepass
     vk_temporal_pass(&ex);
-    int prepass = vk_temporal_draw(&ex, NULL, 300);
+    prepass = vk_temporal_draw(&ex, NULL, 300);
     ex.color[0] = target(&img_g[0], 2, FMT_T0, sw, sh), ex.color[1] = target(&img_g[1], 3, FMT_T1, sw, sh);
     ex.color[2] = target(&img_light, 4, FMT_LIGHT, sw, sh), ex.pass_ncolor = 3;   // the G-buffer
     vk_temporal_pass(&ex);
-    int gbuffer = vk_temporal_draw(&ex, NULL, 300);
+    gbuffer = vk_temporal_draw(&ex, NULL, 300);
     ex.color[0] = ex.color[2], ex.pass_ncolor = 1;                      // the lighting
     vk_temporal_pass(&ex);
     ex.ubo[1][0].size = 0x500;
     ex.has_vp = 1, ex.vp[0][2] = (float)sw, ex.vp[0][3] = (float)sh / (half ? 2 : 1);
     vk_temporal_draw(&ex, NULL, 6), vk_temporal_draw(&ex, NULL, 300);
+bloom:
     ex.color[0] = target(&img_bloom, 5, FMT_LIGHT, sw / 2, sh / 2), ex.depth = none;       // the bloom's first draw
     vk_temporal_pass(&ex);
     origin = HWAOI_BLOOM_FS_ORIGIN, ran = 0;
@@ -194,7 +255,25 @@ int main(int argc, char **argv) {
     whole_mirrors = getenv("MIRRORS") != NULL, with_fg = getenv("FG") != NULL, with_fsr = getenv("FSR") != NULL;
     if (getenv("SCENE")) sscanf(getenv("SCENE"), "%ux%u", &sw, &sh);
     double turn = 0, fps = 0;
-    half = !strcmp(mode, "halves");
+    half = !strcmp(mode, "one-half");
+    if (!strncmp(mode, "split", 5)) {   // a battle of two players: their cameras turn opposite ways, 0.3 and 0.5 degrees a scene
+        by_player = getenv("BY_PLAYER") != NULL, lower_first = getenv("LOWER_FIRST") != NULL, tell = 1;
+        for (int i = 1; i <= 40; i++) {
+            players = !strcmp(mode, "split-to-one") ? i < 20 : !strcmp(mode, "split-from-one") ? i >= 20 : 1;
+            shape = 32 / 9.0;
+            double cut = i >= 20 ? 140 : 0;
+            camera(1000 + 4 * i, 300, 0, 10 + 0.3 * i + (strstr(mode, "cut-1") || strstr(mode, "cut-both") ? cut : 0), 41);
+            memcpy(blocks[0], block, sizeof block);
+            camera(9000, 300, 4000 - 4 * i, -50 - 0.5 * i - (strstr(mode, "cut-2") || strstr(mode, "cut-both") ? cut : 0), 41);
+            memcpy(blocks[1], block, sizeof block);
+            shape = 16 / 9.0;
+            if (!players) camera(1000 + 4 * i, 300, 0, 10 + 0.3 * i, 41);
+            scene();
+            printf("FEEDS scene %d %d\n", scene_no, vk_temporal_feeds_fg());
+        }
+        printf("END images %d failed %d\n", images, T.failed);
+        return 0;
+    }
     if (!strcmp(mode, "players")) {   // two players: a scene each, in turn
         views = 2;
         for (int i = 0; i < 300; i++) camera(1000 + i, 300, 0, 10, 41), scene(), camera(9000 + i, 300, 4000, 200, 41), scene();
@@ -296,17 +375,127 @@ class TemporalHistoryTests(unittest.TestCase):
                 self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [20])
                 self.assertEqual(sum("a new history" in ln for ln in self.log), 1, self.log)   # TEMPORAL_LOG
 
-    def test_two_views_do_not_take_each_other_s_history_and_are_in_the_log(self):
-        # Two players (GitHub #140): not seen in the game yet. A scene each: neither takes the other's picture or motion.
+    def test_scenes_that_take_turns_do_not_take_each_other_s_history(self):
         got = self.scenes("players")
         self.assertEqual(len(got), 600)
         self.assertEqual({v for s, v in got.items()}, {(1, 0)})
-        self.assertEqual(sum("240 scenes in 120 pictures (two players?)" in ln for ln in self.log), 1, self.log[:6])
-        self.scenes("halves")
-        self.assertEqual(sum("light covers 2560x720 of 2560x1440 (two players?)" in ln for ln in self.log), 1)
-        for mode in ("follow", "refused"):   # one view, 40 scenes and 4000
+
+    def split(self, mode, **env):
+        """Two players: {(scene, 0 the upper or 1 the lower half): what DLSS and the motion pass got}, checked for what
+        holds in every scene: where the halves lie, and one jitter for the draws, the motion pass and the upscaler."""
+        self.scenes(mode, **env)
+        w, h = map(int, env.get("SCENE", "2560x1440").split("x"))
+        half = {}
+        for n, x, y, pw, ph, gx, gy, history, drop, expo, jitter, mx, my in re.findall(
+                r"MOTION scene (\d+) part (\d+),(\d+) (\d+)x(\d+) groups (\d+)x(\d+) history (\d) drop (\d) expo (\d) "
+                r"jitter (\S+) moves (\S+),(\S+)", self.out):
+            if int(ph) == h:
+                continue   # one camera
+            self.assertEqual((x, int(y) % (h // 2), int(pw), int(ph)), ("0", 0, w, h // 2))
+            self.assertEqual((int(gx), int(gy)), (-(-w // 8), -(-h // 2 // 8)))
+            half[int(n), int(y) * 2 // h] = {"history": int(history), "drop": int(drop), "jitter": jitter, "x": float(mx),
+                                             "y": float(my), "expo": int(expo)}
+        for n, reset, moving, x, y, part, of, out, jitter, looks, last in re.findall(
+                r"HALF \d scene (\d+) reset (\d) moving (\d) part (\d+),(\d+) (\S+) of (\S+) out (\S+) jitter (\S+) looks (\S+) "
+                r"from (\d)", self.out):
+            self.assertEqual((x, part, of, out), ("0", f"{w}x{h // 2}", f"{w}x{h}", "2560x720"))
+            half[int(n), int(y) * 2 // h].update(reset=int(reset), moving=int(moving), looks=float(looks), told=jitter,
+                                                 last=int(last))
+        for n, told in re.findall(r"FSR scene (\d+) .* jitter (\S+)", self.out):
+            for lower in (0, 1):
+                if (int(n), lower) in half:
+                    half[int(n), lower]["told"] = told
+        for (n, lower), e in half.items():
+            self.assertEqual(e["jitter"], e["told"], n)
+            draws = set(re.findall(rf"DRAWN {lower + 1} scene {n} by (\S+) clip", self.out))
+            self.assertEqual(bool(draws), n > 1, (n, lower))   # the first scene has no jitter
+            for at in draws:   # the viewport's place, a float beside 480, against the offset itself
+                for a, b in zip(at.split(","), e["told"].split(",")):
+                    self.assertAlmostEqual(float(a), float(b), delta=0.001, msg=(n, lower))
+        return half
+
+    def test_two_players_halves_move_with_their_own_cameras(self):
+        for scene in ("1706x960", "2560x1440", "1280x720"):   # Quality, DLAA and Performance at 2560x1440
+            for order in ({}, {"BY_PLAYER": "1"}, {"LOWER_FIRST": "1"}, {"BY_PLAYER": "1", "LOWER_FIRST": "1"}):
+                with self.subTest(scene, **order):
+                    half = self.split("split", SCENE=scene, **order)
+                    self.assertEqual(len(half), 80)
+                    # 0.3 degrees and 4 units to the right a scene, 0.5 and 4 to the left: what stands 2000 units ahead moves
+                    f = 1 / math.tan(math.radians(20.5)) / (32 / 9) * int(scene.split("x")[0]) / 2
+                    right = f * (math.tan(math.radians(0.3)) + 4 * math.cos(math.radians(16)) / 2000)
+                    left = f * (math.tan(math.radians(0.5)) + 4 * math.sin(math.radians(60)) / 2000)
+                    for (n, lower), e in half.items():
+                        self.assertAlmostEqual(e["looks"], -50 - 0.5 * n if lower else 10 + 0.3 * n, delta=0.06)
+                        self.assertEqual((e["reset"], e["moving"], e["last"], e["history"]), (0, 1, 1, 1) if n > 1 else (1, 0, 0, 0))
+                        self.assertEqual(e["drop"], 0)
+                        if n > 1:
+                            self.assertAlmostEqual(e["x"], -left if lower else right, delta=0.03 * right, msg=(n, lower))
+                            self.assertAlmostEqual(e["y"], 0, delta=0.01)
+                    self.assertEqual(sorted(half[2, i]["expo"] for i in (0, 1))[0], 0)   # the exposure is written once
+                    shown = re.findall(r"BLIT scene 7 2560x720 to (\S+)", self.out)
+                    self.assertEqual(sorted(shown), ["0,0-2560,720", "0,720-2560,1440"])
+                    told = [ln for ln in self.log if "two players" in ln]
+                    self.assertEqual(len(told), 1, self.log)
+
+    def test_a_cut_in_one_players_half_leaves_the_other_s_history(self):
+        for which in (0, 1):
+            with self.subTest(which):
+                half = self.split(f"split-cut-{which + 1}", SCENE="1706x960")
+                self.assertEqual({k for k, e in half.items() if e["reset"]}, {(1, 0), (1, 1), (20, which)})
+                self.assertEqual({k for k, e in half.items() if not e["history"]}, {(1, 0), (1, 1), (20, which)})
+                self.assertEqual((half[20, which]["x"], half[20, which]["last"]), (0, 0))   # no motion between the two cameras
+                told = [ln for ln in self.log if "a new history" in ln]
+                self.assertEqual(len(told), 1, self.log)
+                self.assertIn(f"for the {('first', 'second')[which]} half at present", told[0])
+                # FSR keeps one history for the picture: every pixel of the half is sent out of it, none of the other's
+                half = self.split(f"split-cut-{which + 1}", SCENE="1706x960", FSR="1")
+                self.assertEqual({int(n) for n in re.findall(r"FSR scene (\d+) reset 1", self.out)}, {1})
+                self.assertEqual({k for k, e in half.items() if e["history"] == 2}, {(20, which)})
+                self.assertEqual({e["drop"] for e in half.values()}, {3})   # and nothing comes over the border
+
+    def test_a_cut_in_both_halves_starts_a_new_history(self):
+        half = self.split("split-cut-both", SCENE="1706x960")
+        self.assertEqual({k for k, e in half.items() if e["reset"]}, {(n, i) for n in (1, 20) for i in (0, 1)})
+        self.split("split-cut-both", SCENE="1706x960", FSR="1")
+        self.assertEqual({int(n) for n in re.findall(r"FSR scene (\d+) reset 1", self.out)}, {1, 20})
+
+    def test_between_one_player_and_two_a_new_history_starts(self):
+        half = self.split("split-to-one", SCENE="1706x960")
+        self.assertEqual({n for n, _ in half}, set(range(1, 20)))
+        got = {int(n): (r, m) for n, r, m in re.findall(r"DLSS scene (\d+) reset (\d) moving (\d)", self.out)}
+        self.assertEqual(got, {n: ("0", "1") if n > 20 else ("1", "0") for n in range(20, 41)})
+        self.assertEqual(sum("one camera for the whole picture again" in ln for ln in self.log), 1, self.log)
+        half = self.split("split-from-one", SCENE="1706x960")
+        self.assertEqual({k for k, e in half.items() if e["reset"]}, {(20, 0), (20, 1)})
+        for mode in ("split-to-one", "split-from-one"):
+            self.split(mode, SCENE="1706x960", FSR="1")
+            self.assertEqual({int(n) for n in re.findall(r"FSR scene (\d+) reset 1", self.out)}, {1, 20}, mode)
+
+    def test_fsr_is_told_the_field_of_view_of_both_halves_together(self):
+        self.split("split", SCENE="1706x960", FSR="1")
+        fov = {float(f) for f in re.findall(r"FSR scene \d+ reset \d fov (\S+)", self.out)}
+        self.assertEqual(fov, {round(2 * math.degrees(math.atan(2 * math.tan(math.radians(20.5)))), 2)})
+
+    def test_frame_generation_rests_with_two_players(self):
+        """It takes one camera a frame. The menu's note follows vk_temporal_feeds_fg."""
+        for env in ({"FG": "1"}, {"FG": "1", "FSR": "1"}, {"FG": "1", "FG_ALONE": "1"}):
+            with self.subTest(**env):
+                self.scenes("split-from-one", SCENE="1706x960", **env)
+                self.assertEqual([int(n) for n in re.findall(r"FG scene (\d+)", self.out)], list(range(1, 20)))
+                feeds = {int(n): int(v) for n, v in re.findall(r"FEEDS scene (\d+) (\d)", self.out)}
+                self.assertEqual(feeds, {n: int(n < 20) for n in range(1, 41)})
+                self.assertTrue(any("frame generation rests" in ln for ln in self.log), self.log)
+                self.scenes("split-to-one", SCENE="1706x960", **env)
+                got = {int(n): int(r) for n, r in re.findall(r"FG scene (\d+) reset (\d)", self.out)}
+                self.assertEqual(got, {n: int(n == 20) for n in range(20, 41)})
+
+    def test_one_camera_moves_the_whole_picture_as_before(self):
+        got = self.scenes("one-half")   # a half is lit and no other
+        self.assertEqual((len(got), [s for s, (r, _) in got.items() if r and s > 1]), (40, []))
+        self.assertEqual(sum("covers 2560x720 at 0,0 of 2560x1440 and no other half was lit" in ln for ln in self.log), 1, self.log)
+        for mode in ("follow", "refused"):   # one player, 40 scenes and 4000
             self.scenes(mode)
-            self.assertFalse(any("two players" in ln for ln in self.log), self.log)
+            self.assertFalse(any("two players" in ln or "half" in ln for ln in self.log), self.log)
 
     def test_a_scene_after_a_movie_starts_a_new_history(self):
         got = self.scenes("gap")

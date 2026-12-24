@@ -2227,7 +2227,8 @@ static struct {
     uint64_t context, h, tok;
     uint32_t gen, epoch, sgen;
     uint16_t type;
-    uint8_t separate, valid, lod;   // lod: with the upscaled scene's bias (samples_with_bias)
+    uint8_t separate, valid;
+    float lod;                      // the upscaled scene's bias it was made with (samples_with_bias), 0: none
     VkImage image;
     VkDescriptorImageInfo out;
 } TD[TD_N];
@@ -2256,7 +2257,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     VkImage image;
     if (!h || storage || !td_on) return tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
-    int lod = samples_with_bias(r);   // a slot of its own, so that shadows and scene do not take turns in one
+    float lod = samples_with_bias(r) ? vk_temporal_lod_bias() : 0;   // a slot of its own: shadows and scene alternate
     typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51 ^ (lod ? TD_N / 2 : 0)];
     if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->lod == lod &&
         m->sgen == sg &&
@@ -2280,7 +2281,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     uint64_t tok = token_of(ex, h);   // before the lookup
     tex_info_full(ex, r, h, storage, separate, out, &image);
     *m = (typeof(*m)){.context = descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .lod = (uint8_t)lod, .image = image, .out = *out};
+                      .separate = (uint8_t)separate, .valid = 1, .lod = lod, .image = image, .out = *out};
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
@@ -2635,7 +2636,7 @@ static int push_skip_on(void) {   // TOTK_PUSH_SKIP=0: every graphics draw pushe
 // - the info (bindings, layouts), the program and its serial (the compiler-constant range of UBO slot 1);
 // - vk_texture_slots_gen, vk_texture_epoch (a slot's image, view and once-per-submit storage check), vk_sampler_gen;
 // - vk_mem_gen (buffer and offset of a span, mirror creation and per-submission sync);
-// - the images in the feedback layout (the sampled layout), and whether the textures take the scene's LOD bias;
+// - the images in the feedback layout (the sampled layout), and the LOD bias the scene's textures take;
 // - per binding: the support inputs, c0's storage table and base instance, the bound uniform and storage ranges, the
 //   texture and image handles (RsList; compared only when a bind op ran since the last draw, bind_gen);
 // - storage buffer addresses read from user uniform blocks (RsList.p, ubo_ptr): compared on every draw, since the
@@ -2737,6 +2738,12 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT(ex->samp_pool.count);
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
     PUT((uint64_t)vk_sampler_gen() << 32 | !!(g_tjit & VK_TEMPORAL_LOD) << 16 | (uint32_t)ex->nfbl);
+    if (g_tjit & VK_TEMPORAL_LOD) {   // its value too: a scene of another size has another one
+        float bias = vk_temporal_lod_bias();
+        uint32_t bits;
+        memcpy(&bits, &bias, 4);
+        PUT(bits);
+    }
     PUT(vk_mem_gen() + vk_usnap_gen());   // both only grow
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
     if (l->sup) {

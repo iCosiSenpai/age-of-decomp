@@ -300,7 +300,8 @@ int vk_dlss_dispatch(VkCommandBuffer cb, const VkDlssDispatch *d) {
     static int told;
     AodDlssFrame f;
     int cam = frame_of(&f, d);
-    f.frame = ++frames;
+    f.frame = d->half == 2 ? frames : ++frames;   // two players' halves are of one frame
+    f.half = d->half, f.x = d->x, f.y = d->y, f.w = d->w, f.h = d->h;
     f.color_in = (AodDlssImage){d->color.image, d->color.view, d->color.format, d->color.width, d->color.height,
                                 d->color.usage & ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT};
     f.color_out = (AodDlssImage){d->out.image, d->out.view, d->out.format, d->out.width, d->out.height, d->out.usage,

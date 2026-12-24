@@ -48,6 +48,10 @@ typedef struct {
     int reset;                           // a new history
     int hdr;                             // color is linear (colorBuffersHDR), else encoded for a display
     int moving;                          // mv holds the camera's motion (else zeros)
+    // Two players: which of the picture's halves this is, 1 or 2, each with a history of its own, and where it lies in
+    // color, depth, mv and bias; out holds that half alone. 0: all of the picture (x, y, w, h are not read).
+    int half;
+    uint32_t x, y, w, h;
 } VkDlssDispatch;
 
 // Records DLSS into cb, outside any render pass. 0 on failure (logged). Streamline binds pipelines and descriptors of
