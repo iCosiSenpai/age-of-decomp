@@ -8,6 +8,10 @@
 //   it with menu_overlay_not_drawn)
 //   FRAMES=<n> (60), IMAGES=<n> (3, the swapchain's images), RESIZE=<frame> (gfx_window_resize there),
 //   TRACE=1 (each call that can fail: "CALL <fn> <n> <frame>")
+//   SURFACE_LOST=<frame> (the window's surface is lost there: every use of it, or of a swapchain made for it, answers
+//   VK_ERROR_SURFACE_LOST_KHR; one made later works), SURFACE_LOST=<frame>+ (those made later are lost too)
+//   HDR_AT=<frame> (HDR is switched on in the system there: the display changed, and an HDR10 format is offered)
+// A frame takes 16 ms of the clock, an acquire that times out its timeout.
 // Then the game's presents: vk_present_image once a frame, and the window's release (gfx_window_release_vk) at the end.
 // A broken rule prints "VIOLATION ..."; objects left at the end, "LEAK ..."; rt_fatal "FATAL ..." and exit 70. The last
 // line: "frames F presented P last L swapchains S violations V leaks K kept N".
@@ -43,6 +47,7 @@ typedef struct {
     int waiting, wait_fence, wait_quiet;   // semaphore: a queue batch waits it (wait_fence: its fence, 0 none)
     // swapchain
     int retired, n, img[MAX_IMG], held[MAX_IMG];
+    uint64_t surface;   // the one it was made for
 } Obj;
 static Obj obj[MAX_OBJ];
 static int n_obj = 1;   // handle 0 is VK_NULL_HANDLE
@@ -52,6 +57,9 @@ static int quiet_epoch;   // waits for the queue or the device that returned: ev
 // buffer; a frame it laid out that is given up must be told to it (menu_overlay_not_drawn)
 static int menu_mode, menu_laid, menu_draws, menu_undrawn, frame_laid, frame_undrawn, frame_submitted;
 static int images = 3, win_w = 1280, win_h = 720;
+static uint64_t clock_ns, last_surface, lost_surface;   // surfaces up to lost_surface are lost
+static int hdr_offered;
+static int surface_is_lost(uint64_t s) { return lost_surface && s <= lost_surface; }
 
 static void violation(const char *fmt, ...) {
     va_list ap;
@@ -334,6 +342,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysi
     (void)p, (void)s;
     VkResult f = failing("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     if (f) return f;
+    if (surface_is_lost(H(s))) return VK_ERROR_SURFACE_LOST_KHR;
     *caps = (VkSurfaceCapabilitiesKHR){.minImageCount = 2, .maxImageCount = 8,
                                        .currentExtent = {(uint32_t)win_w, (uint32_t)win_h},
                                        .currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
@@ -400,12 +409,16 @@ VkResult aod_fg_create_swapchain(VkDevice d, VkSwapchainCreateInfoKHR *ci, VkSwa
     (void)d;
     VkResult f = failing("aod_fg_create_swapchain");
     if (f) return f;
+    if (surface_is_lost(H(ci->surface))) return VK_ERROR_SURFACE_LOST_KHR;
+    for (int k = 1; k < n_obj; k++)
+        if (obj[k].kind == K_SC && obj[k].alive && obj[k].surface != H(ci->surface))
+            return VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;   // the window still belongs to another surface's swapchain
     if (ci->oldSwapchain) {
         Obj *o = get(H(ci->oldSwapchain), K_SC, "vkCreateSwapchainKHR oldSwapchain");
         if (o) o->retired = 1;
     }
     int i = make(K_SC);
-    obj[i].n = images;
+    obj[i].n = images, obj[i].surface = H(ci->surface);
     for (int k = 0; k < images; k++) obj[i].img[k] = make(K_IMAGE);
     swapchains++;
     *out = AS(VkSwapchainKHR, i);
@@ -421,6 +434,9 @@ void aod_fg_destroy_swapchain(VkDevice d, VkSwapchainKHR sc) {
 void aod_fg_destroy_surface(VkInstance in, VkSurfaceKHR s) {
     (void)in;
     Obj *o = s ? get(H(s), K_SURFACE, "vkDestroySurfaceKHR") : NULL;
+    for (int k = 1; o && k < n_obj; k++)
+        if (obj[k].kind == K_SC && obj[k].alive && obj[k].surface == H(s))
+            violation("vkDestroySurfaceKHR: a swapchain made for it is still alive");
     if (o) o->alive = 0;
 }
 VkResult aod_fg_swapchain_images(VkDevice d, VkSwapchainKHR sc, uint32_t *count, VkImage *out) {
@@ -436,11 +452,13 @@ VkResult aod_fg_swapchain_images(VkDevice d, VkSwapchainKHR sc, uint32_t *count,
     return n < (uint32_t)o->n ? VK_INCOMPLETE : VK_SUCCESS;
 }
 VkResult aod_fg_acquire(VkDevice d, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx) {
-    (void)d, (void)timeout, (void)fence;
+    (void)d, (void)fence;
     VkResult f = failing("aod_fg_acquire");
-    if (f) return f;
+    if (f == VK_TIMEOUT) clock_ns += timeout;
+    if (f && f != VK_SUBOPTIMAL_KHR) return f;
     Obj *o = get(H(sc), K_SC, "vkAcquireNextImageKHR");
     if (!o) return VK_ERROR_UNKNOWN;
+    if (surface_is_lost(o->surface)) return VK_ERROR_SURFACE_LOST_KHR;
     if (o->retired) return VK_ERROR_OUT_OF_DATE_KHR;
     int k = 0;
     while (k < o->n && o->held[k]) k++;
@@ -451,7 +469,7 @@ VkResult aod_fg_acquire(VkDevice d, VkSwapchainKHR sc, uint64_t timeout, VkSemap
     sem_signal(sem, (int)H(sc), "vkAcquireNextImageKHR");
     o->held[k] = 1;
     *idx = (uint32_t)k;
-    return VK_SUCCESS;
+    return f;
 }
 VkResult aod_dlss_present(VkQueue q, const VkPresentInfoKHR *pi, const AodFgPresent *p) {
     (void)q, (void)p;
@@ -460,13 +478,14 @@ VkResult aod_dlss_present(VkQueue q, const VkPresentInfoKHR *pi, const AodFgPres
     if (!o) return VK_ERROR_UNKNOWN;
     uint32_t k = pi->pImageIndices[0];
     if (k >= (uint32_t)o->n || !o->held[k]) violation("vkQueuePresentKHR: image %u was not acquired", k);
+    if (!f && surface_is_lost(o->surface)) f = VK_ERROR_SURFACE_LOST_KHR;
     // Vulkan: with these the present was still enqueued (its wait runs, the image goes back); with other errors not.
-    if (f && f != VK_ERROR_OUT_OF_DATE_KHR && f != VK_ERROR_SURFACE_LOST_KHR) return f;
+    if (f < 0 && f != VK_ERROR_OUT_OF_DATE_KHR && f != VK_ERROR_SURFACE_LOST_KHR) return f;
     for (uint32_t i = 0; i < pi->waitSemaphoreCount; i++) wait_on(pi->pWaitSemaphores[i], "vkQueuePresentKHR wait", -1);
     if (k < (uint32_t)o->n) o->held[k] = 0;
-    if (f) return f;
+    if (f < 0) return f;
     presented++, last_presented = frame_no;
-    return VK_SUCCESS;
+    return f;   // VK_SUBOPTIMAL_KHR: it was presented
 }
 
 // ---- VMA (the capture and the sRGB copy: not used by these presents)
@@ -507,7 +526,7 @@ void fs_save_flush(void) {}
 void gfx_window_apply_settings(void) {}
 unsigned gfx_window_dpi(void) { return 96; }
 void gfx_window_request_close(void) {}
-uint64_t kern_now_ns(void) { static uint64_t t; return t += 1000000; }
+uint64_t kern_now_ns(void) { return clock_ns += 1000; }
 void kern_signal_system_event(uint64_t ev) { (void)ev; }
 int menu_is_open(void) { return 0; }
 void menu_overlay_draw(VkCommandBuffer cb) { recording(cb, "menu_overlay_draw"); menu_draws++; }
@@ -543,6 +562,7 @@ void rt_log(const char *fmt, ...) {
     va_end(ap);
     printf("\n");
 }
+volatile int rt_fatal_code = 70;
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -551,7 +571,7 @@ void rt_fatal(const char *fmt, ...) {
     va_end(ap);
     printf("\n");
     fflush(stdout);
-    exit(70);
+    exit(rt_fatal_code);
 }
 void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) { (void)path, (void)rgba, (void)w, (void)h; }
 VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4]) {
@@ -573,7 +593,10 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
 void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc) { (void)sc, (void)new_sc; }
 void vk_hdr_release(void) {}
 void vk_hdr_set_active(int on) { (void)on; }
-int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceFormatKHR *out) { (void)f, (void)n, (void)out; return 0; }
+int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceFormatKHR *out) {
+    if (hdr_offered && n) *out = f[0];
+    return hdr_offered && n;
+}
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r) { (void)in, (void)out, (void)px, (void)a2r; }
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView v, VkFormat fmt, uint32_t w, uint32_t h) { (void)cb, (void)v, (void)fmt, (void)w, (void)h; }
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h) { (void)cb, (void)w, (void)h; return VK_NULL_HANDLE; }
@@ -589,7 +612,8 @@ void wsys_client_size(int *w, int *h) { *w = win_w, *h = win_h; }
 int wsys_minimized(void) { return 0; }
 int wsys_open(void) { return 1; }
 void wsys_resize(int w, int h) { win_w = w, win_h = h; }
-VkSurfaceKHR wsys_surface(VkInstance inst) { (void)inst; return AS(VkSurfaceKHR, make(K_SURFACE)); }
+VkSurfaceKHR wsys_surface(VkInstance inst) { (void)inst; return AS(VkSurfaceKHR, last_surface = (uint64_t)make(K_SURFACE)); }
+__attribute__((weak)) void gfx_window_display_changed(void) {}   // gfx_present.c's, which older ones do not have
 
 int main(void) {
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
@@ -617,9 +641,14 @@ int main(void) {
     if (getenv("IMAGES")) images = atoi(getenv("IMAGES"));
     menu_mode = getenv("MENU") && atoi(getenv("MENU"));
     int srgb = getenv("SRGB") && atoi(getenv("SRGB"));
+    const char *surface = getenv("SURFACE_LOST");
+    int surface_at = surface ? atoi(surface) : -1, hdr_at = getenv("HDR_AT") ? atoi(getenv("HDR_AT")) : -1;
     memset(copies, '.', sizeof copies - 1);
     VkImage src = AS(VkImage, make(K_IMAGE));   // the game's picture
     for (frame_no = 0; frame_no < frames; frame_no++) {
+        clock_ns += 16000000;
+        if (frame_no == surface_at) lost_surface = strchr(surface, '+') ? ~0ull : last_surface;
+        if (frame_no == hdr_at) hdr_offered = 1, gfx_window_display_changed();
         if (frame_no == resize) gfx_window_resize(1600, 900);
         frame_laid = frame_undrawn = frame_submitted = 0;
         vk_present_image(src, VK_IMAGE_LAYOUT_GENERAL, srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM, 1280,

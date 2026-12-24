@@ -27,6 +27,7 @@ START = {"vkCreateCommandPool", "vkAllocateCommandBuffers", "vkCreateFence", "vk
 SUMMARY = re.compile(r"frames (\d+) presented (\d+) last (-?\d+) swapchains (\d+) violations (\d+) leaks (\d+) kept (\d)"
                      r" menu (\d+) (\d+) (\d+)")
 OUT_OF_DATE = -1000001004
+SUBOPTIMAL = 1000001003
 
 
 def build(folder: Path, present_source: Path, name: str) -> Path:
@@ -43,7 +44,8 @@ def build(folder: Path, present_source: Path, name: str) -> Path:
 
 
 def run(exe: Path, frames=24, **env):
-    e = {k: v for k, v in os.environ.items() if k not in ("FAIL", "TRACE", "FRAMES", "IMAGES", "RESIZE", "MENU")}
+    e = {k: v for k, v in os.environ.items()
+         if k not in ("FAIL", "TRACE", "FRAMES", "IMAGES", "RESIZE", "MENU", "SURFACE_LOST", "HDR_AT")}
     e.update({"FRAMES": str(frames), **{k: str(v) for k, v in env.items()}})
     p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=e)
     m = SUMMARY.search(p.stdout)
@@ -142,6 +144,72 @@ class PresentFaultTests(unittest.TestCase):
                 with self.subTest(fail=fail, menu=menu):
                     code, out, got = run(self.exe, 120, FAIL=fail, MENU=menu)
                     self.clean(code, out, got, fail, last=last)
+
+    def lines(self, out, *without):
+        """What the log says, without the lines every start has."""
+        return [ln for ln in re.findall(r"^LOG (.*?)\r?$", out, re.M)
+                if not ln.startswith(("gfx: window ", "gfx: present mode", *without))]
+
+    def test_a_window_that_lost_its_surface_gets_a_new_one(self):
+        # Up to 0.4.5 every frame from there on was skipped, without a line: a still picture while the game goes on.
+        for menu in (0, 1):
+            code, out, got = run(self.exe, 240, SURFACE_LOST=20, MENU=menu)
+            self.clean(code, out, got, "surface lost")
+            self.assertGreaterEqual(got["presented"], 237, out[-2000:])
+            says = self.lines(out)
+            self.assertIn("gfx: the window's surface was lost: it has a new one", says)
+            self.assertTrue(any("the window's surface was lost (number 1" in ln for ln in says), says)
+            self.assertLessEqual(len(says), 5, says)
+
+    def test_a_window_that_gets_no_surface_any_more_ends_the_game_after_a_while(self):
+        code, out, got = run(self.exe, 1200, SURFACE_LOST="20+")   # 19 s
+        self.clean(code, out, got, "surface lost for good, for a while", last=False)
+        code, out, _ = run(self.exe, 1600, SURFACE_LOST="20+")
+        self.assertEqual(code, 72, out[-2000:])
+        self.assertIn("FATAL gfx: the window's surface was lost, and no new one has worked for 20 s", out)
+        self.assertLessEqual(len(self.lines(out)), 40, out)
+
+    def test_failures_that_last_are_in_the_log(self):
+        for what, env in (("the acquire times out", {"FAIL": "aod_fg_acquire:20+:2"}),
+                          ("the acquire fails", {"FAIL": "aod_fg_acquire:20+:-13"}),
+                          ("the surface does not say its size", {"FAIL": "vkGetPhysicalDeviceSurfaceCapabilitiesKHR:3+:-13",
+                                                                 "RESIZE": 30})):
+            with self.subTest(what):
+                code, out, got = run(self.exe, 400, **env)
+                self.clean(code, out, got, what, last=False)
+                says = self.lines(out)
+                self.assertTrue(any("no new picture" in ln for ln in says), f"{what}: {got}, {says}")
+                self.assertLessEqual(len(says), 30, says)
+
+    def test_an_acquire_that_never_works_again_gets_a_new_swapchain(self):
+        # The first swapchain's images are gone for good: only a new one brings the picture back.
+        code, out, got = run(self.exe, 100, FAIL="aod_fg_acquire:20x8:-13")
+        self.clean(code, out, got, "eight acquires failed")
+        self.assertEqual(got["swapchains"], 2, out[-2000:])
+        self.assertTrue(any("no image came for eight frames" in ln for ln in self.lines(out)), out[-2000:])
+
+    def test_a_driver_that_is_never_satisfied_costs_one_swapchain_a_second(self):
+        # VK_SUBOPTIMAL_KHR at every present or acquire: 298 swapchains in 300 frames up to 0.4.5
+        for call in ("aod_dlss_present", "aod_fg_acquire"):
+            with self.subTest(call):
+                code, out, got = run(self.exe, 300, FAIL=f"{call}:3+:{SUBOPTIMAL}")
+                self.clean(code, out, got, "suboptimal for good")
+                self.assertEqual(got["presented"], 300, out[-2000:])
+                self.assertLessEqual(got["swapchains"], 7, out[-2000:])
+        # said once, right after another: it still gets its swapchain
+        code, out, got = run(self.exe, 200, FAIL=f"aod_dlss_present:10:{SUBOPTIMAL},aod_dlss_present:30:{SUBOPTIMAL}")
+        self.assertEqual(got["swapchains"], 3, out[-2000:])
+        self.assertEqual(sum("suboptimal" in ln for ln in self.lines(out)), 2, out[-2000:])
+
+    def test_every_new_swapchain_says_why(self):
+        for env, why in (({"RESIZE": 40}, "asked for"), ({"HDR_AT": 40}, "the screen's HDR was switched"),
+                         ({"FAIL": f"aod_dlss_present:40:{OUT_OF_DATE}"}, "the driver called the last one out of date"),
+                         ({"FAIL": "aod_dlss_present:40"}, "a present failed")):
+            with self.subTest(why):
+                code, out, got = run(self.exe, 100, **env)
+                self.clean(code, out, got, why)
+                self.assertEqual(got["swapchains"], 2, out[-2000:])
+                self.assertRegex(out, rf"LOG gfx: swapchain \d+x\d+ for a window of \d+x\d+ \(was 1280x720\): {why} \(number 1,")
 
     def test_a_lost_device_ends_the_frames_and_its_objects_still_go(self):
         for fail in ("vkQueueSubmit2:5:-4", "aod_fg_acquire:5:-4", "vkWaitForFences:5:-4", "aod_dlss_present:5:-4",

@@ -225,6 +225,14 @@ int gfx_window_monitor_size(int *w, int *h) {
     return 1;
 }
 
+// Window thread: a fullscreen window takes the monitor's place and size.
+static void cover_monitor(HWND h, HMONITOR mon) {
+    MONITORINFO mi = {sizeof mi};
+    if (GetMonitorInfoW(mon, &mi))
+        SetWindowPos(h, NULL, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT input_res;
     if (input_window_msg(h, m, w, l, &input_res)) return input_res;
@@ -261,8 +269,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_EXITSIZEMOVE:   // dragged onto another monitor
         refresh_rate_update(h, 0);
         break;
-    case WM_DISPLAYCHANGE:
+    case WM_DISPLAYCHANGE:   // another desktop size, or HDR switched in Windows
         refresh_rate_update(h, 1);
+        if (is_fullscreen(h) && !IsIconic(h)) cover_monitor(h, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+        gfx_window_display_changed();
         break;
     case WM_GETDPISCALEDSIZE:   // a framed window keeps its client size in pixels on a monitor at another scale
         if (!is_fullscreen(h) && !IsZoomed(h)) {
@@ -281,10 +291,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         plat_xchg32(&g_dpi, LOWORD(w));
         rt_log("gfx: window DPI %u (%u%%)", LOWORD(w), LOWORD(w) * 100u / USER_DEFAULT_SCREEN_DPI);
         if (is_fullscreen(h)) {   // keep covering the monitor the suggested rect lies on
-            MONITORINFO mi = {sizeof mi};
-            if (GetMonitorInfoW(MonitorFromRect(s, MONITOR_DEFAULTTONEAREST), &mi))
-                SetWindowPos(h, NULL, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                             mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            cover_monitor(h, MonitorFromRect(s, MONITOR_DEFAULTTONEAREST));
         } else {
             SetWindowPos(h, NULL, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
