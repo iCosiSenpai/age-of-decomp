@@ -1276,7 +1276,7 @@ int plat_fs_unlink(const char *path) { return unlink(path) ? fs_err(errno) : PLA
 int plat_fs_rename(const char *from, const char *to, int durable) {
     if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) {
         if (errno != EINVAL && errno != ENOSYS) return fs_err(errno);
-        if (plat_fs_kind(to) != PLAT_FS_MISSING) return PLAT_FS_EXISTS;
+        if (plat_fs_kind(to) != PLAT_FS_MISSING) return fs_err(EEXIST);
         if (rename(from, to)) return fs_err(errno);
     }
     if (durable) {
@@ -1321,6 +1321,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
     return PLAT_FS_OK;
 }
 
+static PlatFile *fs_opened(int fd, int *err) {
+    if (fd >= 0) return (PlatFile *)(intptr_t)(fd + 1);
+    int e = fs_err(errno);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
+}
+
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
     struct stat st;
     int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
@@ -1328,14 +1335,12 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
         close(fd);
         fd = -1, errno = ENOENT;
     }
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 PlatFile *plat_fs_create(const char *path, int *err) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && err) *err = fs_err(errno);
-    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+    return fs_opened(fd, err);
 }
 
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {

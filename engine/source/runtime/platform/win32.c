@@ -1262,19 +1262,19 @@ int plat_fs_kind(const char *path) {
 
 int plat_fs_mkdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateDirectoryW(w, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_rmdir(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return RemoveDirectoryW(w) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_unlink(const char *path) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(path, w, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
         SetFileAttributesW(w, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
@@ -1283,13 +1283,13 @@ int plat_fs_unlink(const char *path) {
 
 int plat_fs_rename(const char *from, const char *to, int durable) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(from, a, WPATH) || !widen(to, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return MoveFileExW(a, b, durable ? MOVEFILE_WRITE_THROUGH : 0) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
 int plat_fs_link(const char *existing, const char *path) {
     wchar_t a[WPATH], b[WPATH];
-    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(existing, a, WPATH) || !widen(path, b, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     return CreateHardLinkW(b, a, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
@@ -1405,7 +1405,7 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
 
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
     wchar_t wd[WPATH], pat[WPATH + 4];
-    if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    if (!widen(dir, wd, WPATH)) return fs_err(ERROR_FILENAME_EXCED_RANGE);
     swprintf(pat, WPATH + 4, L"%ls\\*", wd);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -1425,16 +1425,13 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
 
 static PlatFile *fs_open(const char *path, DWORD access, DWORD share, DWORD how, int *err) {
     wchar_t w[WPATH];
-    if (!widen(path, w, WPATH)) {
-        if (err) *err = PLAT_FS_ERROR;
-        return NULL;
-    }
-    HANDLE h = CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        if (err) *err = fs_err(GetLastError());
-        return NULL;
-    }
-    return (PlatFile *)h;
+    int ok = widen(path, w, WPATH);
+    HANDLE h = ok ? CreateFileW(w, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL)
+                  : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) return (PlatFile *)h;
+    int e = fs_err(ok ? GetLastError() : ERROR_FILENAME_EXCED_RANGE);   // also without err: plat_fs_why
+    if (err) *err = e;
+    return NULL;
 }
 
 PlatFile *plat_fs_open(const char *path, int write, int *err) {

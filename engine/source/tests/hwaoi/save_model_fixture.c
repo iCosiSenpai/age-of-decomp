@@ -71,7 +71,7 @@ struct PlatFile { int ino, used; };
 
 // ---- threads: one at a time, switched where a real one would wait (and at any disk operation with a seed)
 enum { T_FREE, T_RUN, T_SLEEP, T_WAIT };
-typedef struct { void *fiber; int state; void *on; uint64_t wake; PlatThreadFn fn; void *arg; } Thr;
+typedef struct { void *fiber; int state; void *on; uint64_t wake; PlatThreadFn fn; void *arg; int err; } Thr;   // err: why
 enum { THREADS = 24 };
 
 typedef struct {
@@ -80,7 +80,6 @@ typedef struct {
     int64_t capacity;
     Hold hold[4];
     struct PlatFile file[64];
-    int err;                     // plat_fs_why
     uint64_t ns, ops, die_at;    // die_at: the process ends before that operation; 0 never
     int dead, exited, fatal, closed;   // closed: the game ended as its window does it
     Thr t[THREADS];
@@ -101,7 +100,7 @@ typedef struct {
 static World *W;
 // What the scenarios keep, on the heap like W: every variable of the program goes back at each start (variables_back).
 typedef struct {
-    int bad, checks, found, copy_gen[4];
+    int bad, checks, found, reads[2], copy_gen[4];
     Disk base, killed, ended, before, waiting, copy, old, copies[4], cut[SNAPS];
     char *image;
 #ifndef _WIN32
@@ -274,7 +273,7 @@ static void step(void) {
     settle();
     if (W->rnd && !(rnd() % 8)) schedule();
 }
-static int why(int e) { return W->err = e; }
+static int why(int e) { return W->t[W->cur].err = e; }   // plat_fs_why: this thread's last failure
 static void changed(void) {   // a change of names: in the disk's journal until the next flush, or until that is full
     if (W->nsnap == SNAPS) memmove(W->snap, W->snap + 1, sizeof *W->snap * (size_t)--W->nsnap);
     W->snap[W->nsnap++] = W->now;
@@ -301,11 +300,14 @@ static int add(const char *r, int kind, int ino) {
     exit(3);
 }
 static int new_ino(void) {
-    for (int i = 0; i < INOS; i++)
-        if (W->now.i[i].refs <= 0) {
+    for (int i = 0; i < INOS; i++) {
+        int open = 0;   // a deleted file is there for those who have it open
+        for (int k = 0; k < 64; k++) open |= W->file[k].used && W->file[k].ino == i;
+        if (W->now.i[i].refs <= 0 && !open) {
             W->now.i[i] = (Ino){.refs = 1, .mtime = plat_unix_time_ns() / (1000000000u / PLAT_FILE_TIME_HZ)};
             return i;
         }
+    }
     printf("the disk has no room for another file\n");
     exit(3);
 }
@@ -402,8 +404,9 @@ void plat_fs_sync_dir(const char *path) { (void)path, step(), flushed(); }
 void plat_fs_busy_reason(const char *dir, char *out, size_t cap) { (void)dir, snprintf(out, cap, "%s", ""); }
 int plat_fs_why(char *out, size_t cap) {
     static const char *const text[] = {"ok", "not found", "exists", "not empty", "in use", "input/output error", "disk full"};
-    snprintf(out, cap, "%s", text[W->err]);
-    return W->err;
+    int e = W->t[W->cur].err;
+    snprintf(out, cap, "%s", text[e]);
+    return e;
 }
 int plat_fs_list(const char *dir, int (*cb)(const char *, int, uint64_t, void *), void *ctx) {
     step();
@@ -440,7 +443,8 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
 PlatFile *plat_file_open(const char *path) { return plat_fs_open(path, 0, NULL); }
 PlatFile *plat_fs_create(const char *path, int *err) {
     step();
-    int e = find(rel(path)) >= 0 ? PLAT_FS_EXISTS : !parent_there(rel(path)) ? PLAT_FS_NOT_FOUND : 0;
+    int e = find(rel(path)) >= 0 ? PLAT_FS_EXISTS : !parent_there(rel(path)) ? PLAT_FS_NOT_FOUND
+          : W->capacity - used() < 1 ? PLAT_FS_FULL : 0;   // a full disk has no room for another name either
     if (err) *err = e;
     if (e) return why(e), NULL;
     int ino = new_ino();
@@ -969,6 +973,65 @@ static void refused(void) {
     printf("refused: %d writes of the game the disk refused\n", n);
 }
 
+// The disk refuses the write into a file the last save does not have (a player's first save, or a new slot). There is
+// room again and the game saves: that one is there, or the player knows.
+static void first_session(void *arg) {
+    game_start();
+    W->cow = 1, W->capacity = used() + 3 * SIZE + *(int *)arg;   // the files can be made, writing into them needs room again
+    game_save(1);
+    W->capacity = 1 << 20;
+    K->found = W->told;
+    W->told = 0;
+    pass(5000);
+    game_save(2);
+    pass(5000);
+    K->reads[0] = game_read();
+    fs_save_flush();
+}
+// A write was refused, and two threads look for the save at once, each in its own way: neither may see the other make
+// the working copy anew.
+static void reader(void *arg) {
+    int64_t n = (int64_t)(intptr_t)arg;
+    int type;
+    pass(1);
+    if (n && entry_type(&type, A)) return;   // no save: reads stays -9
+    K->reads[n] = game_read();
+}
+static void together_session(void *arg) {
+    (void)arg;
+    game_start();
+    W->cow = 1, W->capacity = used();
+    game_save(3);
+    W->capacity = 1 << 20, W->cow = 0;
+    plat_thread_spawn(reader, (void *)0, "a", 0);
+    plat_thread_spawn(reader, (void *)1, "b", 0);
+    pass(20000);
+}
+static void torn(int seeds) {
+    for (int left = 0; left < SIZE; left += 13) {
+        blank();
+        run(first_session, &left, 0);
+        W->cow = 0, W->capacity = 1 << 20;
+        EXPECT(!W->fatal && K->found && K->reads[0] == 2, "the first save's write was refused (told %d): saved again, the game reads "
+               "%d (%s)", K->found, K->reads[0], W->fatal_text);
+        int v = look();
+        EXPECT(v == 2, "the first save's write was refused, then saved again: the next start finds %d", v);
+    }
+    int ends = 0;
+    for (int seed = 1; seed <= seeds; seed++) {
+        blank(), saves(1, 2);
+        W->rnd = (unsigned)(seed * 7919) | 1, W->ok_gen = 2, K->reads[0] = K->reads[1] = -9;
+        run(together_session, NULL, 0);
+        ends += W->fatal;
+        EXPECT(!W->fatal && K->reads[0] == 2 && K->reads[1] == 2, "seed %d: two threads look for the save after a refused write: "
+               "they read %d and %d (%s)", seed, K->reads[0], K->reads[1], W->fatal_text);
+        W->rnd = 0;
+        int v = look();
+        EXPECT(v == 2, "seed %d: the next start finds %d", seed, v);
+    }
+    printf("torn: %d sessions with two threads after a refused write, %d ended by it\n", seeds, ends);
+}
+
 // 4. The window is closed, or the game killed, while it goes on saving, on a disk that is full now and then: its threads
 // run until the process has ended, some time after fs_save_flush (the pipeline cache is written there).
 static void saver(void *arg) {
@@ -1160,6 +1223,44 @@ static int in_save(const Disk *d) {
     return 0;
 }
 
+// A save that failed is at the next start the newest save where it is, a program holds a file in it; the save made on it
+// fails too. Each start ends anywhere.
+static void chain_session(void *arg) {
+    game_start();
+    K->found = game_read();
+    W->capacity = used() + 2;   // room for a note, not for a copy
+    game_save(*(int *)arg);
+    pass(10000);
+    plat_exit(9);
+}
+static void chain(void) {
+    int n = 0;
+    for (int kind = HOLD_READ; kind <= HOLD_KEEP; kind++) {
+        blank(), saves(1, 1);
+        for (int g = 2; g <= 4; g++) {
+            run(chain_session, &g, 0);
+            EXPECT(K->found == g - 1 && !W->fatal, "failed saves on each other: the start before save %d finds %d", g, K->found);
+            W->capacity = 1 << 20, W->ns += 60000000000ull;
+            W->hold[0] = (Hold){.prefix = "save-tx/work", .kind = kind, .until = UINT64_MAX};
+        }
+        K->base = W->now;
+        for (int held = 0; held < 2; held++)
+            for (uint64_t k = 1;; k++, n++) {   // the next start ends before any operation, then one that does not
+                W->now = K->base, flushed(), W->capacity = 1 << 20;
+                if (!held) unplug_all();
+                else W->hold[0] = (Hold){.prefix = "save-tx/work", .kind = kind, .until = UINT64_MAX};
+                int more = run(start_and_read, NULL, k);
+                int v = look();
+                EXPECT(v == 4, "failed saves on each other, still held %d, a start ended before operation %llu: save %d, not 4",
+                       held, (unsigned long long)k, v);
+                unplug_all();
+                EXPECT((v = look()) == 4, "and let go: save %d", v);
+                if (!more) break;
+            }
+    }
+    printf("chain: %d ends of a start with two saves that failed on each other\n", n);
+}
+
 // 7. Anything after anything: seeds of random sessions, with threads switched at random operations.
 static void random_session(void *arg) {
     int *g = arg;
@@ -1273,6 +1374,8 @@ int main(int argc, char **argv) {
     SCENARIO("holds", holds());
     SCENARIO("full", full());
     SCENARIO("full", refused());
+    SCENARIO("torn", torn(seeds));
+    SCENARIO("chain", chain());
     SCENARIO("copies", restores());
     SCENARIO("closing", closing(seeds));
     SCENARIO("leftovers", leftovers());
