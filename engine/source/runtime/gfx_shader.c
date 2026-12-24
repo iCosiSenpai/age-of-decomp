@@ -149,6 +149,8 @@ static struct {
     int outage;                                            // times in a row that no translator answered, 0: they do
     Svc *trier;                                            // in an outage: whose child may be started
     uint64_t again_ms, since_ms;                           // in an outage: not before then; when it began
+    uint64_t ended_ms;                                     // in an outage: nor before then with a program that has ended a
+    int ended;                                             // translator; trials that such programs ended again
     int row;                                               // programs in a row that translators ended on
     uint64_t started, lost, answers;                       // gfx_shader_translator
     char why[700];
@@ -569,16 +571,17 @@ static int svc_spares(void) {                              // caller holds S.loc
     return n;
 }
 
-// Whether a request may reach a translator now: there is no outage, or the time to try one again came after_ms ago.
-static int svc_reachable(uint32_t after_ms) {
-    return !__atomic_load_n(&S.outage, __ATOMIC_ACQUIRE) || (!__atomic_load_n(&S.trier, __ATOMIC_RELAXED) &&
-           plat_now_ms() >= __atomic_load_n(&S.again_ms, __ATOMIC_RELAXED) + after_ms);
+// Whether a request may reach a translator now: there is no outage, or the time to try one again has come. ended: for a
+// program that has ended a translator.
+static int svc_reachable(int ended) {
+    return !__atomic_load_n(&S.outage, __ATOMIC_ACQUIRE) || (!__atomic_load_n(&S.trier, __ATOMIC_ACQUIRE) &&
+           plat_now_ms() >= __atomic_load_n(ended ? &S.ended_ms : &S.again_ms, __ATOMIC_RELAXED));
 }
 
 // A child for one request: an idle running one, else a new slot while fewer than S.limit are in use, else waits. In an
 // outage one background thread at a time gets a new slot, when the pause is over; the others wait for a child that is at
-// work, and get NULL when there is none, as a thread the picture waits for does at once.
-static Svc *svc_get(void) {
+// work, and get NULL when there is none, as a thread the picture waits for does at once. ended: svc_reachable.
+static Svc *svc_get(int ended) {
     plat_mutex_lock(&S.lock);
     if (!S.limit) S.limit = svc_runtime_limit();
     Svc *v;
@@ -596,7 +599,7 @@ static Svc *svc_get(void) {
         }
         if (!v && empty && svc_used() < S.limit + (t_background ? svc_spares() : SVC_SPARE + S.warming)) {
             if (!S.outage) v = empty;
-            else if (t_background && svc_reachable(0)) __atomic_store_n(&S.trier, v = empty, __ATOMIC_RELAXED);
+            else if (t_background && svc_reachable(ended)) __atomic_store_n(&S.trier, v = empty, __ATOMIC_RELAXED);
         }
         if (v || (S.outage && !(runs && t_background))) break;
         plat_cond_wait(&S.freed, &S.lock);
@@ -749,8 +752,10 @@ static int svc_down(Svc *v) {
     plat_mutex_lock(&S.lock);
     int n = !S.outage || S.trier == v ? S.outage + 1 : 0;
     if (n) {
-        if (n == 1) S.since_ms = plat_now_ms();
-        __atomic_store_n(&S.again_ms, plat_now_ms() + pause_after(n), __ATOMIC_RELAXED);
+        uint64_t now = plat_now_ms(), again = now + pause_after(n);
+        if (n == 1) S.since_ms = now, S.ended = 0;
+        __atomic_store_n(&S.again_ms, again, __ATOMIC_RELAXED);
+        __atomic_store_n(&S.ended_ms, again + pause_ms[0] / 5, __ATOMIC_RELAXED);
         __atomic_store_n(&S.trier, NULL, __ATOMIC_RELAXED);
         __atomic_store_n(&S.outage, n, __ATOMIC_RELEASE);
         snprintf(S.why, sizeof S.why, "%s", v->why);
@@ -761,6 +766,17 @@ static int svc_down(Svc *v) {
         rt_log("gfx_shader: the shader translator gives no answer (%d): %s. It is started again in %g s; until then no new "
                "shader is made, and what needs one is not drawn", n, v->why, pause_after(n) / 1000.0);
     return ASK_NONE;
+}
+
+// The program of v's trial has ended a translator before and has ended this one, which had answered: nothing new about the
+// translator. The next trial is any other program's at once, and such a one's only after a pause that grows as an
+// outage's does. As an outage's own (up to 2026-12-24) it kept every new shader waiting for up to a minute, again and
+// again, in a scene that lacks only the shaders of such programs.
+static void svc_trial_told_nothing(void) {                 // caller holds S.lock
+    uint64_t now = plat_now_ms();
+    __atomic_store_n(&S.again_ms, now, __ATOMIC_RELAXED);
+    __atomic_store_n(&S.ended_ms, now + pause_after(S.outage + ++S.ended), __ATOMIC_RELAXED);
+    __atomic_store_n(&S.trier, NULL, __ATOMIC_RELEASE);
 }
 
 // One request on v's child, or on a new one when that gives no answer. ASK_NONE, ASK_ENDED: v->why says why. again: the
@@ -788,9 +804,10 @@ static int svc_ask(Svc *v, const char *line, const char *key, int again, char *r
     // A trial that comes here has not closed the outage: its new process answered, but the row stood. When a translator that
     // still ran has ended the row meanwhile, nothing is left of the outage; without this the trial would never end.
     plat_mutex_lock(&S.lock);
-    int down = (S.row += !again) >= ROW;
+    int down = (S.row += !again) >= ROW, told = !again || S.trier != v;
+    if (down && !told) svc_trial_told_nothing();
     svc_unlock(!down && S.trier == v);
-    if (down) svc_down(v);
+    if (down && told) svc_down(v);
     return ASK_ENDED;
 }
 
@@ -800,7 +817,7 @@ static void trial_begins(const uint8_t key[32], const uint8_t id[32]);
 // why. The caller has given up its virtual core (kern_core_away): the wait for a child and the translation are host time.
 static int svc_request(const char *line, const char *hex, const uint8_t key[32], const uint8_t id[32], int again, char *reply,
                        size_t reply_size) {
-    Svc *v = svc_get();
+    Svc *v = svc_get(again);
     if (!v) return ASK_NONE;
     if (__atomic_load_n(&S.trier, __ATOMIC_RELAXED) == v) trial_begins(key, id);
     int got = svc_ask(v, line, hex, again, reply, reply_size);
@@ -1909,7 +1926,7 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
 // Raw line exchange for the probe: one line to the service, its reply in `reply`. Starts the service if needed.
 int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size) {
     int away = kern_core_away();
-    Svc *v = svc_get();
+    Svc *v = svc_get(0);
     int ok = v && child_exchange(v, line, NULL, answer_ms, reply, reply_size);
     if (v && !ok) child_lost(v);
     if (v) svc_put(v);
@@ -2780,11 +2797,11 @@ static XWait **wait_slot(const uint8_t key[32]) {
 }
 
 // Whether a shader that failed is to be asked for again now. In an outage one that has ended a translator itself leaves
-// the others a second to be the one that is tried: it may come first in every picture, and an outage that such programs
-// began (ROW) would last until all of them are given up. Caller holds X.lock.
+// the others a second to be the one that is tried: it may come first in every picture, and its trial ends no outage that
+// such programs began (ROW; svc_trial_told_nothing). Caller holds X.lock.
 static int wait_due(const XWait *w) {
     if (w->failed == LOST || (w->failed == LOST_FOR_NOW && plat_now_ms() < w->again_ms)) return 0;
-    return svc_reachable(w->ended ? pause_ms[0] / 5 : 0);
+    return svc_reachable(w->ended);
 }
 
 // Whether it failed in an outage that is over: nothing is known against it, and its first draw or dispatch may wait for it

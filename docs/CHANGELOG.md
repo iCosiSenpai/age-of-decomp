@@ -21,6 +21,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 - When the program that translates the shaders stops, hangs or is blocked for a while, the game tries again by itself and
   what was missing appears. Before, it stayed missing until the next start, and on Linux the game could close without a
   word.
+- On Windows, a game closed at the very moment it started that program no longer leaves it behind, asleep for good.
 
   Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens. Whether one of
   these was the cause on their PCs is still open: if yours stays black, the log now says why.

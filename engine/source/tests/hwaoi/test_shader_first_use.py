@@ -373,10 +373,10 @@ static void ready(const char *keys) {
     for (int i = 0; i < MAX_SVC; i++) CHECK(!S.s[i].spare || S.s[i].child);
     CHECK(svc_spares() == 1);
     t_background = 1;
-    Svc *own = svc_get();
+    Svc *own = svc_get(0);
     CHECK(own && !own->spare);
     t_background = 0;
-    Svc *waiting = svc_get();
+    Svc *waiting = svc_get(0);
     CHECK(waiting && waiting->spare && n_kids == 2);
     svc_put(own), svc_put(waiting);
     gfx_shader_record_flush(1);
