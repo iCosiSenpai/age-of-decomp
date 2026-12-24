@@ -233,6 +233,7 @@ int main(int argc, char **argv) {
         if (!strcmp(mode, "turn-cut") && i == 20) yaw += 90;            // the reverse shot
         if (!strcmp(mode, "step-cut") && i == 20) x += 2500;            // elsewhere, looking the same way
         if (!strcmp(mode, "zoom-cut") && i >= 20) fov = 20;             // the close-up
+        if (!strcmp(mode, "attack-zoom") && i >= 20) fov = i == 20 ? 34 : i == 21 ? 28 : 23.5;   // 1.22 times a scene
         if (!strcmp(mode, "gap") && i == 20) {                          // a movie or a loading screen: presents, no scene
             for (int k = 0; k < 300; k++) vk_temporal_present();
             x += 150, yaw += 5;
@@ -281,6 +282,11 @@ class TemporalHistoryTests(unittest.TestCase):
                 self.assertEqual(len(got), n)
                 self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [], self.log[-3:])
                 self.assertTrue(all(m for s, (_, m) in got.items() if s > 1))
+
+    def test_an_attacks_fast_zoom_keeps_its_history(self):
+        """Seen in the training field: a special attack's close-up goes up to 1.22 times a scene, some scenes in a row."""
+        got = self.scenes("attack-zoom")
+        self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [], self.log[-3:])
 
     def test_a_cut_starts_a_new_history(self):
         for mode in ("cut", "turn-cut", "zoom-cut", "step-cut"):

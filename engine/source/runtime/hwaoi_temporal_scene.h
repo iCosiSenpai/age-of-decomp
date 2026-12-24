@@ -51,12 +51,13 @@ static inline int hwaoi_view(const double vp[16], const float pos[3], HwaoiView 
 // - move: it follows the hero's lunge in an attack at up to 43,300 units a second (481 in one scene at 90 FPS). Turning
 //   around him, 783 units away, it makes 8,200 at most. So 2,167 units a scene at 30 FPS. The cuts inside those battles
 //   were 334 to 665 units: one as short as that, which neither turns nor zooms, is not told from a lunge.
-// - zoom: an estimate, no battle was measured for it.
+// - zoom: a special attack's close-up goes up to 1.22 times a scene, two scenes in a row (training field, 2026-12-24: with
+//   an estimate of 1.15 it lost its history there).
 // A scene counts as 1/30 s at least (at a higher rate the replay's own timing is too uneven to go by), and as 1/10 s at
 // most. TEMPORAL_LOG=1 says each new history with its reason, and how near to the limits the camera came.
 #define HWAOI_CUT_TURN 900.0        // degrees a second
 #define HWAOI_CUT_MOVE 65000.0      // units a second
-#define HWAOI_CUT_ZOOM 1.15         // times the last field of view, or its inverse
+#define HWAOI_CUT_ZOOM 1.8          // times the last field of view, or its inverse
 #define HWAOI_CUT_MIN_S (1 / 30.0)
 #define HWAOI_CUT_MAX_S (1 / 10.0)
 // Presents without a scene (a film, a loading screen, a menu of its own) after which the last picture is old. One or two
