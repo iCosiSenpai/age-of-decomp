@@ -3540,6 +3540,12 @@ static const char *whole_crowded(void) {
     if (!vram && !commit) return tight = 0, NULL;
     if (++tight < WHOLE_ASKS) return NULL;
     tight = 0;
+#ifdef _WIN32
+    // mirror_commit_room counts what the page files can still grow by when it makes the mirror, this does not: a PC may
+    // make one, copy 5 GB into it and give it back a second later. These numbers tell which of the two is right there.
+    if (!vram) rt_log("mem: %.0f of %.0f MiB of the system's commit are in use, and its page files can grow by %.0f MiB more",
+                      commit_used, commit_limit, plat_commit_growth_mb());
+#endif
     return vram ? "the VRAM budget is used up" : "the system's commit is nearly used up";
 }
 
