@@ -18,6 +18,7 @@
 #include "color_grade_spv.h"
 #include "color_presets.h"
 #include "host.h"
+#include "vk_present_retry.h"
 
 #define SLOTS 8
 
@@ -85,12 +86,13 @@ static void free_image(VkCtx *c) {
     C.view = VK_NULL_HANDLE, C.img = VK_NULL_HANDLE, C.w = C.h = 0;
 }
 
-static int ensure_image(VkCtx *c, uint32_t w, uint32_t h) {
-    if (C.img && C.w == w && C.h == h) return 1;
-    // another crop size (a resolution change): earlier presents may still read the old image
-    vk_queue_lock();
-    vk_device_idle(c->device);
-    vk_queue_unlock();
+static int make_image(VkCtx *c, uint32_t w, uint32_t h) {
+    if (C.img) {   // another crop size (a resolution change): earlier presents may still read the old image
+        vk_queue_lock();
+        VkResult idle = vk_device_idle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;
+    }
     free_image(c);
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
@@ -111,6 +113,11 @@ static int ensure_image(VkCtx *c, uint32_t w, uint32_t h) {
     }
     C.w = w, C.h = h;
     return 1;
+}
+static int ensure_image(VkCtx *c, uint32_t w, uint32_t h) {
+    static PresentRetry retry;
+    if (C.img && C.w == w && C.h == h) return 1;
+    return !present_waits(&retry) && present_tried(&retry, "the colour adjustment", make_image(c, w, h));
 }
 
 // The four values, re-read when the settings change: a named profile's from color_presets.h (the launcher and
