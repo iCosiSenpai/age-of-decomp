@@ -79,7 +79,7 @@ static inline float hwaoi_display_cull_scale(const unsigned out[2]) {
 
 // The scene for the temporal upscaler (HWAOI_TEMPORAL=fsr, HWAOI_FSR_QUALITY): the output divided by 1.5 (quality),
 // 1.7 (balanced) or 2 (performance) on each side, rounded to even sizes (1920x1080: 1280x720, 1130x636, 960x540).
-// Smaller than the output, so the presets' texture pool plan covers it.
+// Smaller than the output, so the application memory reserved for the output's texture pool plan covers its own.
 static inline int hwaoi_display_fsr_scene(const unsigned out[2], const char *quality, unsigned scene[2]) {
     unsigned tenths = !quality ? 0 : !strcmp(quality, "quality") ? 15 : !strcmp(quality, "balanced") ? 17
                     : !strcmp(quality, "performance") ? 20 : 0;
@@ -91,8 +91,9 @@ static inline int hwaoi_display_fsr_scene(const unsigned out[2], const char *qua
 // Keep the original pool through 1080p and grow it for larger presets.
 // Reserve matching application memory for any increase in pool capacity.
 // The diagnostic override can set the capacity without changing game files.
-static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigned window[2], const char *override,
-                                          uint64_t *child, uint64_t *parent, uint64_t *application_extra) {
+static inline int hwaoi_display_pool_plan(const unsigned out[2], const unsigned scene[2], const unsigned window[2],
+                                          const char *override, uint64_t *child, uint64_t *parent,
+                                          uint64_t *application_extra) {
     // The render targets scale with the scene's pixel count: 838 MiB more per extra 1080p worth of pixels (3840x2160 is
     // 3 extra: 7169 MiB; 5632 MiB failed loading a stage and 6144 MiB was full after 15-20 minutes, when a movie's
     // 2 MiB surface found 1 MiB free in 27 blocks). The pool is address space until used (resident memory does not
@@ -104,6 +105,15 @@ static inline int hwaoi_display_pool_plan(const unsigned scene[2], const unsigne
     uint64_t px = (uint64_t)scene[0] * scene[1], base_px = UINT64_C(1920) * 1080;
     uint64_t bytes = HWAOI_TEXTURE_POOL_BASE;
     if (px > base_px) bytes += ((UINT64_C(838) * (px - base_px)) / base_px) << 20;
+    // Age of Decomp: that is with the scene as large as the output. A quarter of it belongs to the output (in a frame dump
+    // of 0.4.1, 1706x960 to 2560x1440, the scene's targets take 51 bytes a pixel and the output's 16), and stays as
+    // large when DLSS or FSR draws the scene smaller: 4K with Performance got the pool of 1080p. Less than 64 MiB more
+    // (1440p with Quality: 31) is left alone, as that has been played on the game's own pool.
+    double part = 0.75 * ((double)px / base_px - 1) + 0.25 * ((double)out[0] * out[1] / base_px - 1);
+    if (part > 0) {
+        uint64_t both = HWAOI_TEXTURE_POOL_BASE + ((uint64_t)(838 * part) << 20);
+        if (both > bytes + (UINT64_C(64) << 20)) bytes = both;
+    }
     uint64_t window_px = window ? (uint64_t)window[0] * window[1] : 0, game_window_px = UINT64_C(3840) * 2160;
     if (window_px > game_window_px) bytes += ((window_px - game_window_px) * 3 * 4 + 0xfffff) & ~UINT64_C(0xfffff);
     if (bytes > (UINT64_C(8704) << 20)) bytes = UINT64_C(8704) << 20;

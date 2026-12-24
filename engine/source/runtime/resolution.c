@@ -158,7 +158,7 @@ uint64_t res_heap_extra_bytes(void) {
         if (!hwaoi_display_dimensions(output_setting(), cfg_get("TOTK_SCENE_RES"), out, scene))
             rt_fatal("resolution: invalid HWAoI native output/diagnostic scene preset");
         hwaoi_display_window(out, window);
-        if (!hwaoi_display_pool_plan(scene, window, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
+        if (!hwaoi_display_pool_plan(out, scene, window, cfg_get("TOTK_DISPLAY_POOL_TEST"), &child, &parent, &extra))
             rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..8704");
         return extra;
     }
@@ -361,8 +361,8 @@ void res_init(void) {
                 rt_fatal("resolution: HWAoI OUTPUT_RES=%s unsupported; choose auto, 1280x720, 1920x1080, 2560x1440, "
                          "3840x2160, 2560x1080, 3440x1440, 3840x1600, 5120x2160 or 5120x1440", value);
             // Temporal upscaling: the scene below the output by HWAOI_FSR_QUALITY, scaled back by FSR in place of the
-            // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The pool plan stays the output's
-            // (res_heap_extra_bytes), which a smaller scene never exceeds.
+            // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The application memory stays the output's
+            // plan (res_heap_extra_bytes), which a smaller scene's texture pool never exceeds.
             const char *quality = cfg_value("TOTK_FSR_QUALITY");
             // DLSS Super Resolution takes the same place with the same ratios (vk_dlss.c). Without its files the scene
             // stays at the output size; on a card that turns out not to run DLSS the game's own upscale takes over.
@@ -414,7 +414,7 @@ void res_init(void) {
             memcpy(page + 0x90, &window_dimensions, sizeof window_dimensions);
             uint64_t texture_pool, texture_parent, application_extra;
             const char *pool_test = cfg_get("TOTK_DISPLAY_POOL_TEST");
-            if (!hwaoi_display_pool_plan(scene, window, pool_test, &texture_pool, &texture_parent, &application_extra))
+            if (!hwaoi_display_pool_plan(size, scene, window, pool_test, &texture_pool, &texture_parent, &application_extra))
                 rt_fatal("resolution: DISPLAY_POOL_TEST must be 0, 1 or pool MiB in 4655..8704");
             if (application_extra && mem_layout()->pool < (UINT64_C(9) << 30) + application_extra)
                 rt_fatal("resolution: enlarged native scene requires a larger application pool; remove the APP_POOL override");
