@@ -63,12 +63,12 @@ them the camera came), a rest and another try after a failure (`trouble`; `vk_te
 below the output size log2(scene / output) more LOD bias for the scene's 2D textures (`VK_TEMPORAL_LOD`: the bias of the draw is
 in the keys of both descriptor memos of `vk_exec_draw.c`, and a new memo needs it too; `TOTK_UPSCALE_LOD=<n>` adds n, -1 is what
 NVIDIA and AMD recommend, `none` leaves the bias out; the frame dump prints the bias in use;
-`tests/hwaoi/test_temporal_history.py`, `test_scene_lod_bias.py`); two players' battle, one scene with the first player's picture
-in the upper half and the second's in the lower one: each half its own camera, read at the lighting draw that covers it, motion
-pass and cuts (`vk_temporal.c Eye`, `layout`; `temporal_mv.comp` takes the half's corner), with DLSS a Streamline viewport, history
-and output image each (`VkDlssDispatch.half`), with FSR one history for the picture, from which a half after a cut and whatever
-comes over the border are dropped by a motion out of it; frame generation, which takes one camera a frame, rests (`test_dlss_halves.py`,
-`test_temporal_mv_gpu.py`); NVIDIA DLSS frame generation up to
+`tests/hwaoi/test_temporal_history.py`, `test_scene_lod_bias.py`); two players' battle, a whole scene for each
+in every picture, one after the other, both in the upper half of the same targets (viewport 0 0 1706 480 of 1706x960; the
+grading's scissor then says whose half of the picture a scene goes to, and one EASU scales both together): each has a run of its own,
+camera, motion, last depth, jitter, history, cuts (`vk_temporal.c Run`, `scene_place`), with a Streamline viewport or an FSR
+context each, and the second one's goes when one player is back; frame generation, which takes one camera a frame, rests
+(`test_dlss_players.py`; the log counts the pictures of two players and each one's new histories); NVIDIA DLSS frame generation up to
 6x with Reflex through the same Streamline (`FRAME_GEN=off|2..6`, with or without an upscaler; the swapchain and the
 present are Streamline's then, each game frame has a number for its token, depth and motion vectors come from the
 temporal path, the player's `nvngx_dlssg.dll` is found like the DLSS file or at `TOTK_FRAME_GEN_NGX`; frames are

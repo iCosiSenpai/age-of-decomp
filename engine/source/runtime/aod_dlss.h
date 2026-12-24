@@ -45,10 +45,7 @@ typedef struct {
     // included and no jitter in them. 0: the image is all zeros and Streamline derives the camera's motion itself.
     int mvec_camera;
     uint32_t frame;              // increases by one per evaluated frame
-    // aod_dlss_evaluate, two players: 1 or 2 is a half of the picture with a history of its own, at x, y of color_in,
-    // depth, mvec and bias and w x h large there; color_out holds that half alone. 0: all of the picture.
-    int half;
-    uint32_t x, y, w, h;
+    int view;                    // aod_dlss_evaluate: 0 or 1, each with a DLSS history of its own (two players)
 } AodDlssFrame;
 
 // Before vkCreateInstance. Loads sl.interposer.dll from dir after checking NVIDIA's signature on it and on the
@@ -79,6 +76,8 @@ int aod_dlss_ready(void);        // DLAA / DLSS Super Resolution
 // nearest to their ratio. Streamline binds pipelines and descriptor sets of its own: the caller forgets the state it
 // had bound. 1 = recorded; 0 = nothing was recorded (logged once per reason).
 int aod_dlss_evaluate(VkCommandBuffer cb, const AodDlssFrame *f);
+// Frees a view's DLSS history. The GPU is done with it; the thread that calls aod_dlss_evaluate.
+void aod_dlss_release(int view);
 // Before vkDestroyDevice (the device is idle, the swapchain destroyed).
 void aod_dlss_shutdown(void);
 
