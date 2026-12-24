@@ -113,6 +113,7 @@ static struct {
     uint32_t nocam_run;               // scenes without a camera in a row
     uint32_t unended;                 // lit scenes in a row whose end (the bloom's first draw) was not met
     int presents;                     // presents since the last frame_begin
+    uint32_t scenes, pictures;        // of the stretch views_note counts
 } T;
 
 static int knob(const char *name, int def) {
@@ -246,6 +247,11 @@ static void next_jitter(uint32_t w, uint32_t ow) {
     T.jit_ok = !T.hold && knob("TEMPORAL_JITTER", 1);
 }
 
+// Two players: whether the game draws a scene for each, or both into the halves of one, was never seen in a dump or a
+// log (GitHub #140 has none). There is one history and one last camera here, so each of two scenes starts a new history
+// (camera_cut), and of two halves the second would move with the first one's camera. The log says which it is, once.
+static int views_told;
+
 // A new scene: the depth prepass or a G-buffer pass after the last scene was resolved, or after two presents without
 // FSR (a frame that never reached the FSR point). The present itself is no frame boundary: the replay can record the
 // next frame's scene before this frame's present is handled; and the game draws depth-only and G-buffer-shaped passes
@@ -253,6 +259,12 @@ static void next_jitter(uint32_t w, uint32_t ow) {
 static void frame_begin(void) {
     T.frames++;
     int presents = __atomic_exchange_n(&T.presents, 0, __ATOMIC_RELAXED);
+    T.pictures += (uint32_t)presents;
+    if (++T.scenes == 240) {   // as many scenes as pictures with one view, whenever the presents are handled
+        if (T.scenes * 2 >= T.pictures * 3 && !views_told++)
+            rt_log("temporal: %u scenes in %u pictures (two players?): each starts a new history", T.scenes, T.pictures);
+        T.scenes = T.pictures = 0;
+    }
     if (presents > HWAOI_CUT_PRESENTS && T.prev_ok) {   // a film, a loading screen or a menu of its own lay between
         T.reset = 1, T.prev_ok = 0;
         if (knob("TEMPORAL_LOG", 0))
@@ -910,6 +922,11 @@ int vk_temporal_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
                 T.cam_near = (float)p[2];
                 memcpy(T.cam_pos, v, sizeof T.cam_pos);
                 T.cam_ok = hwaoi_view(T.cam, v, &T.view), T.cam_color = T.color.image;
+                const float *vp = ex->vp[0];
+                if (ex->has_vp && vp[2] > 0 && !views_told &&
+                    (vp[2] * 4 < (float)T.color.width * 3 || fabsf(vp[3]) * 4 < (float)T.color.height * 3))
+                    views_told = 1, rt_log("temporal: the scene's light covers %.0fx%.0f of %ux%u (two players?): one camera moves "
+                                           "both halves", (double)vp[2], (double)fabsf(vp[3]), T.color.width, T.color.height);
                 static uint64_t told[4];
                 for (int i = 0; i < 4 && told[i] != fh; i++)
                     if (!told[i]) {

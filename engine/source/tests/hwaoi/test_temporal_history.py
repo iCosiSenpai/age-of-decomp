@@ -144,6 +144,7 @@ static VkTexImage img_light, img_depth, img_g[2], img_bloom;
 static VkExecTarget target(VkTexImage *i, uintptr_t h, VkFormat f, uint32_t w, uint32_t hh) {
     return (VkExecTarget){.image = (VkImage)h, .format = f, .width = w, .height = hh, .samples = 1, .layers = 1, .img = i};
 }
+static int views = 1, half;   // scenes a picture; and the lighting's viewport covers half of the target
 static void scene(void) {
     static VkExec ex;
     scene_no++, clock_ns += scene_ns, refused = twice = 0;
@@ -161,6 +162,7 @@ static void scene(void) {
     ex.color[0] = ex.color[2], ex.pass_ncolor = 1;                      // the lighting
     vk_temporal_pass(&ex);
     ex.ubo[1][0].size = 0x500;
+    ex.has_vp = 1, ex.vp[0][2] = (float)sw, ex.vp[0][3] = (float)sh / (half ? 2 : 1);
     vk_temporal_draw(&ex, NULL, 6), vk_temporal_draw(&ex, NULL, 300);
     ex.color[0] = target(&img_bloom, 5, FMT_LIGHT, sw / 2, sh / 2), ex.depth = none;       // the bloom's first draw
     vk_temporal_pass(&ex);
@@ -182,6 +184,7 @@ static void scene(void) {
     vk_temporal_pass(&ex);
     printf("DRAWS scene %d %d %d %d %d bias %.3f\n", scene_no, shadow, prepass, gbuffer, vk_temporal_draw(&ex, NULL, 300),
            (double)vk_temporal_lod_bias());
+    if (scene_no % views) return;
     gfx_counters.frames++;
     vk_temporal_present();
 }
@@ -191,6 +194,12 @@ int main(int argc, char **argv) {
     whole_mirrors = getenv("MIRRORS") != NULL, with_fg = getenv("FG") != NULL, with_fsr = getenv("FSR") != NULL;
     if (getenv("SCENE")) sscanf(getenv("SCENE"), "%ux%u", &sw, &sh);
     double turn = 0, fps = 0;
+    half = !strcmp(mode, "halves");
+    if (!strcmp(mode, "players")) {   // two players: a scene each, in turn
+        views = 2;
+        for (int i = 0; i < 300; i++) camera(1000 + i, 300, 0, 10, 41), scene(), camera(9000 + i, 300, 4000, 200, 41), scene();
+        return 0;
+    }
     if (sscanf(mode, "orbit:%lf:%lf", &turn, &fps) == 2) {   // a battle: the camera circles the hero 783 units away, who
         scene_ns = (uint64_t)(1e9 / fps);                    // runs along x, at so many degrees a second
         for (int i = 1; i <= 200; i++) {
@@ -280,6 +289,18 @@ class TemporalHistoryTests(unittest.TestCase):
                 self.assertEqual(got[20], (1, 0), "(reset, motion) of the first scene after the cut")
                 self.assertEqual([s for s, (r, _) in got.items() if r and s > 2], [20])
                 self.assertEqual(sum("a new history" in ln for ln in self.log), 1, self.log)   # TEMPORAL_LOG
+
+    def test_two_views_do_not_take_each_other_s_history_and_are_in_the_log(self):
+        # Two players (GitHub #140): not seen in the game yet. A scene each: neither takes the other's picture or motion.
+        got = self.scenes("players")
+        self.assertEqual(len(got), 600)
+        self.assertEqual({v for s, v in got.items()}, {(1, 0)})
+        self.assertEqual(sum("240 scenes in 120 pictures (two players?)" in ln for ln in self.log), 1, self.log[:6])
+        self.scenes("halves")
+        self.assertEqual(sum("light covers 2560x720 of 2560x1440 (two players?)" in ln for ln in self.log), 1)
+        for mode in ("follow", "refused"):   # one view, 40 scenes and 4000
+            self.scenes(mode)
+            self.assertFalse(any("two players" in ln for ln in self.log), self.log)
 
     def test_a_scene_after_a_movie_starts_a_new_history(self):
         got = self.scenes("gap")
