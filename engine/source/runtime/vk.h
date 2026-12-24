@@ -351,6 +351,7 @@ VkResult vk_mem_refused(VkResult r);
 int vk_mem_refused_here(void);           // 1 when an allocation of this thread was refused since the last call
 int vk_mem_refused_yet(void);            // the same without forgetting it
 int vk_mem_back_wanted(void);            // one was refused and there is a whole mirror to give back
+int vk_mem_crowded(void);                // the VRAM budget or Windows' commit is nearly used up right now (it asks the driver)
 void vk_mem_give_back(const char *why);  // no recorded command may name a mirror, and the GPU must be done with all that did
 int vk_mem_make_room(void);              // not for the thread that records: 1 when the allocation may be tried again
 void vk_exec_draw_buffer_gone(VkBuffer buf);   // vk_exec_draw.c: the buffer is about to be destroyed
@@ -670,8 +671,8 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // GitHub #64's test switches (vk_pipeline.c, chosen in vk_exec_draw.c compute_ready from CS_TEST / CS_TEST_MODE).
 enum { VK_CS_TEST_NOOPT = 1, VK_CS_TEST_RECONVERGE = 2, VK_CS_TEST_SKIP = 4 };
 VkPipeline vk_pipeline_compute_test(const GfxShader *cs, unsigned test, const VkPipeInfo **info);
-// info: what a lookup returned without a pipeline. 1: the driver had no memory for it and it is made again later
-// (vk_pipeline.c pipe_built); when a whole mirror's memory is on its way, the command being replayed runs again with it.
+// info: what a lookup returned without a pipeline. 1: the driver said it had no memory for it and it is made again later
+// (vk_pipeline.c pipe_built); when a whole mirror's memory is on its way for it, the command being replayed runs again.
 int vk_pipeline_no_memory(const VkPipeInfo *info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU

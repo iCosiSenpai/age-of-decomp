@@ -162,6 +162,14 @@ int main(void) {
  PoolRec *small=whole(MiB(100),MiB(45)), *big=whole(MiB(200),MiB(5306));
  CHECK(n_whole==1);
  vk_mem_refused(VK_ERROR_DEVICE_LOST);CHECK(!vk_mem_back_wanted());
+ // nearly used up at this moment (a pipeline's refusal asks): the numbers alone, and nothing is asked for
+ used=MiB(6000);budget=MiB(6256);CHECK(!vk_mem_crowded());budget--;CHECK(vk_mem_crowded());
+ exact=0;CHECK(!vk_mem_crowded());exact=1;budget=0;CHECK(!vk_mem_crowded());budget=MiB(11474);
+#ifdef _WIN32
+ commit_used=57270-1024;CHECK(!vk_mem_crowded());commit_used++;CHECK(vk_mem_crowded());
+ commit_limit=NAN;CHECK(!vk_mem_crowded());commit_limit=-1;CHECK(!vk_mem_crowded());commit_limit=57270;commit_used=20000;
+#endif
+ CHECK(!vk_mem_back_wanted() && !vk_mem_refused_here());
  // the budget falls to what is in use (the player's logs): it goes once that has lasted
  used=MiB(6000);budget=MiB(11474);ask(8);
  budget=used;ask(WHOLE_ASKS-1);budget=MiB(11474);ask(1);budget=used;ask(WHOLE_ASKS-1);
