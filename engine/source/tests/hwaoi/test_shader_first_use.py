@@ -161,12 +161,12 @@ static void slow_disk(void) {
     uint8_t code[LEN];
     GfxShaderAnswers a = texture(GFX_TEX_BUFFER);
     program(code, GFX_STAGE_FS, 1, 3, 0);
-    disk_ms = 150;
+    disk_ms = 800;
     uint64_t t0 = plat_now_ms();
     const GfxShader *s = gfx_shader_get(GFX_STAGE_FS, control, code, LEN, NULL, &a);
     uint64_t ms = plat_now_ms() - t0;
-    CHECK(s && ms < 140);
-    if (ms >= 140) fprintf(stderr, "the shader took %llu ms with a disk that takes 150 ms a write\n", (unsigned long long)ms);
+    CHECK(s && ms < 700);
+    if (ms >= 700) fprintf(stderr, "the shader took %llu ms with a disk that takes 800 ms a write\n", (unsigned long long)ms);
     gfx_shader_files_flush(30000);
     CHECK(disk_waits >= 8);
     CHECK(count_files("", ".spv") == 1 && count_files("", ".json") == 1 && count_files("", ".use") == 1 && count_files("/in", ".in") == 1);

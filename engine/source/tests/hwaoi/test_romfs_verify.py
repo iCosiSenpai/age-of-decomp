@@ -233,7 +233,7 @@ class RomfsVerify(unittest.TestCase):
     def test_loading_does_not_wait_for_the_note_of_what_was_verified(self):
         # Up to 0.4.5 each first open wrote and flushed the file on the thread that loads.
         names = ["movie.bin", "raw.bin", "z.bin", "zz.bin"]
-        done = self.run_fixture(*names, FIXTURE_STAY="1500")
+        done = self.run_fixture(*names, FIXTURE_STAY="5000")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual(lines.count("writes romfs-verified.bin"), 1, done.stdout)
