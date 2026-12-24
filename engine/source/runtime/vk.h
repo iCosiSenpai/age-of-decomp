@@ -275,7 +275,8 @@ void vk_mem_bound_note(void *pool, uint64_t offset, uint64_t bytes);
     do { if ((rt_trace & RT_TRACE_MEM) && (sp).pool) vk_mem_bound_note((sp).pool, (sp).offset, (n)); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
+// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection, or at a submission's start once an
+// integrated GPU's driver has not taken a pool (vk_mem_mirror_begin). The replay (submitting thread
 // under vk_sync_submit's lock) calls:
 // - VK_MEM_USE at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the pool's
 //   mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its buffer.
@@ -303,6 +304,9 @@ static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_N
 void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess);
 #define VK_MEM_USE_UNSIZED(sp, guess) do { if (vk_mirror_on && (sp).pool) vk_mem_use_unsized(&(sp), (guess)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
+// The offset in its pool of a span that has one (sp->pool), whichever of the pool's buffers it is on: the parts of an import
+// (GitHub #94) overlap, so the same bytes have two buffers there.
+uint64_t vk_mem_pool_offset(const VkMemSpan *sp);
 // TOTK_WRITE_CENSUS=1 (write_census.h): the storage binding the next vk_mem_gpu_wrote is for; cbuf -1: none.
 typedef struct { uint64_t origin; int32_t cbuf, handle; } VkMemWriter;
 extern VkMemWriter vk_mem_writer;

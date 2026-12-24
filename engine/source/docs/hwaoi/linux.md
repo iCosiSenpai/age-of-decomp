@@ -17,7 +17,12 @@ Recomp's `tools/make_release_linux.py`.
 The setup step and Play run without a window (`AppRun cli prepare …`, `AppRun --play …` start aod-cli), which is what
 RecompLauncher uses, on a Steam Deck too; only the launcher's own window needs WebKitGTK 4.1 from the system.
 
-- Linux 6.7 or later is faster (userfaultfd write protection with `PAGEMAP_SCAN`); older kernels work.
+- Linux 6.7 or newer, for its write watch (asynchronous userfaultfd write protection with `PAGEMAP_SCAN`): the runtime
+  learns which pages the game wrote and sends only those to the graphics card. With an older kernel, or where
+  userfaultfd is not allowed, the game runs but is slower: the driver imports the game's memory
+  (`VK_EXT_external_memory_host`), because a mirror or a copy of the 4.6 GiB pool would have to be sent whole for every
+  submission, and textures the CPU may have changed are uploaded again each time. The log's `platform: no ...` line says
+  what the kernel refused, and before 6.7 a notice in the picture tells the player.
 - A Vulkan 1.3 driver with `VK_EXT_external_memory_host` (RADV, ANV, NVIDIA).
 
 ## A developer build

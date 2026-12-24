@@ -666,6 +666,8 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 
 // Adapted from LAS Recomp runtime/platform/windows.c:40-63 @ da35b83 (MIT, Copyright (c) 2026 Peiikai): GetWriteWatch
 // with the reset flag.
+int plat_mem_watch(void) { return PLAT_WATCH_ON; }
+
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
     if (!max || !n) return 0;
     ULONG_PTR got = (ULONG_PTR)max;

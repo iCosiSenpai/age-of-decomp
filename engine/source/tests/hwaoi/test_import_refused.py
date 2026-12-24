@@ -8,7 +8,8 @@ driver takes stays an import; one it refuses gives the pool shadow storage (a ho
 logged with its memory type) and turns the shadow bookkeeping on; a shadow one allocation cannot hold is made of
 chunks bound side by side to a sparse buffer, each mapped on its own, with the guest bytes in place; a refused import without room for the shadow, a shadow
 whose mapping is shorter than its buffer, or a range that is not guest memory, leaves the pool without a GPU buffer as before; TOTK_IMPORT_REFUSE_MB refuses a pool of
-that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import.
+that size or more without asking the driver; shadow mode still gives every pool shadow storage without an import. When
+there is no shadow storage either the driver is asked once more, for parts that overlap by little: that is the last way.
 With mirrors on neither has shadow storage at once: the pool waits without any buffer for its first GPU use (GitHub #99,
 test_staged_mirror.py), unless TOTK_STAGED_MIRROR=0.
 A pool larger than the device's largest allocation is imported in parts that overlap by half (GitHub #94), each part
@@ -48,7 +49,8 @@ def source():
     names = ("static VkBufferUsageFlags pool_usage(", "static int memory_type(", "static uint64_t import_limit(",
              "static uint32_t import_layout(", "static uint64_t import_total(", "static uint64_t import_part_end(",
              "static uint64_t host_budget_test(", "static uint64_t import_room(", "static void import_free(",
-             "static int import_range(", "static int import_parts(", "static int import_pool(", "static void destroy_rec(",
+             "static int import_range(", "static int import_parts(", "static int import_memory(", "static int import_pool(",
+             "static int import_last(", "static void destroy_rec(",
              "static uint8_t *shadow_at(", "static void copy_from_wc(", "static void shadow_move(",
              "static int type_uncached(", "static void shadow_placement(",
              "static int shadow_single(", "static uint32_t shadow_room_types(", "static int shadow_chunked(",
@@ -79,8 +81,11 @@ static volatile int64_t import_bytes;
 #define IMPORT_OVERLAP (128ull << 10)   // vk_memory.c's 256 and 768 MiB, at this fixture's size
 #define IMPORT_LEAVES (256ull << 10)
 static void partial_free(VkCtx *c, PoolRec *r) {(void)c;(void)r;CHECK(0);}
-static int shadow_on;
+static int shadow_on, no_watch, mirror_uma, staged_only;
+static void freeze_off(void) {}
 static volatile int32_t shadow_any, n_staged;
+static void limits_log(VkCtx *c) {(void)c;}
+static void pool_way(const PoolRec *r, const char *why) {(void)r;(void)why;}
 int vk_mirror_on;
 static int32_t n_imports, n_import_failures;
 static PFN_vkGetMemoryHostPointerPropertiesEXT p_host_props;

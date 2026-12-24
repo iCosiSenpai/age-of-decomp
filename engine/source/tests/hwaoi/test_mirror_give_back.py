@@ -75,7 +75,8 @@ def source():
     m = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     records = between(m, "enum { POOL_IMPORT = 1", "static void mirror_forget(PoolRec *r);")
-    room = between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
+    room = between(m, "#define WHOLE_LARGE ", "static void pool_way(const PoolRec *r, const char *why) {")
+    room += between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
     back = between(m, "#define WHOLE_LEFT ", "static void mirror_forget(PoolRec *r) {")
     code = "\n".join((room, back, function(m, "static void mirror_forget(PoolRec *r) {")))
     again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
@@ -101,6 +102,7 @@ int vk_mem_vram(uint64_t *u, uint64_t *b, int *e) {*u=used;*b=budget;*e=exact;re
 uint64_t kern_now_ns(void) {return now;}
 static double commit_used = 20000, commit_limit = 57270;
 void plat_commit_info(double *p, double *u, double *l) {*p=1;*u=commit_used;*l=commit_limit;}
+double plat_commit_growth_mb(void) {return 4000;}
 static int recording, hold_ok = 1, hold;
 uint64_t vk_exec_recording_fence(void) {return recording ? 7 : 0;}
 int vk_sync_hold(uint32_t ms) {CHECK(ms && !hold);hold=hold_ok;return hold;}
@@ -167,7 +169,7 @@ int main(void) {
  now+=WHOLE_ASK_NS;const char *why=whole_crowded();CHECK(why && strstr(why,"budget"));
  exact=0;ask(12);exact=1;budget=MiB(11474);ask(1);          // a guess of the budget decides nothing
 #ifdef _WIN32
- commit_used=57270-900;ask(WHOLE_ASKS-1);now+=WHOLE_ASK_NS;why=whole_crowded();CHECK(why && strstr(why,"commit"));
+ commit_used=57270-900;ask(WHOLE_ASKS-1);now+=WHOLE_ASK_NS;why=whole_crowded();CHECK(why && strstr(why,"commit") && strstr(last_log,"56370 of 57270") && strstr(last_log,"by 4000 MiB"));
  commit_used=20000;commit_limit=NAN;ask(12);commit_limit=57270;
 #endif
  // a refused allocation: at once. Views first, then the memory, then the partial mirror, with room of its own
