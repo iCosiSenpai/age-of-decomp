@@ -115,3 +115,29 @@ program loses the device there); GitHub #64's test switches `CS_TEST=<NVN 2 name
 optimiser or with MaximallyReconvergesKHR (`runtime/spirv_reconverge.h`; VK_KHR_shader_maximal_reconvergence is turned on
 only in that mode), or their dispatches left out (`vk_exec_draw.c compute_ready`, `vk_pipeline_compute_test`). Imported from upstream pull requests: #20 (@PrimeWalkerVN, AMD RDNA 3 recorder
 default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Linux client).
+
+## Since the tenth audit (0.4.6)
+
+- **`hwaoi_load_signal`** (`LOAD_SIGNAL=0` turns it off): a task that sets the loading's "finished" word may end before
+  its starter clears that word; the clear now comes first (main+154fd20 / 154fd48, main+1548448 / 1548470).
+- **`hwaoi_wide_menu`** (`WIDE_MENU=0`): what menus show behind themselves on a picture wider than 16:9, the abilities'
+  strip, the shades that end at a 16:9 edge. `ui-canvas-notes.md` has the panes; a new one is a name hash in
+  `resolution.c wide_panes_page`.
+- **Two players** (GitHub #140): `COOP_60` (30 or up to 60 updates) and `COOP_ENEMIES` (the mission's limit for one
+  player), both chosen in main+11b00c0. With COOP_60 the game starts with the rate sets, and `frame_step_players`
+  switches the tick words to 1..2 while two players play. To try it alone: `PLAYER2_DEVICE=keyboard`, the map's left
+  stick click, *Split Screen*.
+- **`menu_notice(head, text, seconds)`** (`ui/menu.h`): two catalogue texts over the game from any thread.
+- **Exit codes**: `rt_fatal_code` before `rt_fatal` (72, the graphics driver stopped), 73 for a second copy on one save
+  folder. Each needs its sentence in the launcher and in `release.py`.
+- **Saves** (`fs_host.c`): a finished save waits in `save-tx/ready-<n>` with `ready-<n>.txt`, the SHA-256 of itself and of
+  the save it replaces; one that cannot be put in place is tried again and told. `rt_fatal` and the crash handler wait up
+  to 20 s for a running one. `test_save_commits.py` runs the file on a disk in memory: change nothing there without it.
+- **The gamepads' thread** (`input.c pad_main`): every SDL gamepad call is made there; everybody else reads its last
+  state and leaves rumble and lights for it. Nothing else may call SDL's gamepad functions.
+- **The shader translator's outages** (`gfx_shader.c`): a translator that dies or does not answer is tried again after 5,
+  15 and 60 s, one process at a time; what was asked for meanwhile comes back by itself. Its exit code and stderr are in
+  the log. `black_picture.h` decides when a picture counts as black and why; `vk_backend.c` asks it every 5 s.
+- **The hang report** watches from the start on: `HANG_SECONDS` for a picture, nine times that for one step of the start
+  (`rt_boot_step` names it).
+- **`plat_timer_1ms`** refuses Windows 11's throttling of a process without a visible window.
