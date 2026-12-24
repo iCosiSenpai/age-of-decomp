@@ -45,6 +45,10 @@ typedef struct {
     // included and no jitter in them. 0: the image is all zeros and Streamline derives the camera's motion itself.
     int mvec_camera;
     uint32_t frame;              // increases by one per evaluated frame
+    // aod_dlss_evaluate, two players: 1 or 2 is a half of the picture with a history of its own, at x, y of color_in,
+    // depth, mvec and bias and w x h large there; color_out holds that half alone. 0: all of the picture.
+    int half;
+    uint32_t x, y, w, h;
 } AodDlssFrame;
 
 // Before vkCreateInstance. Loads sl.interposer.dll from dir after checking NVIDIA's signature on it and on the
