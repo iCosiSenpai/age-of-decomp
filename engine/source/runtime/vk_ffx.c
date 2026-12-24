@@ -244,6 +244,8 @@ int vk_ffx_available(void) { return vk_ffx_wanted() && F.available; }
 
 const char *vk_ffx_version(void) { return F.version; }
 
+int vk_ffx_takes_reactive(void) { return !strncmp(F.version, "FSR 3.", 6); }
+
 
 // Messages from the upscaler (errors and warnings), in UTF-16; into the log as UTF-8.
 static void on_message(uint32_t type, const wchar_t *msg) {
@@ -359,6 +361,7 @@ int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.depth = resource(&d->depth, FFX_API_RESOURCE_USAGE_DEPTHTARGET, FFX_IN_STATE);
     u.motionVectors = resource(&d->mv, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.reactive = resource(&d->reactive, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
+    u.transparencyAndComposition = resource(&d->composition, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.output = resource(&d->out, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     u.jitterOffset = (struct FfxApiFloatCoords2D){d->jx * F.jitter_sign, d->jy * F.jitter_sign};
     u.motionVectorScale = (struct FfxApiFloatCoords2D){1.0f, 1.0f};

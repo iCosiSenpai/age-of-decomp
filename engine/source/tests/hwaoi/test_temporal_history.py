@@ -29,12 +29,14 @@ FIXTURE = r'''
 #include <stdarg.h>
 #include "vk_temporal.c"
 
-static int scene_no, images, refuse_at = -1, refuse_n, refuse_from = 4, eval_fail_at = -1, eval_fail_n, eval_fail_of, with_fsr, with_fg;
+static int tell;   // what each scene gets, a line each
+static int name(VkImage i);
+static int r8, scene_no, images, refuse_at = -1, refuse_n, refuse_from = 4, eval_fail_at = -1, eval_fail_n, eval_fail_of, with_fsr, with_fg;
 static int whole_mirrors, refused, twice;   // memory the replay can give back: the refused draw comes once more (vk_exec.c)
 static uint64_t clock_ns = 1000000000ull, scene_ns = 16666667, handles = 1000;
 void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt); printf("LOG "); vprintf(fmt, a); va_end(a); printf("\n"); }
 __attribute__((noreturn)) void rt_fatal(const char *fmt, ...) { printf("FATAL %s\n", fmt); exit(70); }
-int rt_knob(const char *name, const char *def) { return !strcmp(name, "TEMPORAL_LOG") || strcmp(def, "0") != 0; }
+int rt_knob(const char *name, const char *def) { return !strcmp(name, "TEMPORAL_LOG") || (strcmp(def, "0") && !(getenv("PLAIN") && !strcmp(name, "TEMPORAL_REACTIVE"))); }
 const char *cfg_get(const char *k) { return !strcmp(k, "TOTK_UPSCALE_LOD") ? getenv("UPSCALE_LOD") : NULL; }
 const char *cfg_value(const char *k) { return !strcmp(k, "TOTK_TEMPORAL") ? with_fsr ? "fsr" : "dlss" : ""; }
 int cfg_int(const char *k) { (void)k; return 0; }
@@ -47,15 +49,16 @@ VkResult vk_device_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) { (void)fence; fn(arg); }
-VkResult vk_mem_refused(VkResult r) { refused |= r != VK_SUCCESS; return r; }
+VkResult vk_mem_refused(VkResult r) { refused |= r != VK_SUCCESS; if (r != VK_SUCCESS) printf("REFUSAL told\n"); return r; }
 int vk_exec_leave_out(void) { return whole_mirrors && refused && !twice; }
 void rec_drain(void) {}
 static VkImage image_of(VkImageView v);
-static VkImage motion_to, history_from;
+static VkImage motion_to, history_from, bound[10];
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n,
               const VkWriteDescriptorSet *w) {
     (void)fn, (void)cb, (void)bp, (void)l, (void)set;
     for (uint32_t i = 0; i < n; i++) {
+        bound[w[i].dstBinding] = image_of(w[i].pImageInfo->imageView);
         if (w[i].dstBinding == 1) motion_to = image_of(w[i].pImageInfo->imageView);
         if (w[i].dstBinding == 3) history_from = image_of(w[i].pImageInfo->imageView);
     }
@@ -71,8 +74,6 @@ void res_sizes(unsigned out[2], unsigned scene[2]) { out[0] = 2560, out[1] = 144
 #undef vkCmdPipelineBarrier2
 #undef vkCmdPushConstants
 void rc_vkCmdBindPipeline(VkCommandBuffer a, VkPipelineBindPoint b, VkPipeline c) { (void)a, (void)b, (void)c; }
-static int tell;   // two players: what each scene gets, a line each
-static int name(VkImage i);
 void rc_vkCmdBlitImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageBlit *g, VkFilter h) {
     (void)a, (void)c, (void)e, (void)f, (void)h;
     if (tell)
@@ -81,14 +82,23 @@ void rc_vkCmdBlitImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d,
 void rc_vkCmdClearColorImage(VkCommandBuffer a, VkImage b, VkImageLayout c, const VkClearColorValue *d, uint32_t e, const VkImageSubresourceRange *f) {
     (void)a, (void)b, (void)c, (void)d, (void)e, (void)f; }
 void rc_vkCmdCopyImage(VkCommandBuffer a, VkImage b, VkImageLayout c, VkImage d, VkImageLayout e, uint32_t f, const VkImageCopy *g) {
-    (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; }
+    (void)a, (void)c, (void)e, (void)f;
+    if (tell) printf("COPY picture %d image %d row %d to %d %ux%u\n", scene_no, name(b), g->srcOffset.y, name(d), g->extent.width, g->extent.height); }
 // the motion pass's constants, as temporal_mv.comp declares them
 static struct { float r[16], size[2], jitter[2], pjitter[2], history, tolerance; uint32_t chars, drop, expo; } pushed;
+static struct { float size[2], out_size[2], jitter[2]; uint32_t step; int32_t row; } fsr3;   // and those of temporal_reactive.comp
+static uint32_t pushed_n;
 static int player_now;   // whose scene the fixture draws: 1 or 2, 0 with one player
-static VkImage motion_to, history_from;
+static VkImage motion_to, history_from, bound[10];
 void rc_vkCmdDispatch(VkCommandBuffer a, uint32_t x, uint32_t y, uint32_t z) {
     (void)a, (void)z;
     if (!tell) return;
+    if (pushed_n == sizeof fsr3) {
+        printf("STEP%u picture %d size %gx%g to %gx%g groups %ux%u jitter %.4f,%.4f row %d color %d last %d into %d and %d on %d\n", fsr3.step, scene_no,
+               fsr3.size[0], fsr3.size[1], fsr3.out_size[0], fsr3.out_size[1], x, y, fsr3.jitter[0], fsr3.jitter[1], fsr3.row,
+               name(bound[0]), name(bound[1]), name(bound[6]), name(bound[7]), name(bound[8]));
+        return;
+    }
     // the motion it gives a surface 2000 units away in the middle of the picture, as the shader works it out
     float d = 64.0f / 2000 - 64.0f / 210000, c[4];
     for (int k = 0; k < 4; k++) c[k] = d * pushed.r[8 + k] + pushed.r[12 + k];
@@ -99,7 +109,8 @@ void rc_vkCmdDispatch(VkCommandBuffer a, uint32_t x, uint32_t y, uint32_t z) {
 void rc_vkCmdPipelineBarrier2(VkCommandBuffer a, const VkDependencyInfo *d) { (void)a, (void)d; }
 void rc_vkCmdPushConstants(VkCommandBuffer a, VkPipelineLayout l, VkShaderStageFlags s, uint32_t o, uint32_t n, const void *p) {
     (void)a, (void)l, (void)s;
-    memcpy((char *)&pushed + o, p, n < sizeof pushed ? n : sizeof pushed); }
+    if ((pushed_n = n) == sizeof fsr3) memcpy(&fsr3, p, n);
+    else memcpy((char *)&pushed + o, p, n < sizeof pushed ? n : sizeof pushed); }
 #define NEW(T) ((T)(uintptr_t)++handles)
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *i, const VkAllocationCallbacks *a, VkPipeline *o) { (void)d, (void)c, (void)n, (void)i, (void)a; *o = NEW(VkPipeline); return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkDescriptorSetLayout *o) { (void)d, (void)i, (void)a; *o = NEW(VkDescriptorSetLayout); return VK_SUCCESS; }
@@ -109,7 +120,7 @@ static VkImage image_of(VkImageView v) { for (int i = 0; i < 4096; i++) if (made
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice d, const VkImageViewCreateInfo *i, const VkAllocationCallbacks *a, VkImageView *o) {
     static int n;
     (void)d, (void)a;
-    *o = NEW(VkImageView), made[n].v = *o, made[n].i = i->image, n = (n + 1) % 4096;
+    *o = NEW(VkImageView), made[n].v = *o, made[n].i = i->image, n = (n + 1) % 4095;
     return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice d, const VkPipelineLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkPipelineLayout *o) { (void)d, (void)i, (void)a; *o = NEW(VkPipelineLayout); return VK_SUCCESS; }
@@ -119,6 +130,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice d, VkImageView v, const V
 VKAPI_ATTR void VKAPI_CALL vkDestroyShaderModule(VkDevice d, VkShaderModule v, const VkAllocationCallbacks *a) { (void)d, (void)v, (void)a; }
 VkResult vmaCreateImage(VmaAllocator v, const VkImageCreateInfo *i, const VmaAllocationCreateInfo *c, VkImage *img, VmaAllocation *m, VmaAllocationInfo *o) {
     (void)v, (void)i, (void)c, (void)o;
+    if (getenv("REFUSE_R8") && (i->format == VK_FORMAT_R8_UNORM) && ++r8 == atoi(getenv("REFUSE_R8"))) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (refuse_at >= 0 && scene_no >= refuse_at && images >= refuse_from && refuse_n > 0) { refuse_n--; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
     *img = NEW(VkImage), *m = NEW(VmaAllocation), images++;
     return VK_SUCCESS;
@@ -129,13 +141,15 @@ int vk_dlss_available(void) { return 1; }
 const char *vk_dlss_quality(void) { return "native"; }
 int vk_ffx_wanted(void) { return with_fsr; }
 int vk_ffx_available(void) { return with_fsr; }
+int vk_ffx_takes_reactive(void) { return !getenv("FSR4"); }
 const char *vk_ffx_version(void) { return ""; }
 __typeof__(vk_ffx_create) vk_ffx_create;
 __typeof__(vk_ffx_create(0, 0, 0, 0, 0, 0, 0)) vk_ffx_create(uint32_t a, uint32_t b, uint32_t c, uint32_t d, int e, int f, int g) { (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g; static char contexts[256]; static int n; images++; return tell ? (void *)((uintptr_t)contexts + 256 - (uintptr_t)contexts % 256 + (uintptr_t)(++n & 0xff)) : (void *)&images; }
 int vk_ffx_dispatch(void *c, VkCommandBuffer cb, const VkFfxDispatch *d) {
     (void)c, (void)cb;
     printf("FSR scene %d reset %d fov %.2f\n", scene_no, d->reset, d->fov_y * 180 / 3.14159265358979);
-    if (tell) printf("AFTER picture %d %.2f ms\n", scene_no, d->dt_ms);
+    if (tell) printf("AFTER picture %d %.2f ms\nMASKS picture %d reactive %d %ux%u composition %d %ux%u\n", scene_no, d->dt_ms, scene_no, name(d->reactive.image),
+                     d->reactive.width, d->reactive.height, name(d->composition.image), d->composition.width, d->composition.height);
     if (tell) printf("GIVEN picture %d run %d reset %d color %d %ux%u motion %d out %d %ux%u jitter %.4f,%.4f moving 0 looks 0 last 0\n", scene_no,
                      (int)(uintptr_t)c & 0xff, d->reset, name(d->color.image), d->color.width, d->color.height, name(d->mv.image),
                      name(d->out.image), d->out.width, d->out.height, d->jx, d->jy);
@@ -162,9 +176,14 @@ void vk_exec_pass_begin(VkExec *ex) { ex->in_pass = 1; }
 static uint64_t origin;
 uint64_t vk_exec_fragment_origin(const VkExec *ex) { (void)ex; return origin; }
 VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageViewType type, uint32_t aspect, uint32_t level, uint32_t layer, uint32_t layers, int blocks) {
-    (void)img, (void)format, (void)type, (void)aspect, (void)level, (void)layer, (void)layers, (void)blocks; return NEW(VkImageView); }
+    (void)format, (void)type, (void)aspect, (void)level, (void)layer, (void)layers, (void)blocks;
+    VkImageView v = NEW(VkImageView);
+    if (img->image) made[4095].v = v, made[4095].i = img->image;   // the finished picture's, for the step that puts the names back
+    return v; }
 static VkTexImage img_easu[2];   // its input and output, handles 1 and 2 of the compute stage
-const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *has) { (void)p, (void)v, *has = 0; return id == 1 || id == 2 ? &img_easu[id - 1] : NULL; }
+const VkTexImage *vk_texture_by_id(const dpool_ref *p, int id, view_t *v, int *has) {
+    static const VkTexImage exposure = {.image = (VkImage)13, .format = VK_FORMAT_R32_SFLOAT, .width = 4, .height = 1, .depth = 1};
+    return (void)p, (void)v, *has = 0, id == 1 || id == 2 ? &img_easu[id - 1] : id == 3 ? &exposure : NULL; }
 
 // the camera's block: vec4 [11] the position, [12..15] the view-projection (row vectors, reversed Z)
 static float block[20];
@@ -189,7 +208,7 @@ static void camera(double x, double y, double z, double yaw_deg, double fov_deg)
         block[4 + r * 4 + k] = (float)v;
     }
 }
-static VkTexImage img_light, img_depth, img_g[2], img_bloom;
+static VkTexImage img_light = {.image = (VkImage)4}, img_depth, img_g[2], img_bloom, img_done = {.image = (VkImage)11};   // img_done: the tone-mapped picture
 static VkExecTarget target(VkTexImage *i, uintptr_t h, VkFormat f, uint32_t w, uint32_t hh) {
     return (VkExecTarget){.image = (VkImage)h, .format = f, .width = w, .height = hh, .samples = 1, .layers = 1, .img = i};
 }
@@ -200,6 +219,7 @@ VkRect2D vk_exec_scissor(const VkExec *ex) { (void)ex; return scissor; }
 static float blocks[2][20];
 static void two_players(void) {
     static VkExec ex;
+    if (getenv("EXPOSURE")) ex.tex[1][2] = 3;
     uint32_t h = sh / 2;
     scene_no++, clock_ns += scene_ns, refused = twice = 0;
     VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, sw, sh), none = {0}, light = target(&img_light, 4, FMT_LIGHT, sw, sh);
@@ -236,10 +256,10 @@ static void two_players(void) {
             ex.color[0] = target(&img_light, 8, FMT_LIGHT, sw, sh), scissor.offset.y = player_now == 2 ? (int)h : 0;
             vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 3);     // 0108, 0195: the grading, into the player's half
         }
-        ex.color[0] = target(&img_bloom, 6, FMT_T0, sw, sh), ex.depth = target(&img_depth, 9, FMT_DEPTH, 2560, 1440);
+        ex.color[0] = target(&img_done, 11, FMT_T0, sw, sh), ex.depth = target(&img_depth, 9, FMT_DEPTH, 2560, 1440);
         vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 3);         // 0109, 0196: the tone map
         ex.depth = z, ex.vp[0][1] = player_now == 2 ? (float)h : 0, ex.vp[0][3] = (float)h;    // 0114, 0200: markers and names
-        vk_temporal_pass(&ex);
+        for (int again = 0; again < 2; again++) vk_temporal_pass(&ex);  // two passes, 0200 and 0201
         printf("MARKERS picture %d player %d %d\n", scene_no, player_now, vk_temporal_draw(&ex, NULL, 300));
         printf("FEEDS picture %d %d\n", scene_no, vk_temporal_feeds_fg());
     }
@@ -264,6 +284,7 @@ static void two_players(void) {
 static int views = 1;   // scenes a picture
 static void scene(void) {
     static VkExec ex;
+    if (getenv("EXPOSURE")) ex.tex[1][2] = 3;
     scene_no++, clock_ns += scene_ns, refused = twice = 0;
     VkExecTarget z = target(&img_depth, 1, FMT_DEPTH, sw, sh), none = {0};
     ex.depth = target(&img_depth, 9, FMT_DEPTH, 2048, 2048), ex.pass_ncolor = 0;      // a shadow map
@@ -287,13 +308,17 @@ static void scene(void) {
     vk_temporal_draw(&ex, NULL, 3);
     if (vk_exec_leave_out()) twice = 1, vk_temporal_draw(&ex, NULL, 3);
     origin = 0;
-    if (sw < 2560) {   // the game's upscale
+    if (sw < 2560) {   // the tone map, the markers and names in two passes, and the game's upscale
+        ex.color[0] = target(&img_done, 11, FMT_T0, sw, sh), ex.depth = target(&img_depth, 9, FMT_DEPTH, 2560, 1440), ex.pass_ncolor = 1;
+        vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 3), ex.depth = z;
+        vk_temporal_pass(&ex), vk_temporal_draw(&ex, NULL, 300), vk_temporal_pass(&ex);
         static const GfxShaderRes res;
         const VkPipeBinding b[2] = {{.kind = GFX_RES_TEX, .res = &res}, {.kind = GFX_RES_IMG, .res = &res}};
         const VkPipeInfo info = {.n_bindings = 2, .bindings = b};
         const int32_t groups[3] = {160, 90, 1};
-        img_easu[0] = (VkTexImage){.format = VK_FORMAT_R8G8B8A8_SRGB, .width = sw, .height = sh};
-        img_easu[1] = (VkTexImage){.format = VK_FORMAT_R8G8B8A8_SRGB, .width = 2560, .height = 1440};
+        ex.depth = none;
+        img_easu[0] = (VkTexImage){.image = (VkImage)11, .format = VK_FORMAT_R8G8B8A8_SRGB, .width = sw, .height = sh};
+        img_easu[1] = (VkTexImage){.image = (VkImage)12, .format = VK_FORMAT_R8G8B8A8_SRGB, .width = 2560, .height = 1440};
         ex.tex[5][0] = 1, ex.img[5][0] = 2;
         printf("EASU scene %d replaced %d\n", scene_no, vk_temporal_dispatch(&ex, NULL, &info, groups));
     }
@@ -311,6 +336,7 @@ int main(int argc, char **argv) {
     whole_mirrors = getenv("MIRRORS") != NULL, with_fg = getenv("FG") != NULL, with_fsr = getenv("FSR") != NULL;
     if (getenv("SCENE")) sscanf(getenv("SCENE"), "%ux%u", &sw, &sh);
     double turn = 0, fps = 0;
+    tell = getenv("TELL") != NULL;
     if (!strncmp(mode, "split", 5)) {   // a battle of two players, 40 pictures: the cameras turn opposite ways, 0.3 and 0.5 degrees each
         tell = 1;
         if (!strcmp(mode, "split-refused")) refuse_at = 1, refuse_n = 1, refuse_from = 12;   // an image of the second player's
@@ -471,7 +497,11 @@ class TemporalHistoryTests(unittest.TestCase):
                     self.assertEqual((drawn[1], jittered[0]), (jitter, {"13" if w < 2560 else "11"}), (n, player))
                 # smaller: the game's one picture of both, back into the upscaled one; else the lighting target, both in its upper half
                 source, target, row = ("11", "12", player - 1) if w < 2560 else ("4", "4", 0)
-                self.assertIn((source, f"{row * h // 2}-{(row + 1) * h // 2}", color, f"0-{h // 2}", str(w)), blits)
+                taken = (source, f"{row * h // 2}-{(row + 1) * h // 2}", color, f"0-{h // 2}", str(w))
+                if "FSR" in env and w < 2560:   # FSR 3: from the copy of its half without names
+                    copy = re.search(rf"COPY picture {n} image 11 row {row * h // 2} to (\d+) {w}x{h // 2}\n", self.out)
+                    taken = (copy[1], f"0-{h // 2}", *taken[2:])
+                self.assertIn(taken, blits)
                 self.assertIn((out, "0-720", target, f"{row * 720}-{(row + 1) * 720}", "2560"), blits)
             self.assertFalse(set(got[n, 1]["own"]) & set(got[n, 2]["own"]), n)
         self.assertFalse(re.search(r"MARKERS picture \d+ player \d [^0]|SHARPENING", self.out))
@@ -531,13 +561,59 @@ class TemporalHistoryTests(unittest.TestCase):
                 self.assertEqual({n for n, _ in got}, set(range(1, 20)))
                 one = re.findall(r"GIVEN picture (\d+) run \d+ reset (\d) color \d+ (\S+) motion \d+ out \d+ (\S+)", self.out)
                 self.assertEqual([o for o in one if int(o[0]) >= 20], [(str(n), str(int(n == 20)), scene, "2560x1440") for n in range(20, 41)])
-                self.assertEqual(self.end, ("11" if env and scene != "2560x1440" else "10" if env or scene != "2560x1440" else "9", "0"))
+                self.assertEqual(self.end, (str((10 if scene != "2560x1440" else 9) + (5 if env and scene != "2560x1440" else 4 if env else 0)), "0"))
                 if not env:   # what DLSS keeps for the second player goes once the GPU is done with it
                     self.assertEqual(re.findall(r"RELEASE player (\d) in picture (\d+)", self.out), [("2", "20")])
                 got = self.split("split-from-one", SCENE=scene, **env)
                 self.assertEqual({k for k, e in got.items() if e["reset"]}, {(20, 1), (20, 2)})
                 got = self.split("split-film", SCENE=scene, **env)   # one camera for five pictures
                 self.assertEqual({k for k, e in got.items() if e["reset"]}, {(n, p) for n in (1, 25) for p in (1, 2)})
+
+    def test_fsr_3_is_told_what_moves_by_itself_and_gets_no_names(self):
+        """Its two masks, made from the picture it gets and its own last one, and the picture from before names and markers
+        were drawn over it; what they changed is put onto its result. The passes themselves: test_fsr_reactive_gpu.py."""
+        for mode, scene, half in (("follow", "1706x960", 0), ("follow", "2560x1440", 0), ("split", "1706x960", 1), ("split", "2560x1440", 1)):
+            with self.subTest(mode, scene=scene):
+                self.scenes(mode, SCENE=scene, FSR="1", TELL="1", EXPOSURE="1")
+                w, h = map(int, scene.split("x"))
+                small, h, oh = w < 2560, h >> half, 1440 >> half
+                lines = [ln for ln in self.out.splitlines() if re.match(r"(COPY|BLIT|STEP\d|GIVEN|MASKS) picture 9 ", ln)]
+                picture = "\n".join(lines) + "\n"
+                given = re.findall(r"color (\d+) \S+ motion \d+ out (\d+) \S+ jitter (\S+) ", picture)
+                masks = re.findall(rf"MASKS picture 9 reactive (\d+) {w}x{h} composition (\d+) {w}x{h}\n", picture)
+                steps = re.findall(rf"STEP(\d) picture 9 size {w}x{h} to 2560x{oh} groups (\S+) jitter (\S+) row (\d+) color (\d+) last (\d+) into (\d+) and (\d+) on (\d+)\n", picture)
+                self.assertEqual((len(given), len(masks), len(steps)), (1 + half, 1 + half, (1 + half) * (3 if small else 2)), picture)
+                small_groups, big = f"{-(-w // 8)}x{-(-h // 8)}", f"320x{-(-oh // 8)}"
+                for i, ((color, out, jitter), (reactive, composition)) in enumerate(zip(given, masks)):
+                    first, second, *third = steps[i * len(steps) // len(given):(i + 1) * len(steps) // len(given)]
+                    self.assertEqual(first[:6] + second[:6], ("0", small_groups, jitter, "0", color, out, "1", small_groups, jitter, "0", color, out))
+                    self.assertEqual((second[6], second[7]), (reactive, composition))
+                    self.assertNotIn(first[6], (reactive, composition))
+                    if small:   # the picture's own half without names goes in, once a scene, and the names onto the result
+                        plain = re.findall(rf"COPY picture 9 image 11 row {i * h} to (\d+) {w}x{h}\n", picture)
+                        self.assertEqual(len(plain), 1, picture)
+                        self.assertIn(f"BLIT picture 9 image {plain[0]} rows 0-{h} to image {color} ", picture)
+                        self.assertEqual((third[0][:6], third[0][8]), (("2", big, jitter, str(i * h), "11", plain[0]), out))
+                order = [ln.split()[0] for ln in lines if not ln.startswith(("COPY", "BLIT"))]
+                self.assertEqual(order, (["STEP0", "STEP1", "MASKS", "GIVEN"] + ["STEP2"] * small) * (1 + half))
+                self.assertNotRegex(self.out, r"STEP[01] picture 1 ")   # a new history has nothing to be wrong about
+        self.scenes("follow", FSR="1", TELL="1")   # the lighting target without its exposure: no telling how bright it is shown
+        self.assertNotIn("STEP", self.out)
+
+    def test_nothing_else_is_told(self):
+        for env in ({}, {"FG": "1"}, {"FG_ALONE": "1", "FG": "1"}, {"FSR": "1", "FSR4": "1"}, {"FSR": "1", "PLAIN": "1"}):
+            for mode in ("follow", "split"):
+                with self.subTest(mode, **env):
+                    self.scenes(mode, SCENE="1706x960", TELL="1", EXPOSURE="1", **env)
+                    self.assertNotRegex(self.out, r"STEP|COPY picture \d+ image 11 |reactive [1-9]")
+
+    def test_fsr_goes_on_without_the_masks_when_there_is_no_memory_for_them(self):
+        for nth in ("2", "3", "4"):   # the first R8 image is not one of them
+            for mirrors in ({}, {"MIRRORS": "1"}):
+                self.scenes("follow", SCENE="1706x960", FSR="1", TELL="1", REFUSE_R8=nth, **mirrors)
+                self.assertEqual((len(re.findall(r"GIVEN picture", self.out)), self.out.count("reset 1 color"), self.end), (40, 1, ("11", "0")), self.log)
+                self.assertNotRegex(self.out, r"STEP|reactive [1-9]|REFUSAL")   # told, the replay would draw the command again
+                self.assertEqual(sum("goes without them" in ln for ln in self.log), 1, self.log)
 
     def test_a_picture_without_both_players_scenes_stays_the_game_s(self):
         self.scenes("split", SCENE="1706x960", NO_GRADE="1")   # nothing says whose half a scene is

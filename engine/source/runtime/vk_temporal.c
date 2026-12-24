@@ -39,6 +39,7 @@
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "temporal_mv_spv.h"
+#include "temporal_reactive_spv.h"
 #include "vk.h"
 #include "vk_dlss.h"
 #include "vk_ffx.h"
@@ -101,6 +102,9 @@ typedef struct {
     int zprev_ok, bias_ok;
     float pjx, pjy;
     void *ctx;
+    Img marks, react, chars;          // FSR 3's masks (fsr3_step): what the first is made from, it, and the characters
+    Img plain;                        // the finished picture before names and markers were drawn over it (names_begin)
+    int plain_ok;                     // ... of this scene
 } Run;
 
 static struct {
@@ -123,6 +127,14 @@ static struct {
     int jit_ok, hold;
     int expo_told;                    // what was said of the exposure in the log
     int second_gone;                  // the GPU is done with the second player's last scene
+    VkExecTarget finished;            // the picture names and markers were drawn over last
+    // fsr3_step
+    VkDescriptorSetLayout f3_dsl;
+    VkPipelineLayout f3_layout;
+    VkPipeline f3_pipe;
+    VkSampler f3_samp;                // linear
+    int f3_failed;
+    int optional;                     // image2d: go on without it when it is refused
     // motion pass
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
@@ -271,7 +283,7 @@ static void next_jitter(Run *run) {
 // The next scene is the second player's after one whose picture went to the upper half, else the first's.
 static void scene_begin(void) {
     T.run = &T.player[T.place == 1];
-    T.run->cam_ok = T.run->jit_used = T.run->ended = 0;
+    T.run->cam_ok = T.run->jit_used = T.run->ended = T.run->plain_ok = 0;
     T.gbuf = T.armed = T.half = T.place = 0;
 }
 
@@ -321,6 +333,8 @@ static int same_size(const VkExecTarget *a, const VkExecTarget *b) {
     return a->image && b->image && a->width == b->width && a->height == b->height;
 }
 
+static void names_begin(VkExec *ex);
+
 void vk_temporal_pass(VkExec *ex) {
     if (!vk_temporal_active()) return;
     const VkExecTarget *c = ex->color, *z = &ex->depth;
@@ -331,6 +345,7 @@ void vk_temporal_pass(VkExec *ex) {
         else frame_begin();
     }
     if (T.done) return;
+    names_begin(ex);
     if (ex->pass_ncolor == 3 && z->image && z->format == FMT_DEPTH && c[0].format == FMT_T0 && c[1].format == FMT_T1 &&
         c[2].format == FMT_LIGHT && same_size(&c[0], z) && same_size(&c[1], z) && same_size(&c[2], z) &&
         !c[0].level && z->width >= 320) {
@@ -354,7 +369,8 @@ static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, 
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    if (vk_mem_refused(vmaCreateImage(c->vma, &ii, &ai, &im->img, &im->mem, NULL)) != VK_SUCCESS) return 0;
+    VkResult r = vmaCreateImage(c->vma, &ii, &ai, &im->img, &im->mem, NULL);
+    if ((T.optional ? r : vk_mem_refused(r)) != VK_SUCCESS) return 0;   // told, the replay makes room and draws once more
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im->img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -383,6 +399,11 @@ static float lod_for(uint32_t w, uint32_t ow) {
 }
 float vk_temporal_lod_bias(void) { return T.lod; }
 
+// FSR 3 is told what moves by itself, and names and markers go past it (shaders/temporal_reactive.comp says why and how).
+// FSR 4 and DLSS judge a history another way and get none of it. TOTK_TEMPORAL_REACTIVE=0 (a test) is how it was up to
+// 0.4.5.
+static int reactive(void) { return backend() == BACKEND_FSR && vk_ffx_takes_reactive() && knob("TEMPORAL_REACTIVE", 1); }
+
 static void full_barrier(VkCommandBuffer cb) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -393,11 +414,11 @@ static void full_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-typedef struct { Img im[11]; void *ffx; int second; } Work;
+typedef struct { Img im[15]; void *ffx; int second; } Work;
 static void work_free(void *arg) {   // the completion thread
     Work *k = arg;
     if (k->ffx) vk_ffx_release(k->ffx);
-    for (int i = 0; i < 11; i++) free_img(&k->im[i]);
+    for (int i = 0; i < 15; i++) free_img(&k->im[i]);
     if (k->second) __atomic_store_n(&T.second_gone, 1, __ATOMIC_RELEASE);
     free(k);
 }
@@ -408,12 +429,42 @@ static void free_work_at(Run *run, uint64_t fence) {
     Work *k = malloc(sizeof *k);
     if (!k) rt_fatal("vk: out of memory (the temporal path's images)");
     *k = (Work){{run->mv, run->zcopy, run->out, run->cin, run->zprev, run->bias, run->hist, run->nost, run->mvsr,
-                 run->mark, run->expo},
+                 run->mark, run->expo, run->marks, run->react, run->chars, run->plain},
                 backend() == BACKEND_FSR ? run->ctx : NULL, run == &T.player[1]};
     run->ctx = NULL;
     run->mv = run->zcopy = run->out = run->cin = run->zprev = run->bias = run->hist = run->nost = (Img){0};
-    run->mvsr = run->mark = run->expo = (Img){0};
+    run->mvsr = run->mark = run->expo = run->marks = run->react = run->chars = run->plain = (Img){0};
     vk_completion_add(fence, work_free, k);
+}
+
+// What fsr3_step needs. Memory for it that is refused is not asked for twice: FSR goes on without it at this size.
+static void fsr3_images(VkExec *ex, Run *run, int finished) {
+    const VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            c = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!reactive()) return;
+    T.optional = 1;
+    int ok = image2d(run->w, run->h, VK_FORMAT_R8_UNORM, u, &run->marks) && image2d(run->w, run->h, VK_FORMAT_R8_UNORM, u, &run->react) &&
+             image2d(run->w, run->h, VK_FORMAT_R8_UNORM, u, &run->chars) && (!finished || image2d(run->w, run->h, FMT_T0, c, &run->plain));
+    T.optional = 0;
+    if (!ok) {
+        free_img(&run->marks), free_img(&run->react), free_img(&run->chars), free_img(&run->plain);
+        rt_log("temporal: no memory for FSR's masks at %ux%u: it goes without them", run->w, run->h);
+        return;
+    }
+    const VkImage im[4] = {run->marks.img, run->react.img, run->chars.img, run->plain.img};
+    VkImageMemoryBarrier2 ib[4];
+    for (int i = 0; i < 4; i++)
+        ib[i] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                        .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                        .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = im[i],
+                                        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = finished ? 4 : 3,
+                           .pImageMemoryBarriers = ib};
+    vkCmdPipelineBarrier2(ex->cb, &di);
 }
 
 // The work images and FSR's context for a render and output size (a new size frees the old ones).
@@ -454,7 +505,84 @@ static int size_for(VkExec *ex, Run *run, uint32_t w, uint32_t h, uint32_t ow, u
     if (!run->ctx) return 0;
     run->w = w, run->h = h, run->ow = ow, run->oh = oh, run->reset = 1;
     T.lod = upscaler ? lod_for(w, ow) : 0;
+    fsr3_images(ex, run, !hdr);
     return 1;
+}
+
+static int fsr3_init(void) {
+    if (T.f3_pipe) return 1;
+    const VkCtx *c = vk_ctx();
+    VkDescriptorSetLayoutBinding b[9];
+    for (uint32_t i = 0; i < 9; i++)
+        b[i] = (VkDescriptorSetLayoutBinding){i, i < 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                              1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                           .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
+                                           .bindingCount = 9, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
+                              .minFilter = VK_FILTER_LINEAR, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                   .codeSize = sizeof temporal_reactive_spv, .pCode = temporal_reactive_spv};
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (T.f3_failed || vkCreateDescriptorSetLayout(c->device, &dci, NULL, &T.f3_dsl) != VK_SUCCESS) return T.f3_failed = 1, 0;
+    VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                     .pSetLayouts = &T.f3_dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .pName = "main"}};
+    int ok = vkCreatePipelineLayout(c->device, &li, NULL, &T.f3_layout) == VK_SUCCESS &&
+             vkCreateSampler(c->device, &si, NULL, &T.f3_samp) == VK_SUCCESS &&
+             vkCreateShaderModule(c->device, &mi, NULL, &m) == VK_SUCCESS;
+    ci.stage.module = m, ci.layout = T.f3_layout;
+    ok = ok && vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &T.f3_pipe) == VK_SUCCESS;
+    if (m) vkDestroyShaderModule(c->device, m, NULL);
+    rt_log(ok ? "temporal: FSR is told what moves by itself, and names and markers go past it"
+              : "temporal: no pipeline for FSR's masks: it goes without them for this run");
+    return T.f3_failed = !ok, ok;
+}
+
+// A step of temporal_reactive.comp over w x h pixels: 0 and 1 make the masks from the picture (color) and FSR's last one,
+// 2 puts what color has more than last, names and markers, onto FSR's picture.
+static void fsr3_step(VkExec *ex, Run *run, uint32_t step, VkImageView color, VkImageView last, uint32_t w, uint32_t h, int row) {
+    VkCommandBuffer cb = ex->cb;
+    const VkImageView views[9] = {color, last, run->mv.view, run->hist.view, run->expo.view, step == 1 ? run->marks.view : run->react.view,
+                                  step == 1 ? run->react.view : run->marks.view, run->chars.view, run->out.view};
+    VkDescriptorImageInfo ii[9];
+    VkWriteDescriptorSet wr[9];
+    for (uint32_t i = 0; i < 9; i++) {
+        ii[i] = (VkDescriptorImageInfo){i == 5 ? T.f3_samp : i < 5 ? T.samp : VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL};
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = i, .descriptorCount = 1,
+                                       .descriptorType = i < 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                                                               : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[i]};
+    }
+    struct { float size[2], out_size[2], jitter[2]; uint32_t step; int32_t row; } pc = {
+        {(float)run->w, (float)run->h}, {(float)run->ow, (float)run->oh}, {run->ux, run->uy}, step, row};
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.f3_pipe);
+    rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_COMPUTE, T.f3_layout, 0, 9, wr);
+    vkCmdPushConstants(cb, T.f3_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
+    full_barrier(cb);
+    ex->recorded += 5;
+}
+
+// After the tone map the game draws names, bars and markers over the finished picture, in passes of their own with the
+// scene's depth (so in every frame dump of a scene smaller than the output). Before the first one the picture is kept.
+static void names_begin(VkExec *ex) {
+    Run *run = T.run;
+    const VkExecTarget *c = &ex->color[0];
+    if (!run->plain.img || !run->ended || run->plain_ok || ex->pass_ncolor != 1 || c->format != FMT_T0 || c->level || c->base_layer ||
+        !same_size(c, &T.color) || ex->depth.image != T.depth.image || (T.half && !T.place))
+        return;
+    VkImageSubresourceLayers s = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    VkImageCopy r = {s, {0, (int32_t)(T.half && T.place == 2 ? run->h : 0), 0}, s, {0, 0, 0}, {run->w, run->h, 1}};
+    full_barrier(ex->cb);
+    vkCmdCopyImage(ex->cb, c->image, VK_IMAGE_LAYOUT_GENERAL, run->plain.img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    full_barrier(ex->cb);
+    ex->recorded += 3;
+    T.finished = *c, run->plain_ok = 1;
 }
 
 static int mv_init(void) {
@@ -723,7 +851,8 @@ static int scene_end(VkExec *ex, Run *run, uint32_t ow, uint32_t oh, int hdr) {
                                                z->level, z->base_layer, 1, 0)
                          : VK_NULL_HANDLE;
     // DLSS takes the game's own exposure (game_exposure); a scene without the texture keeps the last one's.
-    const VkTexImage *e = hdr && exposure_told() ? game_exposure(ex) : NULL;
+    // The masks of FSR 3 judge colours as they are shown and need it too.
+    const VkTexImage *e = hdr && (exposure_told() || reactive()) ? game_exposure(ex) : NULL;
     VkImageView ev = e ? vk_exec_target_view(e, e->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0)
                        : VK_NULL_HANDLE;
     if (ev) run->expo_ok = 1;
@@ -854,6 +983,7 @@ static int evaluate(VkExec *ex, Run *run, VkImage color, VkFormat cf, int copy) 
     double dt = run->last_ns ? (double)(now - run->last_ns) / 1e6 : 0;
     run->last_ns = now;
     int sharp = cfg_int("TOTK_SHARPNESS"), into = copy || T.half;
+    int told = reactive() && run->react.img && fsr3_init(), names = told && copy && run->plain_ok && cf == FMT_T0;
     VkFfxDispatch d = {.color = {color, cf, w, h}, .depth = {run->zcopy.img, VK_FORMAT_R32_SFLOAT, w, h},
                        .mv = {run->mvsr.img, VK_FORMAT_R16G16_SFLOAT, w, h},
                        .out = {run->out.img, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh},
@@ -863,18 +993,28 @@ static int evaluate(VkExec *ex, Run *run, VkImage color, VkFormat cf, int copy) 
                        .fov_y = run->cam_ok ? (float)(2 * atan(run->view.tan_half)) : 41.0f * 3.14159265f / 180.0f,
                        .sharpness = sharp <= 0 ? 0.0f : sharp >= 100 ? 1.0f : (float)sharp / 100.0f};
     if (into) {
-        int32_t y = (int32_t)(lower(run, copy) * h);
+        int32_t y = names ? 0 : (int32_t)(lower(run, copy) * h);
         VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .srcOffsets = {{0, y, 0}, {(int32_t)w, y + (int32_t)h, 1}},
                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .dstOffsets = {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}}};
-        vkCmdBlitImage(cb, color, VK_IMAGE_LAYOUT_GENERAL, run->cin.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        vkCmdBlitImage(cb, names ? run->plain.img : color, VK_IMAGE_LAYOUT_GENERAL, run->cin.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
         full_barrier(cb);
         ex->recorded += 2;
         d.color = (VkFfxImage){run->cin.img, VK_FORMAT_R16G16B16A16_SFLOAT, w, h};
     }
     if (backend() == BACKEND_DLSS && knob("TEMPORAL_EDGE_MARK", 0))
         edge_mark(ex, run, d.color.image, d.color.format, w, h, into ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : T.color.img->usage);
+    // The first picture of a history has nothing to be wrong about. The lighting target is judged with the game's
+    // exposure, the finished picture's is 1 (mv_pass).
+    if (told && !run->reset && (copy || run->expo_ok)) {
+        VkImageView cv = into ? run->cin.view
+                              : vk_exec_target_view(T.color.img, T.color.format, VK_IMAGE_VIEW_TYPE_2D,
+                                                    VK_IMAGE_ASPECT_COLOR_BIT, T.color.level, T.color.base_layer, 1, 0);
+        for (uint32_t step = 0; step < 2; step++) fsr3_step(ex, run, step, cv, run->out.view, w, h, 0);
+        d.reactive = (VkFfxImage){run->react.img, VK_FORMAT_R8_UNORM, w, h};
+        d.composition = (VkFfxImage){run->chars.img, VK_FORMAT_R8_UNORM, w, h};
+    }
     int ran;
     rec_drain();   // the upscaler records into the command buffer itself: the recorder thread must have made every call so far
     if (backend() == BACKEND_DLSS) {
@@ -900,6 +1040,11 @@ static int evaluate(VkExec *ex, Run *run, VkImage color, VkFormat cf, int copy) 
         ran = cv && vk_dlss_dispatch(cb, &dd);
     } else {
         ran = vk_ffx_dispatch(run->ctx, cb, &d);
+    }
+    if (ran && names) {
+        full_barrier(cb);
+        fsr3_step(ex, run, 2, vk_exec_target_view(T.finished.img, T.finished.format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
+                                                  0, 0, 1, 0), run->plain.view, ow, oh, (int)(lower(run, copy) * h));
     }
     vk_exec_draw_new_cb();   // it bound pipelines and descriptors of its own: the next draw binds everything again
     ex->dirty |= VK_EXEC_DIRTY_ALL;

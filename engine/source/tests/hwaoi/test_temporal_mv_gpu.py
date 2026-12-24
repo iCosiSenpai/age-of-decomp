@@ -374,7 +374,7 @@ class TemporalMotionGpuTests(unittest.TestCase):
     def test_the_exposure_goes_from_the_bloom_to_dlss(self):
         temporal = (ROOT / "runtime/vk_temporal.c").read_text(encoding="utf-8")
         self.assertIn("t->format == VK_FORMAT_R32_SFLOAT && t->width == 4 && t->height == 1", temporal)
-        self.assertIn("const VkTexImage *e = hdr && exposure_told() ? game_exposure(ex) : NULL;", temporal)
+        self.assertIn("const VkTexImage *e = hdr && (exposure_told() || reactive()) ? game_exposure(ex) : NULL;", temporal)
         # an upscaling mode: the tone-mapped picture, decoded from sRGB by the blit into T.cin, with the exposure 1
         self.assertIn("int decoded = copy && cf == VK_FORMAT_R8G8B8A8_SRGB && exposure_told();", temporal)
         self.assertIn(".expo = {decoded || (!copy && run->expo_ok) ? run->expo.img : VK_NULL_HANDLE,", temporal)
