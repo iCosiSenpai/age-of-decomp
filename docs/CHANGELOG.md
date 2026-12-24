@@ -55,8 +55,8 @@ logs to find and fix problems: please report what you see, with the newest `game
 - AMD FSR works on Linux, the Steam Deck included: *Upscaling* did nothing there until now, with either choice. The game
   brings FSR 3.1, built from the sources AMD publishes, so there is nothing to download. At 1080p with *Quality* the
   graphics card draws the 3D picture at 720p and FSR scales it up. Here its picture was the same as AMD's own library's on
-  Windows, and the Linux version ran without a graphics card; nobody has tried it on a Steam Deck or a Radeon yet, so
-  please tell me how it goes. Thanks to lurmirari (#155), whose tests showed how much a Deck gains from a smaller picture.
+  Windows, and the Linux game ran with it on a PC's processor, without a graphics card. Nobody has tried it on a Steam
+  Deck or a Radeon yet, so please tell me how it goes. Thanks to lurmirari (#155), whose tests showed how much a Deck gains from a smaller picture.
 - When the graphics driver stops, the game says so and closes with your last save kept. A short lack of memory no longer
   ends it, and a picture that stood still for good after a driver reset comes back.
 - A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
