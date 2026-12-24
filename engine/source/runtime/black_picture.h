@@ -32,6 +32,10 @@ typedef struct {
     int nothing, memory;                                 // windows in a row that rule 2 and rule 3 hold
     uint64_t idle_ms;                                    // for how long nothing was finished
     uint64_t black_ms, black_presents;                   // for how long all was drawn and black
+    int shows;                                           // the last window had enough draws, and neither rule 2 nor 3 held
+    int remade;                                          // a translator was lost: what it left undone is made again
+    int why;                                             // what was found and has not ended yet
+    uint64_t answers;                                    // xlate_answers when that was BLACK_TRANSLATOR
 } BlackState;
 
 #define BLACK_WINDOW_MS 5000u
@@ -41,7 +45,7 @@ typedef struct {
 #define BLACK_LONG_MS 60000u
 #define BLACK_LONG_PRESENTS 600u
 
-static inline int black_why(BlackState *s, const BlackCounts *n) {
+static inline int black_found(BlackState *s, const BlackCounts *n) {   // what the last window alone says
     const BlackCounts l = s->last;
     s->last = *n;
     if (!s->asked) return s->asked = 1, BLACK_NO;
@@ -56,8 +60,14 @@ static inline int black_why(BlackState *s, const BlackCounts *n) {
     s->nothing = draws >= BLACK_DRAWS && drawn * 100 < draws ? s->nothing + 1 : 0;
     // 3. What the game draws lies in memory the driver gave no buffer for: the texts may still be there.
     s->memory = n->pools && draws >= BLACK_DRAWS && memory * 4 >= draws ? s->memory + 1 : 0;
-    // 4. All of it is drawn, and it is black. While something is still on its way the picture may lack just that.
-    if (!n->seen && n->looked > l.looked && draws >= BLACK_DRAWS && wait * 100 < draws)
+    s->shows = draws >= BLACK_DRAWS && !s->nothing && !s->memory;
+    // The shaders missed in an outage are not "cannot be translated": they are made when it is over, and have the time any
+    // other has. The window in which it ends still counts those of before.
+    if (l.xlate_down || n->xlate_lost != l.xlate_lost) s->remade = 1;
+    else if (s->shows) s->remade = 0;
+    // 4. All of it is drawn, and it is black. While something is still on its way the picture may lack just that, and up to
+    // the end of an outage what was missed in it.
+    if (!n->seen && n->looked > l.looked && draws >= BLACK_DRAWS && wait * 100 < draws && (!l.xlate_down || n->xlate_down))
         s->black_ms += ms, s->black_presents += n->presents - l.presents;
     else s->black_ms = s->black_presents = 0;
 
@@ -67,10 +77,25 @@ static inline int black_why(BlackState *s, const BlackCounts *n) {
     if (s->nothing >= 2) {
         if (memory >= shader && memory >= pipeline && memory >= wait) return BLACK_MEMORY;
         if (pipeline >= shader && pipeline >= wait) return BLACK_PIPELINES;
-        if (shader >= wait) return n->xlate_down ? BLACK_TRANSLATOR : BLACK_SHADERS;
+        if (shader >= wait && n->xlate_down) return BLACK_TRANSLATOR;
+        if (shader >= wait && !s->remade) return BLACK_SHADERS;
         if (s->idle_ms >= BLACK_STUCK_MS) return BLACK_WAITING;
     }
     if (s->memory >= 2) return BLACK_MEMORY;
     if (s->black_ms >= BLACK_LONG_MS && s->black_presents >= BLACK_LONG_PRESENTS) return BLACK_DRAWN;
     return BLACK_NO;
+}
+
+// What is found holds until a window shows its opposite: one without what is missing, or with too few draws, shows
+// nothing, and the player would be told again and again. Without a translator the picture may be whole for minutes, until
+// the next effect it has no shader for; that ends when one has answered since.
+static inline int black_why(BlackState *s, const BlackCounts *n) {
+    int why = black_found(s, n);
+    if (s->why == BLACK_TRANSLATOR) {
+        if (n->xlate_down || n->xlate_answers == s->answers) return BLACK_TRANSLATOR;
+        return s->nothing = s->memory = 0, s->why = BLACK_NO;   // the windows of that time say nothing about the others
+    }
+    if (!why && s->why && !(s->why == BLACK_DRAWN ? n->seen : s->shows)) return s->why;
+    if (why == BLACK_TRANSLATOR) s->answers = n->xlate_answers;
+    return s->why = why;
 }

@@ -68,10 +68,11 @@ PLATFORM_LIBS = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-l
 
 
 def platform_include(folder: Path) -> list:
-    """-I arguments to put first when compiling the platform layer. linux.c sets the clipboard through SDL, which these
-    tests neither need nor have (CI's engine-tests): an inline stand-in in `folder` on Linux, nothing on Windows."""
+    """Arguments to put first when compiling the platform layer. linux.c sets the clipboard through SDL, which these tests
+    neither need nor have (CI's engine-tests): an inline stand-in in `folder` on Linux. On Windows the version the game is
+    built for (tools/build_game.py): llvm-mingw's headers default to Windows 7, without what win32.c calls."""
     if WINDOWS:
-        return []
+        return ["-D_WIN32_WINNT=0x0A00"]
     (folder / "SDL3").mkdir(parents=True, exist_ok=True)
     (folder / "SDL3" / "SDL_clipboard.h").write_text(
         "#include <stdbool.h>\n"

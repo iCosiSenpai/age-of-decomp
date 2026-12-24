@@ -123,6 +123,7 @@ int main(void) {
         if (!strcmp(mode, "spin")) hang(1);
         if (!strcmp(mode, "die-on") && b[0] == number) die();
         if (!strcmp(mode, "die-up-to") && b[0] <= number) die();
+        if (!strcmp(mode, "die-late") && b[0] <= number) { if (b[0] > 4) work(1500); die(); }   // the first four at once
         if (!strcmp(mode, "die-after") && answered >= number) die();
         if (!strcmp(mode, "refuse")) {
             printf("fail %s NotSupportedException: no\n", key), fflush(stdout);
@@ -237,12 +238,20 @@ static int draws(int from, int to, int *pending) {
     }
     return have;
 }
+// Whether a worker tries the translator again: its program is missing, not on its way, but its end is still to come.
+static int trying(void) {
+#if HAS_LIMITS
+    return __atomic_load_n(&S.trier, __ATOMIC_ACQUIRE) != NULL;
+#else
+    return 0;
+#endif
+}
 // Pictures until every program is there, or none is on its way, or ms are over.
 static int play(int from, int to, uint32_t ms, int all) {
     uint64_t end = plat_now_ms() + ms;
     for (int have, pending;; plat_sleep_ms(5)) {
         have = draws(from, to, &pending);
-        if (have == to - from || (!all && !pending) || plat_now_ms() >= end) return have;
+        if (have == to - from || (!all && !pending && !trying()) || plat_now_ms() >= end) return have;
     }
 }
 static const GfxShader *dispatch(int i) { return gfx_shader_get(GFX_STAGE_CS, control, code[CS + i], LEN, NULL, &answers); }
@@ -266,6 +275,7 @@ static void dead(int gone) {
     uint64_t t0 = plat_now_ms();
     CHECK(!dispatch(0));
     CHECK(plat_now_ms() - t0 < 1000);
+    while (trying()) plat_sleep_ms(1);
     int first = starts();
     CHECK(gone ? !first : first >= 2 && first <= 8);       // 0.4.5: two for each program
     CHECK(gfx_shader_failures() == N + 1);
@@ -379,6 +389,64 @@ static void guilty_row(void) {
     CHECK(have == N - 4);
     CHECK(lines("gives no answer") == 1 && lines("answers again") == 1);
 }
+
+#if HAS_LIMITS
+// An outage that four programs in a row began. The program of the trial after it ends its translator too, and meanwhile the
+// translator kept for the picture's threads has answered one of them: the trial is over all the same.
+static void trial_spare(void) {
+    char keys[PATH_CAP + 40];
+    int p;
+    mode("good");
+    snprintf(keys, sizeof keys, "%s/pipeline-keys.bin", folder);
+    gfx_shader_record_at(keys);
+    CHECK(play(20, 28, 15000, 1) == 8);
+    gfx_shader_record_flush(1);
+    for (int i = 0; i < MAX_SVC; i++) child_stop(&S.s[i]);
+    gfx_shader_ready_start();
+    for (int i = 0; i < 3000 && !(svc_spares() && !S.warming); i++) plat_sleep_ms(5);
+    CHECK(svc_spares() == 1);
+    for (int i = 0; i < MAX_SVC; i++) if (!S.s[i].spare) child_stop(&S.s[i]);
+    mode("die-late 11");
+    play(0, 4, 15000, 0);
+    CHECK(S.outage == 1 && S.row >= ROW);
+    for (uint64_t end = plat_now_ms() + 10000; !asked(11) && plat_now_ms() < end; plat_sleep_ms(2)) draws(10, 11, &p);
+    CHECK(asked(11) && S.trier);
+    CHECK(dispatch(0) != NULL && S.trier);                 // the spare one, while the trial's program runs
+    for (int i = 0; i < 2000 && S.trier; i++) plat_sleep_ms(5);
+    CHECK(!S.trier);
+    mode("good");
+    CHECK(play(32, N, 15000, 1) == N - 32);
+}
+
+// It hangs. When the pause is over a worker tries it with a program nobody has asked for before, and the picture's thread
+// needs that very one: it is missing, as every other one is, whether that thread comes later or waits already.
+static void hang_trial(void) {
+    int p;
+    mode("hang-start");
+    play(0, 2, 30000, 0);
+    CHECK(S.outage);
+    for (int kind = 0; kind < 4; kind++) {                 // a draw, a dispatch; then both at the moment the trial begins
+        for (int i = 0; i < 4000 && !svc_reachable(0); i++) plat_sleep_ms(5);
+        CHECK(svc_reachable(0));
+        if (kind % 2) gfx_shader_prefetch(GFX_STAGE_CS, control, code[CS + kind], LEN, &answers, NULL);
+        else gfx_shader_get_async(GFX_STAGE_FS, control, code[10 + kind], LEN, &answers, &p);
+        for (int i = 0; kind < 2 && i < 2000 && !S.trier; i++) plat_sleep_ms(1);
+        if (kind < 2) CHECK(S.trier);
+        uint64_t t0 = plat_now_ms();
+        CHECK(!(kind % 2 ? dispatch(kind) : gfx_shader_await(GFX_STAGE_FS, control, code[10 + kind], LEN, &answers)));
+        CHECK(plat_now_ms() - t0 < 1000);
+        t0 = plat_now_ms();                                // the same code with other answers: its translation would wait
+        GfxShaderAnswers other = answers;
+        other.local[0] = 2, other.tex_type[0] = GFX_TEX_BUFFER;
+        if (kind % 2) CHECK(!gfx_shader_get(GFX_STAGE_CS, control, code[CS + kind], LEN, NULL, &other));
+        else CHECK(!gfx_shader_await(GFX_STAGE_FS, control, code[10 + kind], LEN, &other));   // a worker's, turned away
+        CHECK(plat_now_ms() - t0 < 1000);
+    }
+    mode("good");
+    CHECK(play(0, 16, 20000, 1) == 16);
+    for (int i = 0; i < 4; i++) CHECK(dispatch_until(i, 10000));
+}
+#endif
 
 // It starts and answers, but dies on every program: no program's own fault either, also for those lost before in an outage
 // that is over. All of them come back.
@@ -550,6 +618,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "die-on") || !strcmp(what, "hang-on")) guilty(what);
     else if (!strcmp(what, "die-row")) guilty_row();
     else if (!strcmp(what, "die-work")) no_work();
+#if HAS_LIMITS
+    else if (!strcmp(what, "trial-spare")) trial_spare();
+    else if (!strcmp(what, "hang-trial")) hang_trial();
+#endif
     else if (!strcmp(what, "die-idle")) restart(what);
     else if (!strcmp(what, "die-after")) restart("die-after 3");
     else if (!strcmp(what, "step")) out_of_step();
@@ -632,6 +704,12 @@ class TranslatorLost(unittest.TestCase):
 
     def test_one_that_dies_on_every_program_loses_none(self):
         self.case("die-work")
+
+    def test_a_trial_ends_whatever_else_was_answered_meanwhile(self):
+        self.case("trial-spare")
+
+    def test_the_picture_does_not_wait_for_a_trial(self):
+        self.case("hang-trial")
 
     def test_one_that_dies_while_idle_is_started_again(self):
         self.case("die-idle")

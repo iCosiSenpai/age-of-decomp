@@ -233,18 +233,20 @@ static void picture_look(const VkTexImage *img, const int crop[4], uint64_t fram
     look.value = value ? value : vk_sync_issued() + 2;
 }
 
-static const struct { const char *why; UiTextId head, text; } black_says[BLACK_REASONS] = {
-    [BLACK_TRANSLATOR] = {"no shader translator answers", UI_MENU_BLACK_TRANSLATOR,
+static const struct { const char *why, *over; UiTextId head, text; } black_says[BLACK_REASONS] = {
+    [BLACK_TRANSLATOR] = {"no shader translator answers", "the shader translator answers", UI_MENU_BLACK_TRANSLATOR,
 #ifdef _WIN32
                           UI_MENU_BLACK_TRANSLATOR_DO},
 #else
                           UI_MENU_BLACK_REPORT},
 #endif
-    [BLACK_SHADERS] = {"nothing is drawn, its shaders cannot be translated", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
-    [BLACK_WAITING] = {"nothing is drawn, and no shader or pipeline has been finished for three minutes", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
-    [BLACK_PIPELINES] = {"nothing is drawn, the driver refuses its pipelines", UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO},
-    [BLACK_MEMORY] = {"what it draws lies in memory without a GPU buffer", UI_MENU_BLACK_MEMORY, UI_MENU_BLACK_REPORT},
-    [BLACK_DRAWN] = {"everything is drawn, and black for a minute", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_SHADERS] = {"nothing is drawn, its shaders cannot be translated", "something is drawn again", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_WAITING] = {"nothing is drawn, and no shader or pipeline has been finished for three minutes",
+                       "something is drawn again", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
+    [BLACK_PIPELINES] = {"nothing is drawn, the driver refuses its pipelines", "something is drawn again",
+                         UI_MENU_BLACK_PIPELINES, UI_MENU_BLACK_PIPELINES_DO},
+    [BLACK_MEMORY] = {"what it draws lies in memory without a GPU buffer", "most of what it draws has a GPU buffer", UI_MENU_BLACK_MEMORY, UI_MENU_BLACK_REPORT},
+    [BLACK_DRAWN] = {"everything is drawn, and black for a minute", "there is one that is not black", UI_MENU_BLACK, UI_MENU_BLACK_REPORT},
 };
 
 // At every present: the counters of gfx_stats, and every BLACK_WINDOW_MS whether there is a picture. When there is none
@@ -253,7 +255,7 @@ static const struct { const char *why; UiTextId head, text; } black_says[BLACK_R
 static void picture_check(uint64_t frame) {
     static BlackState state;
     static uint64_t next_ms, told_ms, since_ms;
-    static int told, logged[BLACK_REASONS];
+    static int was, told, logged[BLACK_REASONS];           // the last look's reason, the one of the title
     VkExecFrame x;
     vk_exec_totals(&x);
     __atomic_store_n(&gfx_counters.no_shader, x.left_shader, __ATOMIC_RELAXED);
@@ -277,14 +279,15 @@ static void picture_check(uint64_t frame) {
                      .looked = look.looked, .seen = look.over}, l = state.last;
     int why = black_why(&state, &n);
     if (!why) {
-        if (told) {
-            rt_log("picture: there is one again, after %.0f s", (now - since_ms) / 1000.0);
+        if (was) {
+            rt_log("picture: %s, after %.0f s", black_says[was].over, (now - since_ms) / 1000.0);
             gfx_window_note(NULL);
         }
-        told = 0;
+        was = told = 0;
         return;
     }
-    if (!told) since_ms = now;
+    if (!was) since_ms = now;
+    was = why;
     if (!logged[why]++)
         rt_log("picture: %s. Since the last look %.1f s ago / since the start: drawn %llu / %llu, no shader %llu / %llu, "
                "shader or pipeline on its way %llu / %llu, no pipeline %llu / %llu, no memory %llu / %llu. Translator: %llu "
@@ -298,7 +301,7 @@ static void picture_check(uint64_t frame) {
                (unsigned long long)translated, (unsigned long long)gfx_shader_failures(),
                (unsigned long long)(p.graphics + p.compute), (unsigned long long)p.failures, n.pools,
                (unsigned long long)n.looked, n.seen ? ", then one that is not black" : ", all black", (unsigned long long)frame);
-    if (told == why && now - told_ms < 60000) return;
+    if (told && now - told_ms < 60000) return;             // also when the reason goes to and fro between two
     if (told != why) gfx_window_note(menu_text(black_says[why].head));
     menu_notice(black_says[why].head, black_says[why].text, 30);
     told = why, told_ms = now;

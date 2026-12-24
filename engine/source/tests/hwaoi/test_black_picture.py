@@ -43,10 +43,11 @@ static BlackCounts n;
 static int why, found;                                     // the last answer, and the first one that was not BLACK_NO
 static uint64_t found_ms;                                  // when, since start()
 static uint64_t t0;
+static int begins, ends;                                   // how often the player was told that it is so, and that it is over
 
 static void start(void) {
     memset(&s, 0, sizeof s), memset(&n, 0, sizeof n);
-    n.ms = t0 = 1000000, why = found = 0, found_ms = 0;
+    n.ms = t0 = 1000000, why = found = 0, found_ms = 0, begins = ends = 0;
     black_why(&s, &n);                                     // the first present
 }
 static void play(double seconds, Rate r) {                 // asked every BLACK_WINDOW_MS, as vk_backend.c does
@@ -56,7 +57,9 @@ static void play(double seconds, Rate r) {                 // asked every BLACK_
         n.drawn += (uint64_t)(r.drawn * w), n.shader += (uint64_t)(r.shader * w), n.wait += (uint64_t)(r.wait * w);
         n.pipeline += (uint64_t)(r.pipeline * w), n.memory += (uint64_t)(r.memory * w), n.made += (uint64_t)(r.made * w);
         if (!n.seen && r.fps * w >= 30) n.looked++;
+        int was = why;
         why = black_why(&s, &n);
+        begins += why && !was, ends += was && !why;
         if (why && !found) found = why, found_ms = n.ms - t0;
     }
 }
@@ -153,6 +156,54 @@ int main(void) {
     start(), n.xlate_down = 1, n.xlate_lost = 2, play(30, (Rate){.fps = 60, .shader = 140});
     n.xlate_down = 0, n.xlate_answers = 1, play(5, (Rate){.fps = 60, .drawn = 100, .wait = 40, .made = 3});
     CHECK(found && !why);
+
+    // ---- what is found holds until its opposite is shown
+    // No translator, nearly every shader cached: an effect that lacks one is on the screen every other window.
+    start(), n.xlate_down = 3, n.xlate_lost = 6, n.seen = 1;
+    for (int i = 0; i < 60; i++) play(5, (Rate){.fps = 60, .drawn = 48000}), play(5, (Rate){.fps = 60, .drawn = 48000, .shader = 8});
+    CHECK(why == BLACK_TRANSLATOR && begins == 1 && !ends);
+    n.xlate_down = 0, play(5, (Rate){.fps = 60, .drawn = 48000});   // a new process runs and has translated nothing yet
+    CHECK(why == BLACK_TRANSLATOR);
+    n.xlate_answers = 1, play(60, (Rate){.fps = 60, .drawn = 48000, .made = 1});
+    CHECK(!why && begins == 1 && ends == 1);
+    // A loading that asks for hardly any draws shows no picture.
+    start(), n.xlate_answers = 900, play(20, (Rate){.fps = 60, .pipeline = 140}), play(30, (Rate){.fps = 60, .drawn = 20});
+    CHECK(why == BLACK_PIPELINES && begins == 1);
+    play(5, (Rate){.fps = 60, .drawn = 5000, .pipeline = 140});
+    CHECK(!why && ends == 1);
+    start(), n.pools = 1, n.seen = 1, play(20, (Rate){.fps = 60, .drawn = 3000, .memory = 6000}), play(30, (Rate){.fps = 60, .drawn = 20});
+    CHECK(why == BLACK_MEMORY && begins == 1);
+    // Nor does a black one with something on its way, or without draws.
+    start(), play(70, (Rate){.fps = 60, .drawn = 5000}), play(30, (Rate){.fps = 60, .drawn = 5000, .wait = 900});
+    play(30, (Rate){.fps = 60, .drawn = 20}), play(30, (Rate){.fps = 60, .drawn = 5000});
+    CHECK(why == BLACK_DRAWN && begins == 1);
+    n.seen = 1, play(5, (Rate){.fps = 60, .drawn = 5000});
+    CHECK(!why && ends == 1);
+
+    // ---- after an outage what was missed in it is made again
+    // The counters of a real start whose translator came back after 80 s: up to 0.4.6's first builds the look after it said
+    // "its shaders cannot be translated".
+    start(), n.xlate_down = 3, n.xlate_lost = 3, play(80, (Rate){.fps = 60, .shader = 6988});
+    CHECK(why == BLACK_TRANSLATOR);
+    n.xlate_down = 0, n.xlate_answers = 9, n.made += 9;
+    n.ms += 6100, n.presents += 300, n.drawn += 133, n.shader += 34053, n.wait += 132, why = black_why(&s, &n);
+    CHECK(!why);
+    // A slow PC needs a while for them, and some of the programs are not asked for at once.
+    int before = begins;
+    play(120, (Rate){.fps = 60, .shader = 5000, .wait = 900, .made = 1});
+    n.seen = 1, play(60, (Rate){.fps = 60, .drawn = 5000, .wait = 20, .made = 1});
+    CHECK(!why && begins == before);
+    // The same when one had worked before, and for an outage that begins and ends between two looks of a first start.
+    start(), n.xlate_answers = 40, n.xlate_lost = 1, play(20, (Rate){.fps = 60, .wait = 900, .made = 1});
+    n.xlate_lost = 3, play(5, (Rate){.fps = 60, .shader = 5000, .made = 1}), play(5, (Rate){.fps = 60, .shader = 900, .wait = 800, .made = 1});
+    CHECK(!found);
+    // But not for ever: nothing gets finished any more.
+    play(200, (Rate){.fps = 60, .shader = 900, .wait = 800});
+    CHECK(found == BLACK_WAITING);
+    // The minute of black pictures begins when the outage ends.
+    start(), n.xlate_answers = 40, n.xlate_down = 1, n.xlate_lost = 2, play(55, (Rate){.fps = 60, .drawn = 5000, .shader = 900});
+    n.xlate_down = 0, play(55, (Rate){.fps = 60, .drawn = 5000});
+    CHECK(!found);
     printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }
@@ -161,7 +212,7 @@ int main(void) {
 
 def check_source():
     text = (ROOT / "runtime/vk_backend.c").read_text(encoding="utf-8")
-    a = text.index("static const struct { const char *why; UiTextId head, text; } black_says")
+    a = text.index("static const struct { const char *why, ")
     glue = text[a:text.index("// The present after the frame count", a)]
     return r'''
 #include <stdarg.h>
@@ -220,7 +271,7 @@ int main(void) {
     CHECK(lines == 1 && notices == 3 && notes == 1);       // half of every minute; the title keeps its note
     // Over: the title is the game's again, and the log says for how long it was.
     play(6, 6000, 0, 0, 0, 0);
-    CHECK(lines == 2 && strstr(said, "there is one again") && !note_on && notices == 3);
+    CHECK(lines == 2 && strstr(said, "picture: something is drawn again, after 1") && !note_on && notices == 3);
     // The translator does not start: its own words are in the line.
     memset(&totals, 0, sizeof totals), look.over = 0;      // as a run of its own
     play(6, 0, 0, 0, 0, 0);
@@ -235,8 +286,18 @@ int main(void) {
 #else
     CHECK(text == UI_MENU_BLACK_REPORT);
 #endif
+    // For ten minutes only one effect now and then lacks its shader: one notice a minute, and the title is set once.
+    int before = notices, titles = notes;
+    for (int i = 0; i < 300; i++) play(2, 48000, i % 4 ? 0 : 60, 0, 0, 0);
+    CHECK(lines == 3 && notices - before >= 9 && notices - before <= 10 && notes == titles && note_on);
+    // It answers: that is what the log says, and what was missed meanwhile is no reason of its own.
+    xlate.down = 0, xlate.answers = 9, translated = 9;
+    play(6, 0, 6000, 0, 0, 0);
+    CHECK(lines == 4 && strstr(said, "picture: the shader translator answers, after 6") && !note_on);
+    play(30, 0, 6000, 0, 0, 0);
+    CHECK(lines == 4 && !note_on);
     // Every reason has its texts.
-    for (int i = 1; i < BLACK_REASONS; i++) CHECK(black_says[i].why && black_says[i].head && black_says[i].text);
+    for (int i = 1; i < BLACK_REASONS; i++) CHECK(black_says[i].why && black_says[i].over && black_says[i].head && black_says[i].text);
     printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

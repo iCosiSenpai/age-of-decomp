@@ -77,6 +77,7 @@ class RomfsMods(unittest.TestCase):
         libraries = (["-lbcrypt", "-lpdh", "-lpsapi", "-lrstrtmgr", "-lshell32", "-lwinmm"] if windows
                      else ["-ldl", "-pthread"])
         subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections",
+                        *(["-D_WIN32_WINNT=0x0A00"] if windows else []),
                         "-I", str(cls.build), "-I", str(RUNTIME), str(RUNTIME / "romfs.c"), str(RUNTIME / "sha256.c"),
                         str(platform), str(RUNTIME / "platform/common.c"), str(ROOT / "tests/hwaoi/romfs_mods_fixture.c"),
                         "-Wl,--gc-sections",
