@@ -146,6 +146,8 @@ class SpirvDenorm(unittest.TestCase):
         self.assertIn("vk_caps.ftz32 = ftz_want && ftz_ok;", caps)
         self.assertIn("drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS", caps)   # auto: Intel's own driver
         self.assertIn('cfg_get("TOTK_FTZ")', caps)
+        for word in ('"off"', '"false"', '"no"'):                     # the words cfg_bool reads as off
+            self.assertIn(f'strcasecmp(fz, {word})', caps)
         self.assertIn('"FTZ"', (ROOT / "runtime/cfg.c").read_text(encoding="utf-8"))
         pipeline = (ROOT / "runtime/vk_pipeline.c").read_text(encoding="utf-8")
         start = pipeline.index("static VkShaderModule make_module_linked(")
