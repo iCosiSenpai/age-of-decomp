@@ -113,6 +113,7 @@ void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q) {(void)q;ev('w');return VK_SUCCESS;}
 void vk_exec_draw_buffer_gone(VkBuffer b) {CHECK(b);ev('v');}
+static void wbd_untrack_all(PoolRec *r, int now) {(void)r;(void)now;}   // no write-back tracks here
 void vmaDestroyBuffer(VmaAllocator v, VkBuffer b, VmaAllocation a) {(void)v;(void)a;CHECK(b && !held);ev('d');}
 static int partial_ok = 1;static uint64_t least_seen;static PoolRec *finalize;
 static int partial_create(PoolRec *r, uint64_t n, const char *why, uint64_t least) {

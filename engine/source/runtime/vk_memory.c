@@ -27,6 +27,7 @@
 #include "vk.h"
 #include "write_census.h"
 #include "vk_vertex_cache.h"
+#include "vk_wbdiff.h"
 #include "platform/platform.h"
 #include "ui/menu.h"
 
@@ -114,6 +115,8 @@ typedef struct PoolRec {
     uint8_t due;                       // replay: a mirror put off for that (first_use)
     uint8_t apart;                     // replay: its partial mirror could not hold an access (partial_refused)
     uint32_t rest;                     // replay: up to this submission (msub) the partial mirror is not used (mirror_rest)
+    struct WbdTrack *wbt[4];           // replay: runs of mirror pages whose write-back goes by changed pages (wbd_plan)
+    uint8_t nwbt;
 } PoolRec;
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
@@ -571,7 +574,10 @@ static PoolRec *phys_find(const pool_t *key) {
 
 static void partial_free(VkCtx *c, PoolRec *r);   // "partial mirror": its pages, its buffer
 
+static void wbd_untrack_all(PoolRec *r, int now);
+
 static void destroy_rec(VkCtx *c, PoolRec *r) {
+    wbd_untrack_all(r, 1);
     if (r->partial) partial_free(c, r);
     else if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
@@ -2111,6 +2117,7 @@ static PlatMutex flush_lock = PLAT_MUTEX_INIT;
 typedef struct {
     uint64_t subs, syncs, upload_bytes, upload_copies, first_n, first_bytes, wb_bytes, wb_copies, wb_ranges;
     uint64_t presnap_queries, sync_queries, presnap_t, sync_t, prologues, presnap_bytes;
+    uint64_t wbd_passes, wbd_bytes;    // write-back by changed pages: passes, bytes of the pages they compared
 } MirrorAcc;
 static MirrorAcc mrep;                 // replay: this submission
 static MirrorAcc macc;                 // mirror_stat_lock: since the last summary
@@ -3626,6 +3633,7 @@ void vk_mem_give_back(const char *why) {
         whole = 1;
         uint64_t n = r->import_hi - r->import_lo;
         if (r->staged) stage_settle(r);
+        wbd_untrack_all(r, 0);
         vk_exec_draw_buffer_gone(r->mbuf);
         vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
@@ -3971,13 +3979,171 @@ void vk_mem_mirror_begin(void) {
 
 int vk_mem_mirror_pending(void) { return npend; }
 
+// ---------------------------------------------------------------- write-back by changed pages (GitHub #167)
+// A range of wbd_min bytes or more that a submission wrote into a mirror (whole or partial, not staged) goes back by the
+// 4 KiB pages whose sums changed (vk_wbdiff.c says why that is exact). A pool keeps up to 4 runs of pages with their sums
+// (tracks); ranges that no track holds get one, which takes in the tracks it overlaps or comes within WBD_NEAR pages of,
+// every page invalid at first. A copy into the mirror (the prologue's) invalidates the pages it covers.
+// TOTK_WB_DIFF_MB=<n> (a test switch): ranges of n MiB or more go this way, 0 none (every range is copied whole, as up
+// to 0.4.6).
+#define WBD_NEAR 256
+#define WBD_TRACKS 4
+static uint64_t wbd_min = 8ull << 20;
+static int wbd_read;
+static MRange *wbig;                   // replay: this submission's ranges for it
+static int nwbig, cwbig;
+typedef struct { PoolRec *r; WbdTrack *t; WbdSpan w; VkBuffer dst; uint64_t dst_off; int sums_only; } WbdPass;
+static WbdPass *wpass;
+static int nwpass, cwpass;
+static WbdRange *wrg, *wrest;          // scratch, cwrg each
+static WbdSpan *wspan, *wwin;          // cwrg, cwwin
+static int cwrg, cwwin;
+
+static void wbd_untrack(PoolRec *r, int i, int now) {
+    WbdTrack *t = r->wbt[i];
+    memmove(r->wbt + i, r->wbt + i + 1, (size_t)(r->nwbt - i - 1) * sizeof *r->wbt);
+    r->nwbt--;
+    if (now) vk_wbd_track_destroy(t);
+    else vk_wbd_track_free(t);
+}
+
+static void wbd_untrack_all(PoolRec *r, int now) {
+    while (r->nwbt) wbd_untrack(r, r->nwbt - 1, now);
+}
+
+static int wbd_pool_ok(const PoolRec *r) {
+    if (r->mstate != MS_ON || r->staged || r->smap || !r->mbuf || resting(r)) return 0;
+    if ((r->import_hi - r->import_lo) & (WBD_PAGE - 1)) return 0;   // the last window would end past the buffers
+    return !r->nx || !(r->xstride & (WBD_PAGE - 1));                // a window's offset in its part, a whole page
+}
+
+static WbdTrack *wbd_find(const PoolRec *r, uint64_t p0, uint64_t p1) {
+    for (int i = 0; i < r->nwbt; i++)
+        if (r->wbt[i]->p0 <= p0 && r->wbt[i]->p1 >= p1) return r->wbt[i];
+    return NULL;
+}
+
+// A track holds pages [p0, p1) after this, unless there was no memory for it.
+static void wbd_ensure(PoolRec *r, uint64_t p0, uint64_t p1) {
+    if (wbd_find(r, p0, p1)) return;
+    for (int i = 0; i < r->nwbt;) {
+        WbdTrack *t = r->wbt[i];
+        if (t->p0 <= p1 + WBD_NEAR && p0 <= t->p1 + WBD_NEAR) {
+            if (t->p0 < p0) p0 = t->p0;
+            if (t->p1 > p1) p1 = t->p1;
+            wbd_untrack(r, i, 0);   // the commands recorded so far may name it
+            i = 0;
+        } else i++;
+    }
+    if (r->nwbt == WBD_TRACKS) wbd_untrack(r, 0, 0);
+    WbdTrack *t = vk_wbd_track_new(p0, p1);
+    if (t) r->wbt[r->nwbt++] = t;
+}
+
+static void *wbd_room(void *p, int *cap, int n, size_t size) {
+    if (n <= *cap) return p;
+    int c = *cap ? *cap : 16;
+    while (c < n) c *= 2;
+    void *q = realloc(p, (size_t)c * size);
+    if (!q) rt_fatal("vk: out of memory (write-back by changed pages)");
+    *cap = c;
+    return q;
+}
+
+static void wbd_scratch(int n) {
+    int c = cwrg;
+    wrg = wbd_room(wrg, &c, n, sizeof *wrg), c = cwrg;
+    wrest = wbd_room(wrest, &c, n, sizeof *wrest), c = cwrg;
+    wspan = wbd_room(wspan, &c, n, sizeof *wspan), cwrg = c;   // the same growth for all three
+}
+
+// Prologue, after its copies: pend is sorted by pool and offset.
+static void wbd_invalidate(VkCommandBuffer cb) {
+    for (int i = 0; i < npend;) {
+        PoolRec *r = pend[i].r;
+        if (!r->nwbt) {
+            while (i < npend && pend[i].r == r) i++;
+            continue;
+        }
+        uint64_t lo = pend[i].off, hi = lo + pend[i].size;
+        for (i++; i < npend && pend[i].r == r && pend[i].off <= hi; i++)
+            if (pend[i].off + pend[i].size > hi) hi = pend[i].off + pend[i].size;
+        for (int k = 0; k < r->nwbt; k++) vk_wbd_invalidate(cb, r->wbt[k], lo, hi);
+    }
+}
+
+// vk_mem_mirror_end: moves this submission's large ranges out of wbl into passes; a range they cannot take goes back.
+static void wbd_plan(void) {
+    nwpass = 0;
+    if (!wbd_read) {
+        wbd_read = 1;
+        const char *e = cfg_get("TOTK_WB_DIFF_MB");
+        if (e && *e) wbd_min = strtoull(e, NULL, 10) << 20;
+        if (e && *e) rt_log("mem: write-back by changed pages for ranges of %llu MiB or more (TOTK_WB_DIFF_MB)",
+                            (unsigned long long)(wbd_min >> 20));
+    }
+    int any = 0;
+    for (int i = 0; wbd_min && i < nwbl && !any; i++) any = wbl[i].size >= wbd_min && wbd_pool_ok(wbl[i].r);
+    if (!any || !vk_wbd_ready()) return;
+    nwbig = 0;
+    int keep = 0;
+    for (int i = 0; i < nwbl; i++) {
+        if (wbl[i].size < wbd_min || !wbd_pool_ok(wbl[i].r)) { wbl[keep++] = wbl[i]; continue; }
+        if (nwbig == cwbig) grow((void **)&wbig, &cwbig, sizeof *wbig);
+        wbig[nwbig++] = wbl[i];
+    }
+    nwbl = keep;
+    qsort(wbig, (size_t)nwbig, sizeof *wbig, range_cmp);
+    uint64_t maxw = vk_wbd_max_pages();
+    for (int i = 0; i < nwbig;) {
+        PoolRec *r = wbig[i].r;
+        int j = i;
+        while (j < nwbig && wbig[j].r == r) j++;
+        int n = j - i;
+        wbd_scratch(n);
+        for (int k = 0; k < n; k++) wrg[k] = (WbdRange){wbig[i + k].off, wbig[i + k].off + wbig[i + k].size};
+        int nrest, ns = vk_wbd_spans(wrg, n, r->import_hi - r->import_lo, wspan, wrest, &nrest);
+        for (int k = 0; k < nrest; k++) range_add(&wbl, &nwbl, &cwbl, r, wrest[k].lo, wrest[k].hi - wrest[k].lo);
+        // Every track first: making one may take in another that an earlier span would have used.
+        for (int k = 0; k < ns;) {
+            uint64_t p0 = wspan[k].p0, p1 = wspan[k].p1;
+            for (k++; k < ns && wspan[k].p0 <= p1 + WBD_NEAR; k++) p1 = wspan[k].p1;
+            wbd_ensure(r, p0, p1);
+        }
+        uint64_t part = r->nx ? r->xstride >> WBD_PAGE_SHIFT : 0;
+        for (int k = 0; k < ns; k++) {
+            WbdSpan *s = &wspan[k];
+            WbdTrack *t = wbd_find(r, s->p0, s->p1);
+            if (!t) {   // no memory for a track: copied whole
+                for (int q = 0; q < s->n; q++) range_add(&wbl, &nwbl, &cwbl, r, s->r[q].lo, s->r[q].hi - s->r[q].lo);
+                continue;
+            }
+            int cw = (int)((s->p1 - s->p0) / maxw + (part ? (s->p1 - s->p0) / part : 0) + 2);
+            wwin = wbd_room(wwin, &cwwin, cw, sizeof *wwin);
+            int nw = vk_wbd_windows(s, maxw, part, wwin, cw);
+            for (int w = 0; w < nw; w++) {
+                uint64_t lo = wwin[w].p0 << WBD_PAGE_SHIFT;
+                uint32_t x = import_part(r, lo);
+                if (nwpass == cwpass) grow((void **)&wpass, &cwpass, sizeof *wpass);
+                // A fresh track's first pass takes the sums alone, and its ranges go back as a buffer copy.
+                if (t->fresh)
+                    for (int q = 0; q < wwin[w].n; q++)
+                        range_add(&wbl, &nwbl, &cwbl, r, wwin[w].r[q].lo, wwin[w].r[q].hi - wwin[w].r[q].lo);
+                wpass[nwpass++] = (WbdPass){r, t, wwin[w], r->nx ? r->xbuf[x] : r->buf, lo - (uint64_t)x * r->xstride, t->fresh};
+            }
+        }
+        i = j;
+    }
+}
+
 void vk_mem_mirror_prologue(VkCommandBuffer cb) {
     partial_filter();
     if (!npend) return;
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     copy_ranges(cb, pend, npend, 1, &mrep.upload_bytes, &mrep.upload_copies);
-    mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+    wbd_invalidate(cb);   // pend is sorted by pool and offset now
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
              VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     npend = 0;
     mrep.prologues++;
@@ -4112,8 +4278,6 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     sub_fence[msub & 255] = fence;   // partial mirror: when this submission's pages may be unbound
     int rec = 0;
     if (nwbl) {
-        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                 VK_ACCESS_2_TRANSFER_READ_BIT);
         for (int i = 0; i < nwbl; i++) wbl[i].r->wb_sub = msub;
         if (wmarks.n) {   // stage_census reads them when these write-backs arrive
             StageJob *j = stage_open();
@@ -4121,11 +4285,31 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
             wmarks.n = 0;
         }
         mrep.wb_ranges += (uint64_t)nwbl;
+        wbd_plan();
+        if (nwpass) {   // before the barrier: the counter's and a fresh track's zeros
+            rec += vk_wbd_begin(cb, fence);
+            for (int i = 0; i < nwpass; i++) rec += vk_wbd_prepare(cb, wpass[i].t);
+        }
+        VkPipelineStageFlags2 cs = nwpass ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0;
+        VkAccessFlags2 ca = nwpass ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0;
+        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT | cs,
+                 VK_ACCESS_2_TRANSFER_READ_BIT | ca);
         rec += copy_ranges(cb, wbl, nwbl, 0, &mrep.wb_bytes, &mrep.wb_copies) + 2;
-        mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        if (nwpass) {
+            if (nwbl)   // the same bytes may be in both
+                mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, cs,
+                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT), rec++;
+            for (int i = 0; i < nwpass; i++) {
+                WbdPass *p = &wpass[i];
+                rec += vk_wbd_record(cb, p->t, &p->w, p->r->mbuf, p->dst, p->dst_off, !i, p->sums_only);
+                mrep.wbd_bytes += (p->w.p1 - p->w.p0) << WBD_PAGE_SHIFT;
+            }
+            mrep.wbd_passes += (uint64_t)nwpass;
+        }
+        mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT | cs, VK_ACCESS_2_TRANSFER_WRITE_BIT | ca,
                  VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                  VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-        nwbl = 0;
+        nwbl = nwpass = 0;
     }
     if (mirror_verify) rec += verify_record(cb, fence);
     plat_mutex_lock(&mirror_stat_lock);
@@ -4163,7 +4347,11 @@ static void mirror_log(uint64_t frame) {
     double f = frame > last ? (double)(frame - last) : 1.0, M = 1048576.0;
     last = frame;
     uint64_t fc = (uint64_t)plat_xchg64(&m_flush_calls, 0), fb = (uint64_t)plat_xchg64(&m_flush_bytes, 0);
-    char ver[160] = "";
+    char ver[160] = "", wbd[160] = "";
+    uint64_t wcopied = vk_wbd_copied();
+    if (a.wbd_passes || wcopied)
+        snprintf(wbd, sizeof wbd, "; by changed pages: %.1f passes over %.3f MiB, %.3f MiB of pages copied", a.wbd_passes / f,
+                 a.wbd_bytes / f / M, (double)(wcopied << WBD_PAGE_SHIFT) / f / M);
     if (mirror_verify)
         snprintf(ver, sizeof ver, "; verify: pages compared %lld, skipped %lld (written since), mismatches %lld",
                  (long long)plat_xchg64(&v_pages, 0), (long long)plat_xchg64(&v_skipped, 0),
@@ -4171,13 +4359,13 @@ static void mirror_log(uint64_t frame) {
     rt_log("mem: mirror frame %llu: pools %lld, %.1f MiB device-local; stay imported: budget %lld (%.1f MiB), untracked "
            "%lld, overlapping %lld, failed %lld; per frame: submits %.2f, syncs %.1f, upload %.3f MiB in %.1f ranges, "
            "first use %.2f pools %.3f MiB, write-back %.3f MiB in %.1f ranges, flush calls %.1f (%.3f MiB), queries "
-           "%.1f pre-snap (%.1f MiB) + %.1f sync, prologues %.2f, tracking cpu %.3f ms (pre-snap %.3f, syncs %.3f)%s",
+           "%.1f pre-snap (%.1f MiB) + %.1f sync, prologues %.2f, tracking cpu %.3f ms (pre-snap %.3f, syncs %.3f)%s%s",
            (unsigned long long)frame, (long long)m_live_n, m_live_bytes / M, (long long)m_refused_n[MR_BUDGET],
            m_refused_bytes[MR_BUDGET] / M, (long long)m_refused_n[MR_UNTRACKED], (long long)m_refused_n[MR_OVERLAP],
            (long long)m_refused_n[MR_ALLOC], a.subs / f, a.syncs / f, a.upload_bytes / f / M, a.upload_copies / f,
            a.first_n / f, a.first_bytes / f / M, a.wb_bytes / f / M, a.wb_copies / f, fc / f, fb / f / M,
            a.presnap_queries / f, a.presnap_bytes / f / M, a.sync_queries / f, a.prologues / f, qpc_ms(a.presnap_t + a.sync_t) / f,
-           qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, ver);
+           qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, wbd, ver);
     partial_log(frame);
 }
 
@@ -4677,4 +4865,6 @@ void vk_mem_shutdown(void) {
     plat_mutex_lock(&gen_lock);
     for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), free(told_chunk[i]), gen_chunk[i] = told_chunk[i] = NULL;
     plat_mutex_unlock(&gen_lock);
+    nwbig = nwpass = 0;
+    vk_wbd_shutdown();   // the pools' tracks went with them (destroy_rec)
 }

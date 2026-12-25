@@ -32,7 +32,18 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
   hears of it (`gpu_told`), the mirror's next sync does not copy it in again. Reported as a CPU write up to 0.4.6, a sky
   battle's compute shaders (a guarded storage buffer of 400,000,024 declared bytes, about 1.6 % of its pages changed)
   sent 400 MB back and the same 400 MB in again every frame (GitHub #167; `tests/hwaoi/test_mirror_write_back.py`).
-  The write-back of the whole declared range is still there.
+- A range of 8 MiB or more that a submission wrote into a whole or partial mirror (not a staged one) goes back by changed
+  4 KiB pages (`vk_wbdiff.c`, `shaders/wb_diff.comp`, `vk_memory.c wbd_plan`): a 128-bit sum per page on the GPU, compared
+  with the page's sum after the last pass, and only the pass's byte ranges of a changed or invalid page are written. A
+  pool keeps up to 4 tracks of pages with their sums; the prologue's copies into the mirror invalidate the pages they
+  cover (`wbd_invalidate`), which is what keeps a valid page's mirror bytes equal to its guest memory. Ranges that share a
+  page go into one pass (two passes would compare the page twice), at most 4 of them; windows stop at the storage buffer
+  range (1 GiB at most) and at an import's parts. A fresh track's first pass takes the sums alone and its ranges go back
+  as a buffer copy. The shader's writes into guest memory go over PCIe and must be 16 bytes a thread side by side: a
+  first version's 4-byte writes 32 bytes apart took 8 s for 464 MB and about 100 ms for the 5 MB a frame of the sky
+  battle changes. `TOTK_WB_DIFF_MB=<n>` (a test switch): ranges of n MiB or more, 0 none.
+  The `mem: mirror frame` line says the passes, the bytes they compared and the pages they copied
+  (`tests/hwaoi/test_wb_diff_gpu.py`).
 - A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
   ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
   `vk_mem_refused`: walk would run a whole called command buffer twice).

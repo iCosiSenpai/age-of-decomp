@@ -1,0 +1,90 @@
+// Age of Decomp: the write-back of a VRAM mirror's large written ranges (GitHub #167, vk_wbdiff.c). Original code.
+// One work group per 4 KiB page of the window: a 128-bit sum of the page's bytes, compared with the sum this page had
+// at the end of the last pass over it; when it differs, or the page was invalidated since (its sum is not valid), the
+// bytes of the page that lie in one of the pass's byte ranges go into the imported buffer, which is guest memory.
+//
+// Each 16-byte piece of the page goes through a keyed 128-bit permutation (add-rotate-xor steps, each one invertible,
+// so a different piece gives a different output) and the outputs are added up per 32-bit lane. A page whose bytes
+// changed and whose sum stays the same would need the changes to cancel out in all four lanes.
+// Thread t has pieces t and t + 128, so that a subgroup reads and writes 16 bytes a thread side by side: guest memory is
+// written over PCIe, where 4-byte writes 32 bytes apart made each word a transfer of its own (a first version took 8 s
+// for 464 MB, about 100 ms for the 5 MB a frame of the sky battle changes).
+#version 450
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Mirror { uvec4 m[]; } mirror;   // the window, from its first page
+layout(set = 0, binding = 1, std430) writeonly buffer Import { uvec4 v[]; } import_; // the same bytes of guest memory
+layout(set = 0, binding = 2, std430) buffer Sums { uvec4 s[]; } sums;                 // the track's pages
+layout(set = 0, binding = 3, std430) buffer Valid { uint v[]; } valid;               // 1: sums.s holds the page's sum
+layout(set = 0, binding = 4, std430) buffer Stats { uint n[]; } stats;               // pages copied, per slot
+
+layout(push_constant) uniform Pass {
+    uint pages;     // pages of the window
+    uint first;     // the window's first page in the track
+    uint slot;      // stats.n[slot]: pages this pass copied
+    uint nr;        // byte ranges below (1..4)
+    uvec2 r[4];     // [lo, hi) from the window's start, multiples of 4
+    uint mode;      // 0: compare and copy; 1: sums only (a fresh track: the ranges are copied whole beside it)
+} pc;
+
+shared uvec4 part[128];
+shared uint copy;
+
+uint rotl(uint x, uint k) { return (x << k) | (x >> (32u - k)); }
+
+uvec4 permute(uvec4 x, uint key) {
+    x += uvec4(key * 0x9E3779B9u, key * 0x7F4A7C15u + 1u, key * 0x85EBCA6Bu + 2u, key * 0xC2B2AE35u + 3u);
+    for (int i = 0; i < 3; i++) {
+        x.x += x.y; x.y = rotl(x.y, 13u) ^ x.x;
+        x.z += x.w; x.w = rotl(x.w, 16u) ^ x.z;
+        x.x += x.w; x.w = rotl(x.w, 21u) ^ x.x;
+        x.z += x.y; x.y = rotl(x.y, 17u) ^ x.z;
+    }
+    return x * uvec4(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du, 0x27D4EB2Fu);
+}
+
+bool in_ranges(uint b) {
+    for (uint i = 0u; i < pc.nr; i++)
+        if (b >= pc.r[i].x && b < pc.r[i].y) return true;
+    return false;
+}
+
+void put(uint q, uvec4 piece) {   // piece q of the window, the words of it that lie in the ranges
+    uint b = q * 16u;
+    bvec4 in4 = bvec4(in_ranges(b), in_ranges(b + 4u), in_ranges(b + 8u), in_ranges(b + 12u));
+    if (all(in4)) { import_.v[q] = piece; return; }
+    // A range's edge: the words alone (a uint view of the same buffer would need a second binding).
+    for (uint k = 0u; k < 4u; k++)
+        if (in4[k]) import_.v[q][k] = piece[k];
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    for (uint page = gl_WorkGroupID.x; page < pc.pages; page += gl_NumWorkGroups.x) {
+        uint q = page * 256u + t;   // the thread's two 16-byte pieces: q and q + 128
+        uvec4 a = mirror.m[q], b = mirror.m[q + 128u];
+        part[t] = permute(a, t) + permute(b, t + 128u);
+        barrier();
+        for (uint k = 64u; k > 0u; k >>= 1u) {
+            if (t < k) part[t] += part[t + k];
+            barrier();
+        }
+        if (t == 0u) {
+            uint at = pc.first + page;
+            uvec4 sum = part[0];
+            uint c = (valid.v[at] == 0u || any(notEqual(sums.s[at], sum))) ? 1u : 0u;
+            if (c != 0u) {
+                sums.s[at] = sum;
+                valid.v[at] = 1u;
+                if (pc.mode == 0u) atomicAdd(stats.n[pc.slot], 1u);
+            }
+            copy = pc.mode == 0u ? c : 0u;
+        }
+        barrier();
+        if (copy != 0u) {
+            put(q, a);
+            put(q + 128u, b);
+        }
+        barrier();   // part[] and copy are written again for the next page
+    }
+}

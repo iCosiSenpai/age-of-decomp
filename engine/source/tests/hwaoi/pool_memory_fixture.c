@@ -31,6 +31,29 @@ uint64_t fixture_writable(uint64_t addr, uint64_t n);
 #include "vk_memory.c"
 #include "ui/menu.h"
 
+// Write-back by changed pages (vk_wbdiff.c) needs a compute pipeline, which this fixture's card has not: off here, so every
+// range goes back whole as before. tests/hwaoi/test_wb_diff_gpu.py runs it on a real driver.
+int vk_wbd_ready(void) { return 0; }
+uint64_t vk_wbd_max_pages(void) { abort(); }
+int vk_wbd_spans(WbdRange *r, int n, uint64_t lim, WbdSpan *out, WbdRange *rest, int *nrest) {
+    (void)r, (void)n, (void)lim, (void)out, (void)rest, (void)nrest; abort();
+}
+int vk_wbd_windows(const WbdSpan *s, uint64_t maxw, uint64_t part, WbdSpan *out, int cap) {
+    (void)s, (void)maxw, (void)part, (void)out, (void)cap; abort();
+}
+WbdTrack *vk_wbd_track_new(uint64_t p0, uint64_t p1) { (void)p0, (void)p1; abort(); }
+void vk_wbd_track_free(WbdTrack *t) { (void)t; abort(); }
+void vk_wbd_track_destroy(WbdTrack *t) { (void)t; abort(); }
+int vk_wbd_prepare(VkCommandBuffer cb, WbdTrack *t) { (void)cb, (void)t; abort(); }
+int vk_wbd_invalidate(VkCommandBuffer cb, WbdTrack *t, uint64_t lo, uint64_t hi) { (void)cb, (void)t, (void)lo, (void)hi; abort(); }
+int vk_wbd_begin(VkCommandBuffer cb, uint64_t fence) { (void)cb, (void)fence; abort(); }
+int vk_wbd_record(VkCommandBuffer cb, WbdTrack *t, const WbdSpan *w, VkBuffer mirror, VkBuffer dst, uint64_t dst_off,
+                  int first, int sums_only) {
+    (void)cb, (void)t, (void)w, (void)mirror, (void)dst, (void)dst_off, (void)first, (void)sums_only; abort();
+}
+uint64_t vk_wbd_copied(void) { return 0; }
+void vk_wbd_shutdown(void) {}
+
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%sline %d: %s\n", all_log, __LINE__, #x); exit(1); } } while (0)
 #define MB (1ull << 20)
 #define PAGE 4096ull
