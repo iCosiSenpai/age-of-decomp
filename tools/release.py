@@ -178,9 +178,13 @@ def manifest() -> dict:
         # The copy in start too: the game reads the player's .nup while it plays (raw RomFS members stay in it);
         # --play checks it is the copy of the build and hands where it is now to the game (game.rs, HWAOI_NUP_PATH).
         # One argument, as the SDK guide asks.
+        # `opens`: what a player sees after Play (RecompLauncher's guide after 64fb72f, #1852: Straight to Game in
+        # Launcher Support). `--play` starts the built game without the launcher's window (lib.rs headless), the
+        # guide's "Your launcher starts the game without showing its window" = "game". Older launchers ignore the key.
         "start": {
             "program": ["AgeOfDecomp.exe", "AgeOfDecomp-x86_64.AppImage"],
             "args": ["--play", "--game-dir", GAME_DIR, "--game={input:nup}", "--dlss={input:dlss}"],
+            "opens": "game",
         },
         # `new`: the engine's own first hwaoi.ini (compiler/backend.py), used if RecompLauncher has to create the file
         # (a setting changed before setup): the setup step moves such an early file aside and merges it back after

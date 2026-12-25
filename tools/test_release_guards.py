@@ -359,6 +359,15 @@ class ReleaseGuardTests(unittest.TestCase):
         self.assertRegex(release.BUILD_ID, r"^[0-9a-f]{40}$")
         self.assertEqual(m["inputs"][0]["check"], {"nup_build_id": release.BUILD_ID})
 
+    def test_play_says_it_goes_straight_into_the_game(self):
+        # RecompLauncher's guide after 64fb72f (#1852): Launcher Support's Straight to Game needs `"opens": "game"`
+        # in `start`; without it, or with "launcher", the page shows no Full Support. `--play` starts the game without
+        # the launcher's window. 0.95 Beta 2 reads the profile without the key's meaning (no deny_unknown_fields).
+        m = release.manifest()
+        self.assertEqual(m["start"].get("opens"), "game")
+        self.assertIn("--play", m["start"]["args"])
+        self.assertNotIn("games", m)
+
     def test_the_setup_step_runs_the_program_players_start(self):
         # RecompLauncher's guide (beta 68): "Ship one program, and keep it the one players start". AgeOfDecomp.exe
         # runs `cli prepare …` without a window; the AppImage's AppRun hands `cli …` to aod-cli inside it.

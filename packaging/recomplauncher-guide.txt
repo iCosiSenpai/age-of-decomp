@@ -1,4 +1,4 @@
-b5a0d01c35393fbc5eb2ce20fea8dec191b91509
+ce8faba52a5b75e13f73d0c5f9035217ed71dac6
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-24) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-25). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -81,5 +81,10 @@ b5a0d01c35393fbc5eb2ce20fea8dec191b91509
 # does the same for --dlss and paths.rs for a relative AOD_DATA_DIR, RECOMPLAUNCHER_DATA or AOD_ENGINE_DIR; "Bring Your
 # Recomps" is now Settings > Bring Your Games (b5a0d01, #1744): we name neither. recomplauncher_check at 16b28d4 on
 # the new manifest: level 3, 0 errors, 1 warning (saves not there yet: an unbuilt folder).
+# Read since b5a0d01 (main ce8faba, 2026-12-25): Launcher Support has four rows, Easy Setup, Straight to Game,
+# Game Settings and Cloud Saves (64fb72f, #1852); Straight to Game is `start.opens`, "game" when Play opens the
+# game or a launcher that shows no window: ours (--play, lib.rs headless), so start says "opens": "game";
+# Verified Copies left the box, nup_build_id still finds and checks the copy. 0.95 Beta 2 (what players have)
+# reads a profile without deny_unknown_fields, so it ignores the new key.
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.
