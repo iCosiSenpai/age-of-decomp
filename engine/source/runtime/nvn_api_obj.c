@@ -1011,14 +1011,15 @@ NVN_API(nvnQueuePresentTexture) {
     uint64_t grid = align_grid(period, &vblank, &refresh), n = grid;
     if (grid) period = grid * refresh;   // the display's own period: no slot drifts off the refreshes
     uint64_t wait = pace(&o->pace, now, period), slot = now + wait, free_at = slot + period;
-    // A picture made after its slot goes out at once, as before, and the next slot is a frame after the refresh it will
-    // be shown at, not in that same one. A game that does not keep up (two of the last 16 pictures late or more) is left
-    // to the pacer alone, as before: slots on the refreshes would only make it wait for them.
+    // A picture made after its slot goes out at once, as before (its time stays now: with TOTK_PRESENT_HOLD the back end
+    // would hold it to the time it is given), and the next slot is a frame after the refresh it will be shown at, not in
+    // that same one. A game that does not keep up (two of the last 16 pictures late or more) is left to the pacer alone,
+    // as before: slots on the refreshes would only make it wait for them.
     static uint32_t late;   // the last pictures, a 1 for each one made after its slot
     late = late << 1 | !wait;
     if (n && __builtin_popcount(late & 0xffff) <= 1) {
         if (wait) slot = o->pace = align_next(slot, vblank, refresh), free_at = slot + period;
-        else slot = o->pace = align_next(now + ALIGN_SLACK_NS, vblank, refresh), n = 0;
+        else o->pace = align_next(now + ALIGN_SLACK_NS, vblank, refresh), n = 0;
     } else n = 0;
     static volatile int32_t told = -1;   // the way logged last
     if (plat_xchg32(&told, grid != 0) != (grid != 0)) {
