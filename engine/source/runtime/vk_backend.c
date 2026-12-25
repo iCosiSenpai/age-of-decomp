@@ -42,6 +42,7 @@ typedef struct {
     int w, h, has_crop, crop[4];
     uint64_t frame, at, queued, value;
     uint32_t fg_frame;   // frame generation: the game's frame this picture belongs to (aod_dlss.h), 0 without it
+    int hold;            // the host present waits until at: present_hold, or a mailbox picture on the refreshes
 } PresentJob;
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
@@ -97,7 +98,7 @@ static void present_main(void *arg) {
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
-        if (present_hold()) wait_until(j.at);
+        if (j.hold) wait_until(j.at);
         uint64_t t1 = kern_now_ns();
         vk_present_flip();
         // TOTK_TRACE=present: one line per present: the host present's interval, the interval of the game's present
@@ -310,7 +311,7 @@ static void picture_check(uint64_t frame) {
 // The present after the frame count: resolves the image and hands the blit to the present thread. queued: when the game
 // presented; value: the timeline value queued for this present (asynchronous replay), 0 for the next one (synchronous).
 static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uint64_t queued, uint64_t frame,
-                          uint64_t value) {
+                          uint64_t value, int hold) {
     static volatile int32_t n_skipped;
     vk_exec_frame_log(t, frame);
     vk_mem_census(frame);
@@ -331,7 +332,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     // Frame generation: the game's frame ends here. Its number goes with the picture, so the present finds the scene
     // (depth, motion vectors, camera) that made it even when the next frame's scene is recorded first.
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
-                    .at = at_ns, .queued = queued, .value = value, .fg_frame = aod_fg_frame_end()};
+                    .at = at_ns, .queued = queued, .value = value, .fg_frame = aod_fg_frame_end(), .hold = hold};
     if (crop) {
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
@@ -355,7 +356,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
 // ---- Asynchronous replay
 enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE, RI_WRITE_BACK };
 typedef struct {
-    int kind, n, has_crop, crop[4];
+    int kind, n, has_crop, crop[4], hold;
     uint64_t value, submit_no, at, queued, submitted_ticks;
     uint64_t *h;
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
@@ -437,7 +438,7 @@ static void replay_main(void *arg) {
             free((void *)it.tex);
         } else {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
-            present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
+            present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value, it.hold);
         }
         plat_mutex_lock(&rl);
         if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
@@ -547,12 +548,15 @@ void gfx_exit_log(void) {
     if (!plat_xchg32(&crumbs, 1)) vk_crumbs_exit_log();
 }
 
+int nvn_present_aligned(void);   // nvn_api_obj.c: this picture goes on the monitor's refreshes (present_align.h)
+
 static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     vk_sync_start();
+    int hold = present_hold() || nvn_present_aligned();
     if (!gfx_replay_async()) {
         uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
         perf_present(frame);   // before vk_exec_frame_log, which resets the frame's exec counts the flight recorder reads
-        present_image(t, crop, at_ns, kern_now_ns(), frame, 0);
+        present_image(t, crop, at_ns, kern_now_ns(), frame, 0, hold);
         return;
     }
     // Frame bound: the replay thread handled the previous present before this one is queued.
@@ -568,7 +572,7 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     uint64_t frame = ++game_frames;
     perf_present(frame);
     if (frame % 1800 == 0) replay_log(frame, 0);
-    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns()};
+    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns(), .hold = hold};
     if (crop) {
         it.has_crop = 1;
         for (int i = 0; i < 4; i++) it.crop[i] = crop[i];

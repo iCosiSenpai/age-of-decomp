@@ -218,3 +218,12 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   while fewer than 60 pictures a second come; at a steady 60 the words give exactly the game's own arithmetic.
   `SLOW_TEST=<ms>` adds that much work to every update. Measured with the battle's clock (battle object +0x1c).
 - **`plat_timer_1ms`** refuses Windows 11's throttling of a process without a visible window.
+- **Mailbox pictures on the monitor's refreshes** (GitHub #154, `runtime/present_align.h`, `nvn_api_obj.c align_grid`):
+  with *Fast* (mailbox) and a frame limit that is a whole number of refreshes (60 at 60 or 59.94 Hz, 30 at 60 Hz, 60 at
+  120 Hz) the pacer's slots go on the refreshes the desktop compositor counts (`plat_display_vblank`, Windows:
+  DwmGetCompositionTimingInfo; none on Linux) and the back end holds each picture until `ALIGN_MARGIN_NS` (2 ms) before
+  its slot (`PresentJob.hold`, `nvn_present_aligned`); a picture made after its slot goes out at once, as before. The
+  compositor's grid is used only when its refresh is the window's monitor's. `TRACE=present` logs where each host present
+  fell among the refreshes (`gfx_present.c vb_note`) and, every 300, how many came 0, 1, 2 or more refreshes after the one
+  before. VK_KHR_present_wait is no display time on NVIDIA's Windows driver (it returned 1 to 6 ms after each present,
+  with FIFO too). Tests: `tests/hwaoi/test_present_align.py`.

@@ -1920,7 +1920,8 @@ void plat_commit_info(double *proc_mb, double *used_mb, double *limit_mb) {
     if (private_bytes) *proc_mb = (double)(private_bytes >> 20);
 }
 
-double plat_commit_growth_mb(void) { return 0; }   // the commit limit does not grow by itself here
+double plat_commit_growth_mb(void) { return 0; }
+int plat_display_vblank(uint64_t *vblank_ns, uint64_t *period_ns) { (void)vblank_ns, (void)period_ns; return 0; }   // the commit limit does not grow by itself here
 
 // ---- child processes
 

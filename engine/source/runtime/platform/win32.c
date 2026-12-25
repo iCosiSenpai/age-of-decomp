@@ -10,6 +10,7 @@
 #include <tlhelp32.h>
 #include <restartmanager.h>
 #include <shellapi.h>
+#include <dwmapi.h>   // DWM_TIMING_INFO alone: the call is loaded (plat_display_vblank)
 #include <timeapi.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -305,6 +306,23 @@ uint64_t plat_now_ns(void) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     return plat_scaled(qpc_ns, (uint64_t)t.QuadPart);
+}
+
+int plat_display_vblank(uint64_t *vblank_ns, uint64_t *period_ns) {
+    static HRESULT(WINAPI * timing)(HWND, DWM_TIMING_INFO *);   // loaded: dwmapi.dll is not linked
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        HMODULE m = LoadLibraryA("dwmapi.dll");
+        if (m) timing = (HRESULT(WINAPI *)(HWND, DWM_TIMING_INFO *))(void *)GetProcAddress(m, "DwmGetCompositionTimingInfo");
+    }
+    DWM_TIMING_INFO ti;
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    if (!timing || timing(NULL, &ti) != S_OK || !ti.qpcVBlank || !ti.qpcRefreshPeriod) return 0;
+    *vblank_ns = plat_scaled(qpc_ns, ti.qpcVBlank);
+    *period_ns = plat_scaled(qpc_ns, ti.qpcRefreshPeriod);
+    return 1;
 }
 
 // A high-resolution waitable timer per sleeping thread (Windows 10 1803+; one handle per thread, kept until exit)

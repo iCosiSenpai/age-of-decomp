@@ -457,6 +457,9 @@ void plat_commit_info(double *proc_mb, double *used_mb, double *limit_mb);
 // manages itself reports the most it may grow to, three times the RAM), each no more than its disk's free space less
 // 2 GB. 0 when none can grow or it is unknown (Linux: the commit limit does not grow).
 double plat_commit_growth_mb(void);
+// The display's last vertical blank and its refresh period as the desktop compositor counts them (Windows:
+// DwmGetCompositionTimingInfo, the whole desktop's), in plat_now_ns time. 0 when it cannot tell (Linux; no compositor).
+int plat_display_vblank(uint64_t *vblank_ns, uint64_t *period_ns);
 // This process's memory in bytes: resident (the working set) and private (Windows: committed private bytes; Linux: the
 // resident anonymous pages). 0 when unknown.
 void plat_process_memory(uint64_t *resident, uint64_t *private_bytes);
