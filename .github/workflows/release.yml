@@ -80,12 +80,14 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ca-certificates curl git xz-utils libatomic1 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10
+      # Node first: pnpm/action-setup installs pnpm with npm, and the bare image has none. Up to 0.4.5 the runner's own
+      # npm was found in the container; v0.4.6's first tag failed here with "spawn npm ENOENT".
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
       - name: Launcher frontend
         working-directory: apps/launcher
         run: |
