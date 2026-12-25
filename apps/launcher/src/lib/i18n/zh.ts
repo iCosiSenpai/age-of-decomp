@@ -265,6 +265,7 @@ export const zh: Record<string, string> = {
   "Joy-Con pair": "Joy-Con 组合",
   "Keep running in the background": "在后台继续运行",
   "Keyboard and mouse": "键盘和鼠标",
+  "Support the project": "支持本项目",
   "Language and console mode.": "语言和运行模式。",
   "Language": "语言",
   "Launcher data": "启动器数据",

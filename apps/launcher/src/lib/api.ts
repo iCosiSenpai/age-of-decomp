@@ -94,6 +94,7 @@ export const api = {
   onFgProgress: (cb: (fraction: number) => void) => listen<number>('fg-progress', cb),
   dlssPick: (path: string, kind: NvidiaFile = 'dlss') => invoke<DlssStatus>('dlss_pick', { path, kind }),
   dlssLicense: () => invoke<void>('dlss_license'),
+  openLink: (which: 'github' | 'discord' | 'sponsor') => invoke<void>('open_link', { which }),
   pickDlssFile: async (title: string, kind: NvidiaFile = 'dlss'): Promise<string | null> => {
     if (!isTauri) return kind === 'fg' ? 'D:\\Games\\Some game\\nvngx_dlssg.dll' : 'D:\\Games\\Some game\\nvngx_dlss.dll';
     const { open } = await import('@tauri-apps/plugin-dialog');

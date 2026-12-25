@@ -207,6 +207,7 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
       else demoDlss.ready = true;
       return { ...demoDlss };
     case 'dlss_license':
+    case 'open_link':
       return;
     default:
       return null;

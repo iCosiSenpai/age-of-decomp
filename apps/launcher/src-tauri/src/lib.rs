@@ -221,6 +221,25 @@ fn dlss_license() -> Res<()> {
     open_with_system(dlss::LICENSE_URL.as_ref())
 }
 
+/// The project's own pages, opened from the launcher's bottom bar: fixed addresses, the page names one of them and can
+/// ask for no other. GitHub, Senpai's Clubroom on Discord (README) and the Sponsor button's page (.github/FUNDING.yml).
+const LINKS: [(&str, &str); 3] = [
+    ("github", "https://github.com/iCosiSenpai/age-of-decomp"),
+    ("discord", "https://discord.gg/4jWhecrNgd"),
+    ("sponsor", "https://www.buymeacoffee.com/icosisenpai"),
+];
+
+fn link_address(which: &str) -> Option<&'static str> {
+    LINKS.iter().find(|(name, _)| *name == which).map(|(_, url)| *url)
+}
+
+/// Opens one of LINKS in the browser, the way dlss_license opens NVIDIA's licence.
+#[tauri::command]
+fn open_link(which: String) -> Res<()> {
+    let url = link_address(&which).ok_or_else(|| format!("unknown link {which}"))?;
+    open_with_system(url.as_ref())
+}
+
 /// Starts the system's opener (Explorer, xdg-open) on a folder or a web address. A thread waits for it, so on Linux
 /// an opener that has finished is not left behind as a zombie until the launcher closes.
 fn open_with_system(target: &std::ffi::OsStr) -> Res<()> {
@@ -599,7 +618,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state, set_ui, set_diagnostics, system_info, disk_info, find_nups, inspect_nup, set_game, start_prepare, cancel_prepare,
             get_settings, set_setting, reset_settings, list_pads, pad_state, pad_rumble, play, stop_game, open_folder,
-            licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, dlss_license
+            licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, dlss_license, open_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building Age of Decomp")
@@ -713,6 +732,19 @@ fn write_last_error(paths: &Paths, e: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bottom bar's links: web pages only, each name once, and nothing else opens.
+    #[test]
+    fn the_bottom_bar_opens_only_its_three_pages() {
+        for (name, url) in LINKS {
+            assert!(url.starts_with("https://"), "{name}: {url}");
+            assert_eq!(link_address(name), Some(url));
+        }
+        assert_eq!(LINKS.iter().filter(|(n, _)| *n == "github").count(), 1);
+        for other in ["", "GitHub", "file", "https://example.com", "C:\\Windows"] {
+            assert_eq!(link_address(other), None, "{other}");
+        }
+    }
 
     /// "Close the launcher when the game starts", and the window closed during play: the launcher left at once, the game
     /// opened behind the other windows without controllers, and nothing said how it ended.

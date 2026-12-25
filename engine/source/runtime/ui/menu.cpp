@@ -1615,9 +1615,24 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     if (split && ImGui::CalcTextSize(version).x > rail - 48 * scale) *split = '\n';
     dl->AddText(theme::fonts().small, ImGui::GetFontSize(), ImVec2(origin.x + 24 * scale, bar_y - 52 * scale),
                 theme::text_faint, version);
+    float tabs_end = origin.y + 123 * scale + (float)TAB_COUNT * item_h;
+    // Who makes the game and where to find the project, above the version: the bar below has no room left for it in
+    // every language. Text only: a link the menu opened would take the player out of the game (Alt+Tab is where
+    // GitHub #145's driver stopped). The launcher's bottom bar has the same pages as links (lib.rs LINKS). As many lines
+    // as fit under the tabs; a line wider than the rail is drawn a little smaller, never cut.
+    static const char *const credits[] = {"iCosiSenpai", "github.com/iCosiSenpai", "discord.gg/4jWhecrNgd",
+                                          "buymeacoffee.com/icosisenpai"};
+    float fs = ImGui::GetFontSize(), line_h = fs * 1.25f, room = rail - 48 * scale;
+    int lines = (int)(sizeof credits / sizeof *credits);
+    while (lines && bar_y - 52 * scale - 12 * scale - lines * line_h < tabs_end + 12 * scale) lines--;
+    float credit_y = bar_y - 52 * scale - 12 * scale - lines * line_h;
+    for (int k = 0; k < lines; k++) {
+        float w = ImGui::CalcTextSize(credits[k]).x, size = w > room ? fs * room / w : fs;
+        dl->AddText(theme::fonts().small, size, ImVec2(origin.x + 24 * scale, credit_y + k * line_h + (fs - size)),
+                    k ? theme::text_faint : theme::text_dim, credits[k]);
+    }
     ImGui::PopFont();
     static float overlap_logged;   // a layout check the menu's tests read: the tabs must end above the version line
-    float tabs_end = origin.y + 123 * scale + (float)TAB_COUNT * item_h;
     if (tabs_end > bar_y - 52 * scale && overlap_logged != scale) {
         overlap_logged = scale;
         rt_log("menu: the side bar's tabs run under the version line (scale %.2f, %.0f > %.0f)", scale, tabs_end,

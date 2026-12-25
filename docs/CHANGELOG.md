@@ -7,6 +7,13 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.7 (unreleased)
+
+### Launcher and the in-game menu
+- The launcher's bottom bar says who makes Age of Decomp, iCosiSenpai, and has buttons for the project's GitHub page,
+  Senpai's Clubroom on Discord and the Buy Me a Coffee page. The in-game menu shows the same addresses at the bottom of
+  its left column, as text, so that nothing takes you out of the game.
+
 ## 0.4.6 (2026-12-25)
 
 ### Starting and setting up
