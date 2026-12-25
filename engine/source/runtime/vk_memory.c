@@ -1888,7 +1888,8 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 // ones noted so far are on their way.
 void vk_mem_part_sent(void) { spend_part++; }
 
-void vk_gpu_written(uint64_t addr, uint64_t size) {
+// back: the bytes came from a mirror's write-back (vk_mem_gpu_wrote returned 1), and the mirror has them already.
+static void gpu_written(uint64_t addr, uint64_t size, int back) {
     int brought = 0;   // by a staged mirror: bring_changed has stamped the pages that changed, the mirror needs no more
     if (__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE) && size) {
         plat_mutex_lock_shared(&pool_lock);
@@ -1908,9 +1909,18 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
     }
+    // The texture cache hears of every GPU write (gpu_told's table, which page_newer reads too). The generation table
+    // that the mirrors' syncs read (mirror_sync, partial pages alike) says what guest memory has that a mirror may not:
+    // bytes a mirror wrote back it has already. Stamped there, a sky battle's compute shaders, which write into a storage
+    // buffer of 400 MB declared size every frame, had those 400 MB written back and copied into the mirror again a frame
+    // later (GitHub #167: 64 MiB a frame each way over 600 frames, the frames at 77 to 118 ms).
     if (brought) gpu_told(addr, size);
+    else if (back) gpu_told(addr, size);
     else vk_guest_written(addr, size);
 }
+
+void vk_gpu_written(uint64_t addr, uint64_t size) { gpu_written(addr, size, 0); }
+void vk_gpu_wrote_back(uint64_t addr, uint64_t size) { gpu_written(addr, size, 1); }
 
 static void shadow_log(uint64_t frame) {
     if (!__atomic_load_n(&shadow_any, __ATOMIC_ACQUIRE)) return;
@@ -3853,16 +3863,20 @@ static void census_note(const PoolRec *r, uint64_t off, uint64_t size, uintptr_t
     write_mark(&wmarks, r->import_lo + off, size, t);
 }
 
-void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
+// 1: the bytes go back from the mirror into the pool's own buffer, which is guest memory, at the submission's end, and the
+// mirror keeps them: the caller reports them at the fence with vk_gpu_wrote_back (GitHub #167). A staged mirror's
+// write-back (vk_gpu_written's `brought`) and a write through the imported buffer stay with vk_gpu_written.
+int vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     if (size) vk_vertex_cache_buffer_written(sp, size);
     PoolRec *r = sp->pool;
     uint64_t off;
     if (r && r->mstate == MS_NONE && size) r->imp_part = spend_part;
     if (r && r->partial && r->mstate == MS_ON && size && import_span(r, sp, &off)) partial_stale(r, off, size);
-    if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
+    if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return 0;
     mirror_write_diag(r, sp, size, (uintptr_t)__builtin_return_address(0));
     range_add(&wbl, &nwbl, &cwbl, r, sp->offset, size);
     census_note(r, sp->offset, size, (uintptr_t)__builtin_return_address(0));
+    return !r->staged && !r->smap;
 }
 
 void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {

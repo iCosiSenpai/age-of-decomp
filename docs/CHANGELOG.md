@@ -28,6 +28,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   game, as its guide now asks. Thanks to a player on RecompLauncher (2026-12-06), who reported that the download failed
   for them and FSR stayed off.
 
+### Speed
+- In the Knight Construct sky battles of chapter 3 (*The Behemoth in the Crater*), for about seven seconds over the
+  lava, the game fell to 8 to 13 FPS. There the game writes into a block of 400 MB of graphics memory every frame;
+  what came back from the graphics card was sent to it again a frame later, 400 MB each way. It is sent no more: on an
+  RTX 5070 Ti at 720p those frames take 35 to 41 ms instead of 77, and the frames before and after send about half as
+  much to the card as before. Copying the block back still costs those frames time, more on a laptop's graphics card:
+  that part is still being worked on. Thanks to RhonDhave01 (#167) for the report and the logs.
+
 ### Graphics memory
 - On a PC with little of Windows' memory to spare, the game no longer copies 4.7 GB of its graphics memory to the card
   while it loads only to drop that copy a second later: it makes the smaller copy, of the parts in use, at once. For

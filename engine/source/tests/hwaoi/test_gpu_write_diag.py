@@ -24,7 +24,7 @@ def source():
     helpers = "\n".join((function(draw, "static void gpu_write_binding_diag("),
                           function(memory, "static void mirror_write_diag("),
                           function(memory, "static int import_span("),
-                          function(memory, "void vk_mem_gpu_wrote(")))
+                          function(memory, "int vk_mem_gpu_wrote(")))
     return r'''
 #include <stdint.h>
 #include <stdlib.h>
@@ -42,7 +42,7 @@ typedef struct PoolRec {
  uint64_t storage_serial,lo,size,import_lo,import_hi;
  unsigned mstate;VkBuffer mbuf,buf;unsigned char partial;
  uint32_t nx;uint64_t xstride;VkBuffer *xbuf;   // nx 0: imported whole
- uint32_t imp_part;
+ uint32_t imp_part;uint8_t staged,*smap;   // a staged mirror or shadow storage: its write-back is not reported as one
 } PoolRec;
 typedef struct {PoolRec *r;uint64_t off,size;} MRange;
 static unsigned stale_calls;   // a partial mirror's write through the imported buffer (none in these cases)
@@ -123,19 +123,24 @@ int main(int argc,char **argv) {
  CHECK(mirror_lines==(on?64u:0u) && mirror_limits==(on?1u:0u));
  // Actual public marking behavior is independent of diagnostic enablement and
  // limits: retain all legal calls, byte counts and offsets exactly.
- span.pool=NULL;vk_mem_gpu_wrote(&span,LARGE);CHECK(!range_calls);
- span.pool=&pool;pool.mstate=0;vk_mem_gpu_wrote(&span,LARGE);CHECK(!range_calls);
- pool.mstate=MS_ON;span.buffer=(VkBuffer)(uintptr_t)3;vk_mem_gpu_wrote(&span,LARGE);CHECK(!range_calls);
- span.buffer=pool.mbuf;vk_mem_gpu_wrote(&span,0);CHECK(!range_calls);
- span.offset=17;vk_mem_gpu_wrote(&span,15);CHECK(range_calls==1 && last_range.r==&pool && last_range.off==17 && last_range.size==15);
- vk_mem_gpu_wrote(&span,LARGE);CHECK(range_calls==2 && last_range.off==17 && last_range.size==LARGE);
+ // It returns 1 for a write into a mirror that its write-back brings to guest memory, reported at the fence as
+ // such (vk_gpu_wrote_back, GitHub #167), 0 for every other.
+ span.pool=NULL;CHECK(!vk_mem_gpu_wrote(&span,LARGE));CHECK(!range_calls);
+ span.pool=&pool;pool.mstate=0;CHECK(!vk_mem_gpu_wrote(&span,LARGE));CHECK(!range_calls);
+ pool.mstate=MS_ON;span.buffer=(VkBuffer)(uintptr_t)3;CHECK(!vk_mem_gpu_wrote(&span,LARGE));CHECK(!range_calls);
+ span.buffer=pool.mbuf;CHECK(!vk_mem_gpu_wrote(&span,0));CHECK(!range_calls);
+ span.offset=17;CHECK(vk_mem_gpu_wrote(&span,15)==1);CHECK(range_calls==1 && last_range.r==&pool && last_range.off==17 && last_range.size==15);
+ CHECK(vk_mem_gpu_wrote(&span,LARGE)==1);CHECK(range_calls==2 && last_range.off==17 && last_range.size==LARGE);
+ pool.staged=2;CHECK(!vk_mem_gpu_wrote(&span,LARGE));pool.staged=0;   // its write-back is vk_gpu_written's `brought`
+ uint8_t shadow_byte;pool.smap=&shadow_byte;CHECK(!vk_mem_gpu_wrote(&span,LARGE));pool.smap=NULL;
+ range_calls-=2;
  CHECK(!stale_calls);
  // A partial mirror (GitHub #74): a write through the imported buffer marks the resident pages stale, nothing goes
  // back; a write into the mirror is marked as before.
  pool.partial=1;pool.buf=(VkBuffer)(uintptr_t)4;span.buffer=pool.buf;vk_mem_gpu_wrote(&span,64);
  CHECK(stale_calls==1 && range_calls==2);
  span.buffer=pool.mbuf;vk_mem_gpu_wrote(&span,64);CHECK(stale_calls==1 && range_calls==3 && last_range.size==64);
- CHECK(vertex_invalidations==7); // every nonempty write, including imported backing
+ CHECK(vertex_invalidations==9); // every nonempty write, including imported backing
  CHECK(config_reads==2);if(!on)CHECK(!stage_reads && !origin_reads && !hash_reads);
  puts("GPU write diagnostic checks passed");return 0;
 }
