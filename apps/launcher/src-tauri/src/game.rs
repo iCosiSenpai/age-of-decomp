@@ -91,8 +91,8 @@ fn in_use(exe: &Path) -> bool {
 }
 
 /// All a start needs before the controllers go to the game: the build and the player's copy are right, no game runs from
-/// this folder, and AMD's FSR files are there when FSR is chosen. `Ok(Some(why))`: those could not be fetched, and the
-/// game starts without FSR.
+/// this folder, and AMD's FSR files are beside it (fsr.rs: the release's own copies). `Ok(Some(why))`: FSR is chosen and
+/// those could not be put there, and the game starts without FSR.
 pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool, progress: impl FnMut(f64))
              -> Result<Option<String>, LaunchError> {
     check(cfg, paths, copy)?;
@@ -109,7 +109,8 @@ pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(crate::fsr::fetch(&crate::settings::read(cfg, paths), &paths::game_bin_dir(&output), stop, progress).err())
+    Ok(crate::fsr::fetch(&crate::settings::read(cfg, paths), paths.engine.as_deref(), &paths::game_bin_dir(&output), stop, progress)
+        .err())
 }
 
 pub struct Launched {
@@ -308,6 +309,7 @@ fn gpu_env(settings: &std::collections::BTreeMap<String, String>, older_game: bo
 pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&crate::nintendo::Handoff>,
               copy: Option<&Path>, dlss: Option<&Path>) -> Result<Launched, LaunchError> {
     let copy = copy.map(std::path::absolute).transpose().map_err(|e| LaunchError::Other(e.to_string()))?;
+    let dlss = dlss.map(std::path::absolute).transpose().map_err(|e| LaunchError::Other(e.to_string()))?;
     check(cfg, paths, copy.as_deref())?;
     // The child runs from its bin directory. Resolve CLI-relative paths before changing
     // its working directory, including resource and save paths passed in the environment.
@@ -401,7 +403,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     }
     // The player's own nvngx_dlss.dll (never shipped by us): RecompLauncher's nvidia.dlss input, else <data>/ngx.
     let own = crate::dlss::file(paths, crate::dlss::Kind::Dlss);
-    if let Some(ngx) = dlss.filter(|d| d.is_file()).or_else(|| own.is_file().then_some(own.as_path())) {
+    if let Some(ngx) = dlss.as_deref().filter(|d| d.is_file()).or_else(|| own.is_file().then_some(own.as_path())) {
         cmd.env("HWAOI_DLSS_NGX", ngx);
     }
     // NVIDIA's frame generation file (frame_gen), the player's own too: in <data>/ngx, whoever fetched the other one.

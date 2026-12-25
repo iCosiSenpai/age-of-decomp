@@ -41,12 +41,15 @@ impl Paths {
     }
 }
 
-/// The launcher's data folder from its sources, in order (an empty variable counts as unset).
+/// The launcher's data folder from its sources, in order (an empty variable counts as unset). A relative one is taken
+/// from the folder this program was started in, once: the game and the setup run in folders of their own, and get it
+/// whole.
 fn data_dir(aod: Option<OsString>, recomplauncher: Option<OsString>, portable: bool, exe_dir: &Path) -> PathBuf {
+    let whole = |d: OsString| std::path::absolute(&d).unwrap_or_else(|_| PathBuf::from(d));
     if let Some(d) = aod.filter(|d| !d.is_empty()) {
-        PathBuf::from(d)
+        whole(d)
     } else if let Some(d) = recomplauncher.filter(|d| !d.is_empty()) {
-        PathBuf::from(d)
+        whole(d)
     } else if portable {
         exe_dir.join("data")
     } else {
@@ -88,7 +91,7 @@ fn find_engine_from(exe_dir: &Path, configured: Option<PathBuf>) -> Option<PathB
     if let Some(d) = configured
         && engine_ok(&d)
     {
-        return Some(d);
+        return Some(std::path::absolute(&d).unwrap_or(d));   // the setup runs the engine from its own folder
     }
     let os = if cfg!(windows) { "windows" } else { "linux" };
     let mut candidates = vec![exe_dir.join("engine"), exe_dir.join("../lib/age-of-decomp/engine")];
@@ -272,9 +275,11 @@ mod tests {
     fn data_folder_follows_recomplauncher_after_our_own_override() {
         let exe = Path::new("release");
         let os = |s: &str| Some(OsString::from(s));
-        assert_eq!(data_dir(os("mine"), os("recompdata"), true, exe), PathBuf::from("mine"));
-        assert_eq!(data_dir(None, os("recompdata"), true, exe), PathBuf::from("recompdata"));
-        assert_eq!(data_dir(os(""), os("recompdata"), false, exe), PathBuf::from("recompdata"));
+        let whole = |s: &str| std::path::absolute(s).unwrap();
+        assert_eq!(data_dir(os("mine"), os("recompdata"), true, exe), whole("mine"));
+        assert_eq!(data_dir(None, os("recompdata"), true, exe), whole("recompdata"));
+        assert_eq!(data_dir(os(""), os("recompdata"), false, exe), whole("recompdata"));
+        assert!(data_dir(os("mine"), None, false, exe).is_absolute(), "the game and the setup run in other folders");
         assert_eq!(data_dir(None, os(""), true, exe), exe.join("data"));
         assert_eq!(data_dir(None, None, false, exe), platform_data_dir().join("AgeOfDecomp"));
     }

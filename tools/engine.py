@@ -51,6 +51,7 @@ XLATE_OUT = ENGINE / "work" / "build" / "hwaoi196608" / ("xlate-managed-irbanks"
 XLATE_EXE = "totk_xlate.exe" if WIN else "totk_xlate"
 
 MSYS2 = "https://repo.msys2.org/mingw/ucrt64/"
+FFX_SDK = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/"
 SDL_VERSION = "3.4.20"
 LLVM_VERSION = "20261020"
 PY_VERSION = "3.14.9"
@@ -117,7 +118,18 @@ PINS = {  # name: (url, sha256)
     # taken from it. The SDK also carries nvngx_dlss*.dll (NVIDIA RTX SDK licence): never staged or shipped.
     "streamline-sdk": ("https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
                        "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
+    # AMD FSR on Windows (runtime/vk_ffx.c): the two signed Vulkan DLLs of the FSR SDK 2.4.0, which its licence lists
+    # as MIT, and that licence. The release carries them: RecompLauncher's guide (after 55d92d5) lets a release fetch
+    # only what it may not ship itself, and the launcher copies them next to the game (fsr.rs, the same sums).
+    "fsr-loader-vk": (FFX_SDK + "signedbin/amd_fidelityfx_loader_vk.dll",
+                      "38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9"),
+    "fsr-upscaler-vk": (FFX_SDK + "signedbin/amd_fidelityfx_upscaler_vk.dll",
+                        "4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7"),
+    "fsr-license": (FFX_SDK + "docs/license.md", "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
+                    "FidelityFX-SDK-license.md"),
 }
+# The FSR pins the Windows bundle carries in fsr/, under these names.
+FSR_DLLS = {"fsr-loader-vk": "amd_fidelityfx_loader_vk.dll", "fsr-upscaler-vk": "amd_fidelityfx_upscaler_vk.dll"}
 # Streamline's own modules (MIT, the SDK's license.txt; signed by NVIDIA): DLSS, and for frame generation DLSS-G, Reflex
 # and its latency marks. Never the SDK's other binaries: nvngx_*.dll (NVIDIA RTX SDK licence) and NvLowLatencyVk.dll
 # (NVIDIA's SDK licence, bin/x64/reflex.license.txt; Reflex runs through the driver's VK_NV_low_latency2 instead).
@@ -1113,8 +1125,16 @@ def cmd_stage(args) -> None:
             for name in STREAMLINE_DLLS:
                 (streamline / name).write_bytes(z.read(f"bin/x64/{name}"))
             (STAGE / "licenses" / "streamline-LICENSE.txt").write_bytes(z.read("license.txt"))
+        # AMD FSR (runtime/vk_ffx.c loads them from the game's folder): the launcher copies them there before every
+        # start (fsr.rs), so neither it nor the game downloads them
+        fsr = STAGE / "fsr"
+        fsr.mkdir()
+        for pin, name in FSR_DLLS.items():
+            shutil.copy2(fetch(pin), fsr / name)
+        shutil.copy2(fetch("fsr-license"), STAGE / "licenses" / "FidelityFX-SDK-license.md")
         missing = [name for name in (*WINDOWS_LICENSES, "dotnet-LICENSE.TXT", "dotnet-THIRD-PARTY-NOTICES.TXT",
-                                     "streamline-LICENSE.txt") if not (STAGE / "licenses" / name).is_file()]
+                                     "streamline-LICENSE.txt", "FidelityFX-SDK-license.md")
+                   if not (STAGE / "licenses" / name).is_file()]
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
     else:
