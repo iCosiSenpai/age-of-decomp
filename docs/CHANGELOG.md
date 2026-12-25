@@ -7,21 +7,23 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.6 (unreleased)
+## 0.4.6 (2026-12-25)
 
 ### Starting and setting up
 - The game could stay on a black screen for ever while it loaded, before the title or a menu, with the sound still
   running. It happened when a loading ended faster than the game expected, mostly on a busy PC: the game then wiped its
   own "finished" and went on waiting for it. It keeps it now.
 - On Windows 10 without its later updates the program that translates the game's shaders could not start: the game ran,
-  with sound, and had no picture. It starts there now, and the setup tries it out before and after the build: if
-  something else stops it, an antivirus for example, the setup says so instead of handing over a game without a picture.
+  with sound, and had no picture. It starts there now, and so does the Bluetooth helper for Switch 2 controllers. The
+  setup tries the translator out before and after the build: if something else stops it, an antivirus for example, the
+  setup says so instead of handing over a game without a picture. Not tried on such a Windows here.
 - If the game runs but its picture stays black, it now says so in the picture and in the window's title, with the reason
   where it knows it and what you can do. The log has the numbers, your system and the overlays of other programs.
 - When the program that translates the shaders stops, hangs or is blocked for a while, the game tries again by itself and
   what was missing appears. Before, it stayed missing until the next start, and on Linux the game could close without a
   word.
 - On Windows, a game closed at the very moment it started that program no longer leaves it behind, asleep for good.
+- The game no longer hangs now and then while it closes: one of its own file workers could miss the order to stop.
 
   Thanks to killbox and Meier420 on RecompLauncher and to shakecin (#147) for reporting black screens. Whether one of
   these was the cause on their PCs is still open: if yours stays black, the log now says why.
@@ -36,7 +38,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   there.
 - The first session after a build no longer waits for a small file to be written after each game file it opens.
 - On Linux, a game folder on an exFAT drive no longer compiles the whole game again at every setup, and folder names with
-  characters such as ( or & work.
+  characters such as ( or & work. Checked with the tests, not on a Linux PC here.
 
 ### Your saves
 - When the game cannot save, because the disk is full or another program blocks the save folder, it says so in the
@@ -55,8 +57,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   still. Seen here with AMD's own library on an NVIDIA card, not on a Radeon. FSR 4 is as it was.
 - When the graphics driver stops, the game says so and closes with your last save kept. A short lack of memory no longer
   ends it, and a picture that stood still for good after a driver reset comes back.
-- A new setting, *Exclusive full screen*, to try when switching windows with Alt+Tab stops or freezes the game. Thanks to
-  ApArtGirlBrock (#145): what stopped the driver there is not found yet.
+- A new setting on Windows, *Exclusive full screen*: whether the graphics driver may take the whole screen when the game
+  is in full screen. Thanks to ApArtGirlBrock (#145), whose report of the driver stopping at Alt+Tab is still open.
 - Sound starts when you switch on a headset after the game.
 - On Intel graphics on Windows (Intel Arc cards and the Arc and Intel Graphics built into Core Ultra processors) the
   world is no longer tinted blue in battles and on the map: the sky drawn into the light the game takes from its
@@ -69,6 +71,7 @@ logs to find and fix problems: please report what you see, with the newest `game
   of graphics data in memory. Not tried on such a PC here.
 - Linux with a kernel older than 6.7: the game no longer copies all of its graphics data again for every picture, and
   where the graphics driver takes no buffer over 4 GB it has a picture now. It says that a newer kernel is faster.
+  Tried here in WSL (kernel 6.6, a software graphics driver), not on a Linux PC with a graphics card.
 - When graphics memory runs short the game goes on in cases where it ended or stood still. What finds no memory is left
   out of that picture and tried again.
 
@@ -82,19 +85,19 @@ logs to find and fix problems: please report what you see, with the newest `game
 - On a PC or handheld whose processor does not manage 60 steps of the game a second, everything played in slow motion: at
   36 a second at 60 % of the speed. The steps get longer there now, and the game keeps its normal speed down to 30 a
   second. Where it reaches 60 nothing changes. Thanks to lurmirari (#155), whose log and description from a Steam Deck
-  showed it, and to 6633and6633, who had reported it before (#92).
+  showed it, and to 6633and6633, who had reported it before (#92). Checked with the tests, not on a Steam Deck here.
 - 90 and 120 FPS, chosen while you play, start at once: the game no longer needs a restart for them.
 - Fewer short stops the first time you play a Challenges battle. The shaders the game is known to use, which it prepares
   while it loads, now also come from 23 Challenges battles of every level group, not only from the story's missions. In
   four of them, started as on a first day, the stops while playing went from six (34 to 87 ms each) to one of 3 ms.
-  Measured on an NVIDIA card, not on a Radeon. Thanks to the player on RecompLauncher whose report from an RX 9070 XT
-  asked for a smoother game.
+  Measured on an NVIDIA card, not on a Radeon. Thanks to a player on RecompLauncher whose report of 2026-12-04 from an
+  RX 9070 XT asked for a smoother game.
 
 ### Two players
 - Two new choices for the split screen, both off as on the console: up to 60 FPS instead of 30, and as many enemies at
   once as with one player. A PC that does not reach 60 there still plays at full speed. Thanks to ThePlebacus (#140).
 - A gamepad that disconnects gets its player back when it returns, and the other player keeps theirs. Thanks to
-  FredericVincent0 (#153).
+  FredericVincent0 (#153). Checked with the tests, not with a DualSense on Linux here.
 - With DLSS or FSR each player's half of the split screen is upscaled by itself. Up to 0.4.5 the second player's half
   followed the first player's camera, and at native quality the two halves took each other's last picture. NVIDIA's
   frame generation rests while two play.
@@ -104,7 +107,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The game no longer stops for a moment when a mouse, a headset or any other device is plugged in or out, and its start
   no longer waits for a gamepad's driver.
 - A Steam Deck's buttons, Steam Controllers and the HORIPAD for Steam have their right names, and the bottom button
-  confirms in menus.
+  confirms in menus. Checked with the tests, not with these devices here.
 - A gamepad chosen for a player is found again when you switch it between cable and Bluetooth.
 - The menu and the launcher mark "restart" only for settings you changed since the game started. Thanks to TheBlueJay74
   (#152).
@@ -125,9 +128,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ### Thank you
 This version comes from your reports, logs and videos. Thank you SCZeag, ThePlebacus, ApArtGirlBrock, 1zuishuai,
-shakecin, ivanproff, Delirium66, TristanPerrotEpita, TheBlueJay74, FredericVincent0, RArasyah, lurmirari, killbox,
-Meier420 and the players who write on RecompLauncher. And thank you ivanproff and supermahars for warning everybody
-about a command to paste that was malware.
+shakecin, ivanproff, Delirium66, TristanPerrotEpita, TheBlueJay74, FredericVincent0, RArasyah, lurmirari, 6633and6633,
+killbox, Meier420 and the players who write on RecompLauncher. And thank you ivanproff and supermahars for warning
+everybody about a command to paste that was malware.
 
 ## 0.4.5 (2026-12-14)
 

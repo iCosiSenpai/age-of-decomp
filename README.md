@@ -108,7 +108,8 @@ AMD Radeon: I have none, so players test it. Their logs show the game playing on
 handheld with Radeon graphics. 0.4.0 fixed the stop a few minutes into play ("device lost", code 70) on RX 7000 and
 RX 9000 cards, 0.4.4 the stops at the start on cards whose driver limits memory, and 0.4.5 the characters' lamps, which
 gave no light. If something is wrong on yours, a report with its log helps a lot. On Intel GPUs the first start could
-stop after two seconds; 0.1.2 fixes it (tested on an Intel Xe iGPU).
+stop after two seconds; 0.1.2 fixes it (tested on an Intel Xe iGPU), and 0.4.6 the world tinted blue in battles
+(tested on the Intel Graphics of a Core Ultra 7 265K).
 
 Linux: the AppImage builds the game from your `.nup` with nothing installed (tested in a bare Ubuntu 22.04 container)
 and plays it (tested under WSL with a software renderer); speed on real Linux PCs and on the Steam Deck is not tested

@@ -132,8 +132,9 @@ void vk_caps_init(VkCtx *c) {
     VkPhysicalDeviceProperties2 fp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &fc};
     vkGetPhysicalDeviceProperties2(c->phys, &fp2);
     int ftz_ok = fc.shaderDenormFlushToZeroFloat32 && fc.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
-    const char *fz = cfg_get("TOTK_FTZ");
-    int ftz_want = fz && *fz && strcmp(fz, "auto") ? strcmp(fz, "0") != 0 : drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    const char *fz = cfg_get("TOTK_FTZ");   // 0, off, false and no are off, as cfg_bool reads them
+    int ftz_off = fz && (!strcmp(fz, "0") || !strcasecmp(fz, "off") || !strcasecmp(fz, "false") || !strcasecmp(fz, "no"));
+    int ftz_want = fz && *fz && strcasecmp(fz, "auto") ? !ftz_off : drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     vk_caps.ftz32 = ftz_want && ftz_ok;
     if (vk_caps.ftz32) rt_log("vk caps: the game's shaders flush fp32 denormals to zero, as the console's GPU does (TOTK_FTZ)");
     else if (ftz_want) rt_log("vk caps: fp32 denormals cannot be declared flushed on this driver (flush %u, independence %d)",
