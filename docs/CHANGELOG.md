@@ -36,6 +36,14 @@ logs to find and fix problems: please report what you see, with the newest `game
   much to the card as before. Copying the block back still costs those frames time, more on a laptop's graphics card:
   that part is still being worked on. Thanks to RhonDhave01 (#167) for the report and the logs.
 
+### Smoothness
+- With *Screen sync* on *Fast* at 60 FPS on a 60 Hz monitor, 1 to 3 pictures in 100 were never shown and the one
+  before stayed on screen for two refreshes, so cutscenes and walking did not look like a steady 60: each picture went
+  to the screen as soon as it was made, at a different point of each refresh. Now the pictures go out on the monitor's
+  refreshes, each 2 ms before its own (also 30 FPS at 60 Hz and 60 FPS at 120 Hz; on Windows). In the same scenes here
+  none was lost. A picture the game makes too late still stays one refresh longer, so the frame counter can read about
+  59.5 where it read 60. *V-Sync* works as before. Thanks to RArasyah (#154) for describing where it showed.
+
 ### Graphics memory
 - On a PC with little of Windows' memory to spare, the game no longer copies 4.7 GB of its graphics memory to the card
   while it loads only to drop that copy a second later: it makes the smaller copy, of the parts in use, at once. For

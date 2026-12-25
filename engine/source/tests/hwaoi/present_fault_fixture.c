@@ -535,6 +535,8 @@ void gfx_window_apply_settings(void) {}
 unsigned gfx_window_dpi(void) { return 96; }
 void gfx_window_request_close(void) {}
 uint64_t kern_now_ns(void) { return clock_ns += 1000; }
+unsigned rt_trace;   // TOTK_TRACE: off
+int plat_display_vblank(uint64_t *vblank_ns, uint64_t *period_ns) { (void)vblank_ns, (void)period_ns; return 0; }
 void kern_signal_system_event(uint64_t ev) { (void)ev; }
 int menu_is_open(void) { return 0; }
 void menu_overlay_draw(VkCommandBuffer cb) { recording(cb, "menu_overlay_draw"); menu_draws++; }

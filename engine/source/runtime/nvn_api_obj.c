@@ -22,6 +22,7 @@
 #include "nvn_geometry_control.h"
 #include "nvn_tex.h"
 #include "platform/platform.h"
+#include "present_align.h"
 #include "vk_known.h"
 
 // ---------- Descriptor pools
@@ -942,6 +943,22 @@ static uint64_t pace(uint64_t *target, uint64_t now, uint64_t period) {
     return 0;
 }
 
+// present_align.h (GitHub #154): with mailbox, a frame limit that is a whole number of the monitor's refreshes puts the
+// slots on the refreshes the desktop compositor counts, and the back end holds each picture until ALIGN_MARGIN_NS before
+// its slot (nvn_present_aligned). Not with FIFO, which queues the pictures and shows them in order, nor where the
+// compositor's refresh is not that of the window's monitor (another monitor's grid) or not known (Linux).
+const char *gfx_window_present_mode(void);
+static volatile int32_t present_aligned;   // the present being handed to the back end
+int nvn_present_aligned(void) { return __atomic_load_n(&present_aligned, __ATOMIC_ACQUIRE); }
+
+static uint64_t align_grid(uint64_t period, uint64_t *vblank, uint64_t *refresh) {
+    const char *mode = gfx_window_present_mode();
+    if (!mode || strcmp(mode, "mailbox") || !plat_display_vblank(vblank, refresh) || !*refresh) return 0;
+    double hz = gfx_window_refresh_hz(), monitor = hz > 1 ? 1e9 / hz : 0, diff = monitor - (double)*refresh;
+    if (monitor > 0 && (diff < 0 ? -diff : diff) > monitor / 200) return 0;
+    return align_refreshes(period, *refresh);
+}
+
 static void sleep_until(uint64_t deadline) {
     for (;;) {
         uint64_t now = kern_now_ns();
@@ -990,11 +1007,30 @@ NVN_API(nvnQueuePresentTexture) {
         rt_fatal("nvn: QueuePresentTexture of image %d on window %p", idx, (void *)o);
     o->presents++;
     const tex_t *t = (const tex_t *)o->tex[idx];
-    uint64_t period = present_period(o), now = kern_now_ns();
-    uint64_t slot = now + pace(&o->pace, now, period);
-    gfx_backend()->present(t, o->crop, slot);
+    uint64_t period = present_period(o), now = kern_now_ns(), vblank = 0, refresh = 0;
+    uint64_t grid = align_grid(period, &vblank, &refresh), n = grid;
+    if (grid) period = grid * refresh;   // the display's own period: no slot drifts off the refreshes
+    uint64_t wait = pace(&o->pace, now, period), slot = now + wait, free_at = slot + period;
+    // A picture made after its slot goes out at once, as before (its time stays now: with TOTK_PRESENT_HOLD the back end
+    // would hold it to the time it is given), and the next slot is a frame after the refresh it will be shown at, not in
+    // that same one. A game that does not keep up (two of the last 16 pictures late or more) is left to the pacer alone,
+    // as before: slots on the refreshes would only make it wait for them.
+    static uint32_t late;   // the last pictures, a 1 for each one made after its slot
+    late = late << 1 | !wait;
+    if (n && __builtin_popcount(late & 0xffff) <= 1) {
+        if (wait) slot = o->pace = align_next(slot, vblank, refresh), free_at = slot + period;
+        else o->pace = align_next(now + ALIGN_SLACK_NS, vblank, refresh), n = 0;
+    } else n = 0;
+    static volatile int32_t told = -1;   // the way logged last
+    if (plat_xchg32(&told, grid != 0) != (grid != 0)) {
+        if (grid) rt_log("present: mailbox pictures go on the monitor's refreshes, %llu of %.3f ms a frame, each sent %.1f "
+                         "ms before its own", (unsigned long long)grid, refresh / 1e6, ALIGN_MARGIN_NS / 1e6);
+        else rt_log("present: pictures go out on the pacer's own slots");
+    }
+    __atomic_store_n(&present_aligned, n != 0, __ATOMIC_RELEASE);
+    gfx_backend()->present(t, o->crop, n ? slot - ALIGN_MARGIN_NS : slot);
     o->ticket[idx] = o->presents;
-    o->avail[idx] = slot + period;
+    o->avail[idx] = free_at;
     frame_step_present(slot, o->interval);   // frame_rate.c: the real-time step follows the display times
     rt_frame_presented(t, o->crop, o->presents);
 }

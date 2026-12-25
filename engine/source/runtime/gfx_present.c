@@ -13,6 +13,7 @@
 // The in-game menu (ui/menu.h) draws over the game image in the present's command buffer, after the blit. The window's
 // size and fullscreen state are the settings TOTK_WINDOW_SIZE and TOTK_FULLSCREEN, which the back end applies at start
 // and whenever a cfg_set changes them (window_settings_live -> gfx_window_apply_settings).
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -348,6 +349,37 @@ static void surface_lost(void) {
 static int g_suboptimal;
 static uint64_t g_suboptimal_ns;   // from when on it makes a new one
 
+#define VB_SUMMARY 300
+// TOTK_TRACE=present (Windows): where each host present fell among the display's refreshes, as the desktop compositor
+// counts them (plat_display_vblank). The compositor shows a window's latest picture at each refresh: a picture presented
+// in the same refresh period as the one before replaces it unseen (slot step 0), one two periods after it leaves a
+// refresh with the old picture (step 2). Mailbox depends on that; FIFO queues the pictures and shows them in order.
+static struct { uint64_t vb, t; uint64_t steps[4], n; int have; } vbs;
+static void vb_note(uint64_t t) {
+    uint64_t vb, period;
+    if (!(rt_trace & RT_TRACE_PRESENT) || !plat_display_vblank(&vb, &period) || !period) return;
+    uint64_t phase = t >= vb ? (t - vb) % period : (period - (vb - t) % period) % period;
+    // the refresh periods from the last present's to this one's: whole ones between the two vblanks read, and where
+    // each present lies after its own
+    int64_t step = 0;
+    if (vbs.have) {
+        double between = ((double)vb - (double)vbs.vb) / (double)period;
+        int64_t whole = (int64_t)(between + (between >= 0 ? 0.5 : -0.5));
+        double a = ((double)vbs.t - (double)vbs.vb) / (double)period, b = ((double)t - (double)vb) / (double)period;
+        step = whole + (int64_t)floor(b) - (int64_t)floor(a);
+        vbs.steps[step < 0 ? 0 : step > 3 ? 3 : step]++;
+    }
+    rt_log("present: host present %.3f ms into the refresh of %.3f ms, %lld refresh periods after the one before",
+           phase / 1e6, period / 1e6, (long long)step);
+    vbs.vb = vb, vbs.t = t, vbs.have = 1;
+    if (++vbs.n < VB_SUMMARY) return;
+    rt_log("present: host presents of the last %d pictures by refresh periods after the one before (%s): 0 (replaced "
+           "unseen with mailbox) %llu, 1 %llu, 2 %llu, 3 or more %llu", VB_SUMMARY, gfx_window_present_mode(),
+           (unsigned long long)vbs.steps[0], (unsigned long long)vbs.steps[1], (unsigned long long)vbs.steps[2],
+           (unsigned long long)vbs.steps[3]);
+    memset(vbs.steps, 0, sizeof vbs.steps), vbs.n = 0;
+}
+
 static void flip_locked(void) {
     if (!g_flip_on) return;
     g_flip_on = 0;
@@ -359,6 +391,7 @@ static void flip_locked(void) {
     // through Streamline while DLSS or frame generation runs (the generated frames go out from a thread of its own)
     VkResult r = present_fail("present") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : aod_dlss_present(vk_ctx()->gfx_queue, &pi, &g_flip_fg);
     vk_queue_unlock();
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) vb_note(kern_now_ns());
     vk_device_fault_report(r);
     // Age of Decomp: any other failure (out of memory) may leave the image acquired: a new swapchain takes it back,
     // where before repeated failures could use up the images that can be acquired. Such an image counts as held, so no
