@@ -627,7 +627,7 @@
     {
       "id": "upscaler",
       "label": "Fit to the window",
-      "help": "How the finished picture is scaled when the window is larger than the game resolution. AMD FSR 1 keeps edges sharper than Bilinear.",
+      "help": "How the finished picture is scaled when the window is larger than the game resolution. AMD FSR 1 keeps edges sharper than Bilinear; Lanczos is sharp without halos and without FSR's sharpening.",
       "group": "Display",
       "advanced": true,
       "choices": [
@@ -641,6 +641,12 @@
           "label": "Bilinear",
           "set": {
             "upscaler": "bilinear"
+          }
+        },
+        {
+          "label": "Lanczos",
+          "set": {
+            "upscaler": "lanczos"
           }
         }
       ],

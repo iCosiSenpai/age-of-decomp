@@ -2,6 +2,7 @@
 // and compares every pixel, measures the vsync rate, flips the focus state and drives the cursor release with synthetic
 // window events (the window back end's wsys_probe_*, gfx_wsys.h) and resizes the window. Run with TOTK_VK_VALIDATION=1
 // to count validation errors.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -349,6 +350,73 @@ static int present_color_check(Source *s, int phase, int solid, const int crop[4
     return 1;
 }
 
+// TOTK_UPSCALER=lanczos against our own reference of runtime/shaders/lanczos.comp, worked out here in doubles: each
+// pixel of the picture's rectangle weighs the 6x6 texels around its centre by Lanczos-3, normalised, held between its
+// four nearest texels. An RGBA UNORM source of 16 colour tiles, so that edges, corners and the crop's border are in it.
+static double present_lanczos3(double x) {
+    x = fabs(x);
+    if (x < 1e-4) return 1;
+    if (x >= 3) return 0;
+    double px = M_PI * x;
+    return 3 * sin(px) * sin(px / 3) / (px * px);
+}
+
+static int present_lanczos_check(Source *s, int phase, const int crop[4], int serial, uint64_t *checked) {
+    vk_present_image(s->img, s->layout, s->format, s->width, s->height, crop);
+    const uint8_t *px;
+    int w, h;
+    VkFormat format;
+    if (!vk_present_captured(&px, &w, &h, &format)) {
+        printf("probe-present-color: frame %d has no swapchain readback\n", serial); return 0;
+    }
+    int bgra = format == VK_FORMAT_B8G8R8A8_UNORM;
+    int cx = crop[0], cy = crop[1], cw = crop[2], ch = crop[3], rect[4];
+    gfx_fit_rect(cw, ch, w, h, rect);
+    uint64_t count = 0;
+    for (int y = rect[1]; y < rect[1] + rect[3]; y++) for (int x = rect[0]; x < rect[0] + rect[2]; x++) {
+        double p[2] = {((double)(x - rect[0]) + 0.5) * cw / rect[2] - 0.5, ((double)(y - rect[1]) + 0.5) * ch / rect[3] - 0.5};
+        int b[2] = {(int)floor(p[0]), (int)floor(p[1])};
+        double wt[2][6], sum_w[2] = {0, 0};
+        for (int a = 0; a < 2; a++) for (int i = 0; i < 6; i++) {
+            wt[a][i] = present_lanczos3((double)(i - 2) - (p[a] - b[a]));
+            sum_w[a] += wt[a][i];
+        }
+        double sum[3] = {0, 0, 0}, lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+        for (int j = 0; j < 6; j++) for (int i = 0; i < 6; i++) {
+            int tx = cx + b[0] + i - 2, ty = cy + b[1] + j - 2;
+            tx = tx < cx ? cx : tx > cx + cw - 1 ? cx + cw - 1 : tx;
+            ty = ty < cy ? cy : ty > cy + ch - 1 ? cy + ch - 1 : ty;
+            const uint8_t *t = present_texel(s, tx, ty, phase, 0);
+            for (int k = 0; k < 3; k++) {
+                double v = t[k] / 255.0;
+                sum[k] += v * wt[0][i] * wt[1][j];
+                if ((i == 2 || i == 3) && (j == 2 || j == 3)) {
+                    if (v < lo[k]) lo[k] = v;
+                    if (v > hi[k]) hi[k] = v;
+                }
+            }
+        }
+        const uint8_t *got = px + ((size_t)y * w + x) * 4;
+        for (int k = 0; k < 3; k++) {
+            double v = sum[k] / (sum_w[0] * sum_w[1]);
+            v = v < lo[k] ? lo[k] : v > hi[k] ? hi[k] : v;
+            int expected = (int)(v * 255 + 0.5), channel = bgra && k != 1 ? 2 - k : k;
+            if (abs((int)got[channel] - expected) > 2) {
+                printf("probe-present-color: Lanczos frame %d pixel=%d,%d channel=%d got=%u expected=%d\n", serial, x, y,
+                       k, got[channel], expected);
+                return 0;
+            }
+        }
+        count++;
+    }
+    if (count < (uint64_t)w * h / 2) {
+        printf("probe-present-color: inadequate Lanczos area (%llu/%llu)\n", (unsigned long long)count,
+               (unsigned long long)w * h); return 0;
+    }
+    *checked += count;
+    return 1;
+}
+
 static void present_test_setting(const char *name, const char *value) {
     char alias[96];
     snprintf(alias, sizeof alias, "HWAOI_%s", name + 5);
@@ -359,9 +427,11 @@ static void present_test_setting(const char *name, const char *value) {
 int probe_present_color(void) {
     vk_hdr_off();   // the checks read 8-bit swapchain pixels
     // A deterministic test process only; no game loading or persistent settings writes.
-    static const char *keys[] = {"TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CONTRAST", "TOTK_COLOR_SATURATION",
+    // COLOR_PRESET custom: the four colour values are the ones set here (a named profile, "default" the default, takes
+    // its own and the brightness check below would see none: color_presets.h)
+    static const char *keys[] = {"TOTK_COLOR_PRESET", "TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CONTRAST", "TOTK_COLOR_SATURATION",
                                  "TOTK_COLOR_GAMMA", "TOTK_UPSCALER", "TOTK_ASPECT", "TOTK_FULLSCREEN", "TOTK_PERF_OVERLAY"};
-    static const char *values[] = {"0", "100", "100", "1", "bilinear", "fit", "0", "off"};
+    static const char *values[] = {"custom", "0", "100", "100", "1", "bilinear", "fit", "0", "off"};
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) present_test_setting(keys[i], values[i]);
     rt_trace |= RT_TRACE_PERF;   // exercise the presentation query pool and its device lifetime
     gfx_window_start();
@@ -403,6 +473,24 @@ int probe_present_color(void) {
             source_destroy(&s);
         }
     }
+    // Lanczos: a constant field stays exact in every format, and colour tiles under a crop match the reference above.
+    if (ok) {
+        present_test_setting("TOTK_UPSCALER", "lanczos");
+        for (int f = 0; f < 4 && ok; f++) {
+            Source s = {0};
+            ok = source_create_format(&s, formats[f], 128, 96);
+            for (int phase = 4; phase < 7 && ok; phase++)
+                ok = present_upload(&s, phase, 1, VK_IMAGE_LAYOUT_GENERAL) &&
+                     present_color_check(&s, phase, 1, NULL, 0, serial++, &checked);
+            source_destroy(&s);
+        }
+        Source s = {0};
+        const int crop[4] = {9, 7, 100, 72};
+        ok = ok && source_create_format(&s, VK_FORMAT_R8G8B8A8_UNORM, 128, 96);
+        for (int phase = 0; phase < 2 && ok; phase++)
+            ok = present_upload(&s, phase, 0, VK_IMAGE_LAYOUT_GENERAL) && present_lanczos_check(&s, phase, crop, serial++, &checked);
+        source_destroy(&s);
+    }
     // A non-neutral adjustment must consume encoded channel values as the UNORM control
     // does. Brightness alone has a simple independent expectation: add 0.10, then clamp.
     if (ok) {
@@ -436,7 +524,7 @@ int probe_present_color(void) {
         vk_shutdown();
     }
     long errors = vk_validation_errors_total();
-    printf("probe-present-color: %s (%d frames, %llu checked pixels, %ld validation errors; RGBA/BGRA UNORM/sRGB, crop, resize, slots, FSR, colour adjustment, device recreation)\n",
+    printf("probe-present-color: %s (%d frames, %llu checked pixels, %ld validation errors; RGBA/BGRA UNORM/sRGB, crop, resize, slots, FSR, Lanczos, colour adjustment, device recreation)\n",
            ok && !errors ? "passed" : "FAILED", serial, (unsigned long long)checked, errors);
     return ok && !errors ? 0 : 1;
 }

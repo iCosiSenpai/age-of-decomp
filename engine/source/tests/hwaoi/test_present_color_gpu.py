@@ -29,10 +29,11 @@ class PresentColorGpuTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 0, result)
         output = Path(result["stdout"]).read_text(encoding="utf-8", errors="replace")
         errors = Path(result["stderr"]).read_text(encoding="utf-8", errors="replace")
-        matched = re.search(r"probe-present-color: passed \(72 frames, (\d+) checked pixels, 0 validation errors", output)
+        matched = re.search(r"probe-present-color: passed \(89 frames, (\d+) checked pixels, 0 validation errors", output)
         self.assertIsNotNone(matched, output + errors)
         self.assertGreater(int(matched[1]), 1_000_000)
         self.assertIn("FSR upscales", errors + output, "FSR coverage must not silently fall back to a blit")
+        self.assertIn("Lanczos upscales", errors + output, "Lanczos coverage must not silently fall back to a blit")
         self.assertIn("validation layer and error reporting enabled", errors + output)
         self.assertNotIn("Validation Error", errors + output)
 

@@ -139,7 +139,7 @@ static const CfgMeta metas[] = {
 #else
     {"OUTPUT_RES", "1920x1080", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", RESTART},
 #endif
-    {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
+    {"UPSCALER", "fsr", "fsr|bilinear|lanczos", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
     {"ANTIALIASING", "off", "off|smaa", LIVE},   // SMAA on the present (vk_smaa.c)
     {"ASPECT", "fit", "fit|stretch", LIVE}, {"FOV", "100", "70..140", LIVE},
     // temporal AA / upscaling (vk_temporal.c), one upscaler at a time: device extensions and the scene size are set at
