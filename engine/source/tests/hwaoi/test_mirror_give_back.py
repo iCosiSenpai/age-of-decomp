@@ -5,7 +5,8 @@ refused every allocation, a staging buffer of 43 KB included: the game ended whi
 production functions are extracted from source and run against a driver that says no. Checked: AMD's largest allocation
 (2 GiB) counts, so that its pool is imported in parts and gets a partial mirror; a whole mirror must leave 3 GiB of the
 budget (an 8 GB card gets a partial one, 12 GB a whole one); a refused allocation asks for the memory only while there is
-a whole mirror; a budget down to what is in use, and a Windows commit nearly used up, have to last a second; giving back
+a whole mirror; a budget down to what is in use, and a Windows commit nearly used up (with what the page files can grow by
+only on a card with no partial mirror, as when the mirror was made: A-206), have to last a second; giving back
 destroys the large whole mirrors alone, after their views and before the partial ones are made, and falls back to the import;
 a pool the game finalizes meanwhile is let go once; another thread waits for the replay and the GPU first, or gives up;
 the replay runs the command that was refused memory once more, and no other one.
@@ -170,6 +171,9 @@ int main(void) {
  exact=0;CHECK(!vk_mem_crowded());exact=1;budget=0;CHECK(!vk_mem_crowded());budget=MiB(11474);
 #ifdef _WIN32
  commit_used=57270-1024;CHECK(!vk_mem_crowded());commit_used++;CHECK(vk_mem_crowded());
+ // no partial mirror on this card: the page files' 4000 MiB of growth count, as they did when the mirror was made
+ growth_counts=1;CHECK(!vk_mem_crowded());commit_used=57270+2977;CHECK(vk_mem_crowded());commit_used--;CHECK(!vk_mem_crowded());
+ growth_counts=0;commit_used=57270-1023;CHECK(vk_mem_crowded());   // a card with partial mirrors: the limit alone
  commit_limit=NAN;CHECK(!vk_mem_crowded());commit_limit=-1;CHECK(!vk_mem_crowded());commit_limit=57270;commit_used=20000;
 #endif
  CHECK(!vk_mem_back_wanted() && !vk_mem_refused_here());

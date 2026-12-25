@@ -30,6 +30,11 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
 - A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
   ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
   `vk_mem_refused`: walk would run a whole called command buffer twice).
+- A whole mirror is made and given back by one commit rule (`growth_counts`, A-206): what Windows' page files can still
+  grow by counts only on a card with no partial mirror, in `mirror_commit_room` and in `crowded_now` alike; a card with
+  partial mirrors weighs the commit limit alone, and gets a partial mirror where a whole one would need the page files to
+  grow (0.4.6 made a whole one there and gave it back a second later). `test_mirror_commit_budget.py` checks that nothing
+  it makes is given back for the commit at once.
 - `vkQueueBindSparse` out of memory: the binds go again in pieces (`sparse_again`). A page refused alone for `BIND_TRY_NS`
   ends the game: its commands are recorded, and zeros from there would go into the game's memory.
 - The completion thread never waits for the upload lock (`vk_mem_collect_try`): who holds it may wait for the callbacks of
@@ -42,7 +47,11 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
 What we added to the engine before and after the import, with the switches a developer may need: Linux x86-64 build in
 `compiler/backend.py`; SDL HIDAPI hints for every supported pad; the menu on a synthetic Vulkan scene
 (`tests/menu_preview*`, no game needed); the menu redesign "Seal of the Imprisoned" (`runtime/ui/`, Inter + Cinzel
-embedded) in English, Italian, Russian and Simplified Chinese (`MENU_LANG`); Age of Decomp's name in everything a player
+embedded) in English, Italian, Russian and Simplified Chinese (`MENU_LANG`); the menu's own layout checks, which
+`tests/menu_preview_test.py` fails on (`menu.cpp`: the side bar's tabs under the version line, its two tab hints over each
+other, a description or the status line cut), the side bar's title left out where the tab hints leave it no room and
+the hints drawn smaller where they would touch, and the tab hints of a pad SDL knows by no maker named as the game's HUD
+names its buttons (LB, LT, LS: `binds_pad_hint`; the bindings page keeps the words); Age of Decomp's name in everything a player
 reads; the integrated Windows Bluetooth input (`runtime/aod_nintendo.c` + `apps/nintendo-bridge`); controller button
 images and each maker's button names; foreground-only input; volume up to 300 %, mute in the background, audio latency,
 the silent sample clock without an audio device; 30, 60 and, experimental, 90 and 120 FPS for players (every game is built with the rate profile; its patch sets are on in every game since 0.4.6, see the end of this file: `patches.c`, `frame_rate.c`, `recomp/patches-hwaoi196608-rate.txt`); the setup step's shader preparation (`compiler/backend.py prepare_shaders`: `hwaoi --prepare-shaders` on the shader-answers.bin / shader-programs.bin the game recorded in play, kept across builds; a first build has none); compute pipelines and stage libraries that take the driver 250 ms or more named in the log wherever they are built (`vk_pipeline.c build_slow`; a dispatch's own wait: `cs_slow`; GitHub #83, #85) and `TOTK_PIPELINE_COLD=1`, which gives every shader module an unused constant new to the process so the driver compiles it as on a player's first start after an update (`runtime/spirv_cold.h`, `tests/hwaoi/test_spirv_cold.py`; with `--prepare-shaders` it times every prepared variant, and pipeline-cache.bin is left alone); two guesses prefetched for a compute program at its registration, all buffers and typed (slots 0 and 1 unsigned buffers, 2 a 3D texture, 29 a signed buffer), the second only when the first translation read a slot where they differ, and two shaders per code in the alternate table (`vk_exec_program_registered`, `gfx_shader.c` `alt_put` / `alt_get` / `also_needed`, `tests/hwaoi/test_prefetch_variants.py`; GitHub #83, #85); a shader met for the first time without a stop (RecompLauncher report 171357, GitHub #129): the stages of programs a command list binds for the first time go to the translators when its recording ends, with the vertex formats, targets and textures the list gives them (`runtime/vk_ahead.c`: `vk_ahead_new` at nvnCommandBufferBindProgram, `vk_ahead_recording` at EndRecording; `gfx_shader_ahead`, behind what draws ask for and before the guesses: `XQ_DEMAND`, `XQ_AHEAD`, `XQ_GUESS`), then their stage libraries (`gfx_shader_ahead_ready`) or their compute pipeline, before the other compute pipelines, which are built the largest first (`csp_next`); `xlate_prefetch = 0` or `XLATE_AHEAD=0` off. The shaders real play is known to use are made while the title loads: `runtime/vk_known.c` knows them by a hash of
