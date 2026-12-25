@@ -182,7 +182,7 @@ class MirrorWriteBackTests(unittest.TestCase):
         src = Path(folder) / f"fixture-{mutation or 'real'}.c"
         exe = src.with_suffix(".exe")
         src.write_text(source(mutation), encoding="utf-8")
-        compiled = subprocess.run([str(CC), "-std=c11", "-O1", "-Wall", "-Werror", "-Wno-unused-function",
+        compiled = subprocess.run([str(CC), "-O1", "-Wall", "-Werror", "-Wno-unused-function",
                                    "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-I", str(ROOT / "runtime"),
                                    "-I", str(DEPS), "-I", str(DEPS / "vma"), str(src), "-o", str(exe)],
                                   capture_output=True, text=True)
