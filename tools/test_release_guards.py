@@ -390,6 +390,33 @@ class ReleaseGuardTests(unittest.TestCase):
             self.assertTrue(codes[code].startswith(start), codes[code])
             self.assertIn("Press Set Up Your Game Copy", codes[code])
 
+    def test_every_exit_code_arrives_whole_on_linux_and_is_no_windows_crash(self):
+        # RecompLauncher's guide after c88211b (#1742): Linux and Mac keep a code's last 8 bits, also for a Windows game
+        # under Proton, so a code players should have explained is 1 to 125, and 3, 5 and 9 are what a crashed Windows
+        # game can come in as (0xC0000005 as 5). "0" is the normal end ("ok").
+        for code, text in release.manifest()["exit_codes"].items():
+            if code == "0":
+                self.assertEqual(text, "ok")
+                continue
+            self.assertTrue(code.isdigit() and 1 <= int(code) <= 125, code)
+            self.assertNotIn(int(code), (3, 5, 9), code)
+
+    def test_a_windows_bundle_without_amds_fsr_files_is_not_released(self):
+        # RecompLauncher's guide after 55d92d5 (#1824): a release holds what it may ship, and only files it may not ship
+        # (NVIDIA's) are downloaded. AMD's two FSR DLLs are MIT: the bundle carries them, fsr.rs copies the same ones.
+        rust = (ROOT / "apps/launcher/src-tauri/src/fsr.rs").read_text(encoding="utf-8")
+        for pin, name in engine.FSR_DLLS.items():
+            self.assertIn(f'("{name}", ', rust)
+            self.assertIn(f'"{engine.PINS[pin][1]}"', rust)
+            self.assertEqual(engine.PINS[pin][0].rsplit("/", 1)[1], name)
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            self.assertEqual(release.missing_fsr(bundle), list(engine.FSR_DLLS.values()))
+            (bundle / "fsr").mkdir()
+            for name in engine.FSR_DLLS.values():
+                (bundle / "fsr" / name).write_bytes(b"MZ")
+            self.assertEqual(release.missing_fsr(bundle), [])
+
     def test_release_notes_join_the_changelogs_wrapped_lines(self):
         # GitHub keeps a release body's line breaks: `release.py notes` puts each list item and paragraph on one line.
         log = ("# Changelog\n\nIntro.\n\n**Not tested here:** no Radeon\nhere. Every release's notes say so.\n\n"

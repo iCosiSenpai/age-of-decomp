@@ -218,8 +218,10 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   Restart: the game ends with 75 (`game::RESTART_EXIT`, menu Restart, shown only when `AOD_RESTART_EXIT` is set) and
   the caller starts it again in the same process. The launcher stays, out of sight if the player wants that, until the
   game has ended, and shows a card with a sentence per way it ended (`game.rs end_text`); its last line in the game's
-  log has the exit code and the seconds the game ran. Both starts fetch AMD's FSR DLLs first when they are missing
-  (`fsr.rs`, at most 90 s; the list is `vk_ffx_fetch_win.c`'s, a test compares them).
+  log has the exit code and the seconds the game ran. Both starts first copy AMD's FSR DLLs next to the game from the
+  Windows bundle's `fsr/` (`fsr.rs`; `engine.py` pins and stages them, `vk_ffx_fetch_win.c` lists them, tests compare
+  the three): nothing is downloaded under RecompLauncher. Only a bundle staged without them has them downloaded, for FSR
+  (at most 90 s).
   `RECOMPLAUNCHER_MODE=bigpicture` → fullscreen. A Play that fails writes `<dir>/logs/launch-*.log` (RecompLauncher
   sends the newest .log under the install folder with a report); a game that ends with an error gets its log's end on
   stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler, 72 = the graphics driver stopped (`rt_fatal_code`), 73 =

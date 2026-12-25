@@ -23,6 +23,10 @@ logs to find and fix problems: please report what you see, with the newest `game
 - A new choice for *Fit to the window* (*Scaling to the window* in the in-game menu): Lanczos. When the window is larger
   than the game resolution, it scales the picture sharply, without light or dark halos along edges and without FSR's
   added sharpening. Thanks to Jay (TheBlueJay74), who asked for it on Discord.
+- AMD FSR's two files now come with the Windows release and are put next to the game before it starts, so neither the
+  launcher nor the game downloads them from GitHub any more, and nothing is downloaded when RecompLauncher starts the
+  game, as its guide now asks. Thanks to a player on RecompLauncher (2026-12-06), who reported that the download failed
+  for them and FSR stayed off.
 
 ### Graphics memory
 - On a PC with little of Windows' memory to spare, the game no longer copies 4.7 GB of its graphics memory to the card

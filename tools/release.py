@@ -336,6 +336,15 @@ def marked_programs(engine: Path) -> list[str]:
     return engine_tool.cet_programs(engine)
 
 
+def missing_fsr(engine: Path) -> list[str]:
+    """AMD's FSR files a Windows bundle lacks (engine.py stage puts them in fsr/): the launcher copies them next to the
+    game, and RecompLauncher's guide (after 55d92d5) leaves a release nothing to download that it may ship itself."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import engine as engine_tool
+
+    return [name for name in engine_tool.FSR_DLLS.values() if not (engine / "fsr" / name).is_file()]
+
+
 def release_info(allow_dirty: bool, engine: Path) -> dict:
     def git(*args):
         return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
@@ -391,6 +400,9 @@ def cmd_windows(a) -> None:
     if marked:
         sys.exit(f"marked for shadow stacks, which .NET cannot use on every Windows 10: {', '.join(marked)}; build the "
                  "translator and stage the engine again")
+    no_fsr = missing_fsr(out / "engine")
+    if no_fsr:
+        sys.exit(f"the engine bundle has no {', '.join(no_fsr)} in fsr/: run tools/engine.py stage again")
     cmd_manifest(a)
     shutil.copy2(MANIFEST, out / "recomplauncher.json")
     shutil.copy2(ROOT / "LICENSE", out / "LICENSE.txt")

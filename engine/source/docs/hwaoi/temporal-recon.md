@@ -206,8 +206,11 @@ FSR 3 gets the picture from before the markers, which are put back after it, and
 ## Windows
 
 Same code path as Linux; the library is AMD's, not fsr4-vk. `amd_fidelityfx_loader_vk.dll` exports the ffx-api and loads
-`amd_fidelityfx_upscaler_vk.dll` (FSR 4.1.2 on RDNA 2 and newer, FSR 3.1.6 otherwise) from the executable's folder. When
-FSR 4 is selected and they are missing, `runtime/vk_ffx_fetch_win.c` downloads both with Windows' `curl.exe` from the
+`amd_fidelityfx_upscaler_vk.dll` (FSR 4.1.2 on RDNA 2 and newer, FSR 3.1.6 otherwise) from the executable's folder.
+Age of Decomp's Windows release carries both in its engine bundle (`fsr/`, `tools/engine.py stage`), and the launcher
+copies them next to the game before every start (`apps/launcher/src-tauri/src/fsr.rs`), so under RecompLauncher nothing
+is downloaded (its guide after 55d92d5 lets a release fetch only what it may not ship). When FSR 4 is selected and they
+are still missing (a game started by hand), `runtime/vk_ffx_fetch_win.c` downloads both with Windows' `curl.exe` from the
 FidelityFX SDK repository (tag v2.4.0, `Kits/FidelityFX/signedbin/`), checks the pinned SHA-256 sums and only then renames
 them into place (menu: picking FSR 4 starts it in the background, restart afterwards; at start it blocks). Offline or for
 a release folder: `python tools/fetch_fsr_dlls.py <folder>`. The Settings "FSR version" row (`HWAOI_FSR_VERSION`, auto or

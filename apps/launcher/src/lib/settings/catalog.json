@@ -106,7 +106,7 @@
     {
       "key": "temporal", "section": "display", "group": "display", "kind": "choice", "restart": true,
       "label": "Upscaling", "default": "off",
-      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and is downloaded from AMD the first time. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. On Linux neither works yet.",
+      "help": "Rebuilds the 3D picture from several frames: cleaner edges and, at a lower quality, more speed. AMD FSR works on most graphics cards and comes with the game. NVIDIA DLSS needs an RTX card and NVIDIA's own DLSS file. On Linux neither works yet.",
       "tip": "Recommended: NVIDIA DLSS on an RTX card, AMD FSR on others. Then turn Edge smoothing off.",
       "choices": [
         { "value": "off", "label": "Off" },
