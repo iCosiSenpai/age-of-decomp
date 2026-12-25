@@ -1,0 +1,61 @@
+// Lanczos-3 scaling of the game's output to the swapchain size (runtime/vk_fsr.c, TOTK_UPSCALER=lanczos), in place of
+// FSR 1 or the bilinear blit when the window is larger than the game resolution. Asked for on Discord on 2026-12-24
+// (FSR looked over-sharpened to a player). Our own code of the textbook filter: each output pixel weighs the 6x6 source
+// texels around its centre by sinc(x) sinc(x/3) on each axis, normalised, and is then held between the smallest and
+// largest of its four nearest texels, so that an edge gets no light or dark halo (full anti-ringing). The source is
+// read with texelFetch inside the game's crop rectangle (edges repeat); the push constants are vk_fsr.c's EASU ones.
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+
+layout(push_constant) uniform Push {
+    vec2 crop_size;    // the game's picture in the source
+    vec2 src_size;     // the whole source image (unused: texelFetch)
+    vec2 dst_size;     // the picture's rectangle on the swapchain
+    vec2 crop_origin;  // where the picture starts in the source
+} pc;
+
+const float PI = 3.14159265358979;
+
+float lanczos3(float x) {
+    x = abs(x);
+    if (x < 1e-4) return 1.0;
+    if (x >= 3.0) return 0.0;
+    float px = PI * x;
+    return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
+}
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(o, ivec2(pc.dst_size)))) return;
+    // the output pixel's centre in source texels of the crop, texel centres at whole numbers
+    vec2 p = (vec2(o) + 0.5) * pc.crop_size / pc.dst_size - 0.5;
+    vec2 b = floor(p), f = p - b;
+    float wx[6], wy[6];
+    float sx = 0.0, sy = 0.0;
+    for (int i = 0; i < 6; i++) {
+        wx[i] = lanczos3(float(i - 2) - f.x);
+        wy[i] = lanczos3(float(i - 2) - f.y);
+        sx += wx[i];
+        sy += wy[i];
+    }
+    ivec2 lo = ivec2(pc.crop_origin), hi = lo + ivec2(pc.crop_size) - 1, base = lo + ivec2(b);
+    vec4 sum = vec4(0.0), mn = vec4(1e30), mx = vec4(-1e30);
+    for (int j = 0; j < 6; j++) {
+        vec4 row = vec4(0.0);
+        for (int i = 0; i < 6; i++) {
+            vec4 c = texelFetch(src, clamp(base + ivec2(i - 2, j - 2), lo, hi), 0);
+            row += c * wx[i];
+            if ((i == 2 || i == 3) && (j == 2 || j == 3)) {
+                mn = min(mn, c);
+                mx = max(mx, c);
+            }
+        }
+        sum += row * wy[j];
+    }
+    vec4 c = clamp(sum / (sx * sy), mn, mx);
+    imageStore(dst, o, vec4(c.rgb, 1.0));
+}

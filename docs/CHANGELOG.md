@@ -19,6 +19,11 @@ logs to find and fix problems: please report what you see, with the newest `game
   pictures. Buttons with long names, such as the D-pad when the tab buttons are moved there, now leave the title out
   and are drawn a little smaller when needed.
 
+### Picture
+- A new choice for *Fit to the window* (*Scaling to the window* in the in-game menu): Lanczos. When the window is larger
+  than the game resolution, it scales the picture sharply, without light or dark halos along edges and without FSR's
+  added sharpening. Thanks to Jay (TheBlueJay74), who asked for it on Discord.
+
 ### Graphics memory
 - On a PC with little of Windows' memory to spare, the game no longer copies 4.7 GB of its graphics memory to the card
   while it loads only to drop that copy a second later: it makes the smaller copy, of the parts in use, at once. For

@@ -124,7 +124,7 @@ static VkSwapchainKHR g_sc;
 static VkFormat g_sc_fmt;
 static int g_sc_hdr;                        // HDR10 (TOTK_HDR, vk_hdr.c): PQ code values in Rec. 2020
 static VkExtent2D g_sc_ext;
-static int g_scaler;                        // the last present: 0 the game image 1:1, 1 scaled by the blit, 2 by FSR
+static int g_scaler;                        // the last present: 0 the game image 1:1, 1 scaled by the blit, 2 by FSR, 3 Lanczos
 static uint32_t g_sc_n;
 // Age of Decomp: as many of each as the swapchain has images (g_sc_cap allocated, grown by create_swapchain); before,
 // arrays of 16 left a 17th image out and made the swapchain again at every acquire of it.
@@ -1286,9 +1286,9 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     VkImage psrc = graded ? graded : src;
     VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
     const int *prect = graded ? grect : rect;
-    // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
-    int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded || smaa ? cw : w, graded || smaa ? ch : h, prect, dst, to);
-    g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
+    // FSR or Lanczos (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
+    int fsr = general ? vk_fsr_record(cb, slot, psrc, pfmt, graded || smaa ? cw : w, graded || smaa ? ch : h, prect, dst, to) : 0;
+    g_scaler = fsr == 2 ? 3 : fsr ? 2 : cw != to[2] || ch != to[3];
     if (!fsr) {
         if (general)   // a GENERAL source (vk_texture.c images): earlier submissions' writes become visible to the blit here
             sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,

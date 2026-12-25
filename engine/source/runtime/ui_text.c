@@ -102,8 +102,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RENDER_SCALE_GAME] = "Game (83 %)",
     [UI_MENU_UPSCALER] = "Scaling to the window",
     [UI_MENU_UPSCALER_DESC] = "How the picture is scaled when the window is larger than the game resolution. FSR keeps "
-                              "edges and detail sharper than bilinear.",
-    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilinear",
+                              "edges and detail sharper than bilinear; Lanczos is sharp without halos.",
+    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilinear", [UI_MENU_UPSCALER_LANCZOS] = "Lanczos",
     [UI_MENU_SCENE_SHARP] = "Game's own sharpening (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Whether the game's own sharpening stays on while FSR 4 runs. Automatic turns it off "
                                  "(FSR 4 sharpens instead); Game's own keeps it; a number sets its strength.",
@@ -461,7 +461,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FRAME_GEN] = "Frame generation", [UI_MENU_OV_FMT_FRAME_GEN] = "%dx, %.0f FPS shown",
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
-    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
+    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear", [UI_MENU_OV_SCALE_LANCZOS] = "Lanczos",
     [UI_MENU_OV_UNMEASURED] = "Not measured",
 };
 
@@ -539,8 +539,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RENDER_SCALE_GAME] = "Как в игре (83 %)",
     [UI_MENU_UPSCALER] = "Масштабирование под окно",
     [UI_MENU_UPSCALER_DESC] = "Как картинка растягивается, когда окно больше разрешения игры. FSR сохраняет края и "
-                              "детали чётче билинейного.",
-    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Билинейное",
+                              "детали чётче билинейного; Lanczos чёткий и без ореолов.",
+    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Билинейное", [UI_MENU_UPSCALER_LANCZOS] = "Lanczos",
     [UI_MENU_SCENE_SHARP] = "Резкость игры (FSR 4)",
     [UI_MENU_SCENE_SHARP_DESC] = "Остаётся ли собственная резкость игры при работе FSR 4. Автоматически выключена "
                                  "(резкость даёт FSR 4); число задаёт силу.",
@@ -850,7 +850,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FRAME_GEN] = "Генерация кадров", [UI_MENU_OV_FMT_FRAME_GEN] = "%dx, показано %.0f FPS",
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, резкость %d%%", [UI_MENU_OV_SCALE_NONE] = "нет (1:1)",
-    [UI_MENU_OV_SCALE_BILINEAR] = "билинейное",
+    [UI_MENU_OV_SCALE_BILINEAR] = "билинейное", [UI_MENU_OV_SCALE_LANCZOS] = "Lanczos",
     [UI_MENU_OV_UNMEASURED] = "Нет замера",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Автоматически (%u × %u)",
@@ -985,9 +985,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RENDER_SCALE_DESC] = "设置 3D 场景相对游戏分辨率的尺寸，游戏通过 FSR 将其缩放到输出尺寸。超过 100% 会用超采样减少锯齿，并显著增加 GPU 负载。",
     [UI_MENU_RENDER_SCALE_GAME] = "游戏默认（83%）",
     [UI_MENU_UPSCALER] = "窗口缩放",
-    [UI_MENU_UPSCALER_DESC] = "窗口大于游戏分辨率时采用的缩放方式。FSR 可保留较清晰的边缘和细节。",
+    [UI_MENU_UPSCALER_DESC] = "窗口大于游戏分辨率时采用的缩放方式。FSR 可保留较清晰的边缘和细节；Lanczos 清晰且没有光晕。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1",
     [UI_MENU_UPSCALER_BILINEAR] = "双线性",
+    [UI_MENU_UPSCALER_LANCZOS] = "Lanczos",
     [UI_MENU_SCENE_SHARP] = "游戏内锐化（FSR 4）",
     [UI_MENU_SCENE_SHARP_DESC] = "设置启用 FSR 4 时游戏内锐化的强度。自动由 FSR 4 锐化，原版保留游戏内强度，也可以选用指定百分比。",
     [UI_MENU_SCENE_SHARP_AUTO] = "自动（关闭）",
@@ -1395,6 +1396,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，锐化 %d%%",
     [UI_MENU_OV_SCALE_NONE] = "无（1:1）",
     [UI_MENU_OV_SCALE_BILINEAR] = "双线性",
+    [UI_MENU_OV_SCALE_LANCZOS] = "Lanczos",
     [UI_MENU_OV_UNMEASURED] = "暂无测量数据",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "自动（%u × %u）",
@@ -1545,8 +1547,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RENDER_SCALE_GAME] = "Gioco (83 %)",
     [UI_MENU_UPSCALER] = "Adattamento alla finestra",
     [UI_MENU_UPSCALER_DESC] = "Come l'immagine viene adattata quando la finestra supera la risoluzione del gioco. "
-                              "FSR mantiene bordi e dettagli più nitidi del bilineare.",
-    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilineare",
+                              "FSR mantiene bordi e dettagli più nitidi del bilineare; Lanczos è nitido e senza aloni.",
+    [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilineare", [UI_MENU_UPSCALER_LANCZOS] = "Lanczos",
     [UI_MENU_ASPECT] = "Proporzioni",
     [UI_MENU_ASPECT_DESC] = "Quando il formato della finestra è diverso da quello del gioco, per esempio un'immagine "
                             "16:9 su uno schermo 21:9, mantiene le proporzioni con bande nere oppure allunga l'immagine.",
@@ -1858,6 +1860,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FRAME_GEN] = "Generazione fotogrammi", [UI_MENU_OV_FMT_FRAME_GEN] = "%dx, %.0f FPS mostrati",
     [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%", [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, nitidezza %d%%",
     [UI_MENU_OV_SCALE_NONE] = "nessuno (1:1)", [UI_MENU_OV_SCALE_BILINEAR] = "bilineare",
+    [UI_MENU_OV_SCALE_LANCZOS] = "Lanczos",
     [UI_MENU_OV_UNMEASURED] = "Non misurato",
     // Added with the Upscaling, connected devices and controller rows of the menu.
     [UI_MENU_OUTPUT_RES_AUTO] = "Automatica (%u × %u)",
