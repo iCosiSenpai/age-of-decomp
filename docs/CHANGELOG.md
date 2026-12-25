@@ -13,6 +13,17 @@ logs to find and fix problems: please report what you see, with the newest `game
 - The launcher's bottom bar says who makes Age of Decomp, iCosiSenpai, and has buttons for the project's GitHub page,
   Senpai's Clubroom on Discord and the Buy Me a Coffee page. The in-game menu shows the same addresses at the bottom of
   its left column, as text, so that nothing takes you out of the game.
+- In the in-game menu, the two buttons that change the tab no longer run over the title at the top of the left column.
+  It happened with a controller the game does not recognise as an Xbox, PlayStation or Nintendo one: the menu named its
+  shoulder buttons in long words ("Left bumper"), and they are LB and RB there now, as in the game's own button
+  pictures. Buttons with long names, such as the D-pad when the tab buttons are moved there, now leave the title out
+  and are drawn a little smaller when needed.
+
+### Graphics memory
+- On a PC with little of Windows' memory to spare, the game no longer copies 4.7 GB of its graphics memory to the card
+  while it loads only to drop that copy a second later: it makes the smaller copy, of the parts in use, at once. For
+  that second Windows had well under 1 GB of memory left for every program, and could enlarge its page file. Tried here
+  on an RTX 5070 Ti with Windows' free memory held at 5.4 GB.
 
 ## 0.4.6 (2026-12-25)
 

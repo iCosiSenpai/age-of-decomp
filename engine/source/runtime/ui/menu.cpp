@@ -1450,13 +1450,15 @@ static int g_tab_request = -1;  // select this tab at the next layout; -1 none
 static int g_focus_page = -1;   // this tab's first row takes the cursor once it is shown; -1 none
 static uint64_t g_open_anim_ns;
 
-static float glyph_width(const char *label, float scale) {
-    return fmaxf(28 * scale, ImGui::CalcTextSize(label).x + 14 * scale);
+// text_k: the label's size, a share of the font's (a hint drawn smaller where two would touch).
+static float glyph_width(const char *label, float scale, float text_k = 1) {
+    return fmaxf(28 * scale, ImGui::CalcTextSize(label).x * text_k + 14 * scale);
 }
 
-static float glyph(ImDrawList *dl, ImVec2 p, const char *label, float scale, bool circle, bool dpad = false, int face = 0) {
-    float fs = ImGui::GetFontSize(), height = 30 * scale;
-    float width = dpad || circle ? height : glyph_width(label, scale);
+static float glyph(ImDrawList *dl, ImVec2 p, const char *label, float scale, bool circle, bool dpad = false, int face = 0,
+                   float text_k = 1) {
+    float fs = ImGui::GetFontSize() * text_k, height = 30 * scale;
+    float width = dpad || circle ? height : glyph_width(label, scale, text_k);
     ImVec2 end(p.x + width, p.y + height);
     float radius = circle || dpad ? height * .5f : 6 * scale;
     dl->AddRectFilled(p, end, theme::surface3, radius);
@@ -1487,8 +1489,8 @@ static float glyph(ImDrawList *dl, ImVec2 p, const char *label, float scale, boo
             if (face == PAD_LABEL_X) colour = IM_COL32(113,182,255,255);
             if (face == PAD_LABEL_Y) colour = IM_COL32(246,214,107,255);
         }
-        ImVec2 sz = ImGui::CalcTextSize(label);
-        dl->AddText(ImVec2(p.x + (width - sz.x) * .5f, p.y + (height - fs) * .5f), colour, label);
+        float text_w = ImGui::CalcTextSize(label).x * text_k;
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + (width - text_w) * .5f, p.y + (height - fs) * .5f), colour, label);
     }
     return width;
 }
@@ -1571,13 +1573,37 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     ImGui::PushFont(theme::fonts().small);
     float hint_y = origin.y + 72 * scale;
     const char *prev = pad ? binds_pad_hint(B_L, "L") : "Q", *next = pad ? binds_pad_hint(B_R, "R") : "E";
-    glyph(dl, ImVec2(origin.x + 24 * scale, hint_y), prev, scale, false);
-    float next_w = glyph_width(next, scale);
-    glyph(dl, ImVec2(origin.x + rail - 24 * scale - next_w, hint_y), next, scale, false);
+    // The tab hints at the rail's two ends and the title between them. A button named in long words (a pad bound
+    // to the D-pad, say) leaves the title out where it would touch them, and the two hints are drawn smaller where
+    // even they would touch each other (MENU-RAIL-LR, 2026-12-25: "Dorsale sinistro" ran over "Impostazioni").
+    float hint_gap = 8 * scale, hint_room = rail - 48 * scale, text_k = 1;
+    float prev_w = glyph_width(prev, scale), next_w = glyph_width(next, scale);
+    if (prev_w + hint_gap + next_w > hint_room) {
+        float pad_w = 28 * scale, text = ImGui::CalcTextSize(prev).x + ImGui::CalcTextSize(next).x;
+        text_k = fmaxf(.5f, (hint_room - hint_gap - pad_w - scale) / fmaxf(1, text));   // a pixel spare: no rounding touch
+        prev_w = glyph_width(prev, scale, text_k), next_w = glyph_width(next, scale, text_k);
+    }
+    float prev_end = origin.x + 24 * scale + prev_w, next_x = origin.x + rail - 24 * scale - next_w;
+    glyph(dl, ImVec2(origin.x + 24 * scale, hint_y), prev, scale, false, false, 0, text_k);
+    glyph(dl, ImVec2(next_x, hint_y), next, scale, false, false, 0, text_k);
     const char *settings = menu_text(UI_MENU_TITLE);
-    dl->AddText(ImVec2(origin.x + (rail - ImGui::CalcTextSize(settings).x) * .5f, hint_y + 4 * scale),
-                theme::text_faint, settings);
+    float title_w = ImGui::CalcTextSize(settings).x, title_x = origin.x + (rail - title_w) * .5f;
+    bool title = prev_end + hint_gap <= title_x && title_x + title_w + hint_gap <= next_x;
+    if (title) dl->AddText(ImVec2(title_x, hint_y + 4 * scale), theme::text_faint, settings);
     ImGui::PopFont();
+    // A layout check the menu's tests read: the two tab hints never touch.
+    static float hints_logged;
+    if (prev_end + hint_gap > next_x && hints_logged != scale) {
+        hints_logged = scale;
+        rt_log("menu: the side bar's tab hints overlap each other (scale %.2f, \"%s\" %.0f, \"%s\" %.0f, rail %.0f)",
+               scale, prev, prev_w, next, next_w, rail);
+    }
+    static float title_logged;   // and the title is drawn whenever the hints leave it room: shown in the menu's tests
+    if (!title && title_logged != scale) {
+        title_logged = scale;
+        rt_log("menu: the side bar's title left out beside the tab hints (scale %.2f, \"%s\" %.0f, \"%s\" %.0f, "
+               "title %.0f, rail %.0f)", scale, prev, prev_w, next, next_w, title_w, rail);
+    }
 
     int step = g_modal || binds_modal() ? 0
              : ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1

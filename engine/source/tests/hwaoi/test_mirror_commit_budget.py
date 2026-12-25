@@ -1,5 +1,6 @@
-"""Real mirror admission policy: low Windows commit, a page file that may still grow, explicit overrides and unknown
-readings."""
+"""Real mirror admission policy: low Windows commit, a page file that may still grow (counted only on a card with no
+partial mirror), explicit overrides and unknown readings; and a whole mirror it makes is never one the give-back check
+(crowded_now) would take back for the commit at once (A-206)."""
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +19,8 @@ from nvn2_compute_c0_test import function
 @unittest.skipUnless(os.name == "nt" and CC.is_file(), "Windows Clang required")
 class MirrorCommitBudgetTests(unittest.TestCase):
     def test_low_commit_refusal_preserves_explicit_modes_and_other_targets(self):
-        policy = function((ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8"), "static int mirror_commit_room(")
+        memory = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
+        policy = function(memory, "static int mirror_commit_room(") + function(memory, "static int crowded_now(")
         head = r'''
 #include <stdint.h>
 #include <string.h>
@@ -27,7 +29,11 @@ class MirrorCommitBudgetTests(unittest.TestCase):
 #include <stdio.h>
 static const char *mode="auto";
 static double used,limit,growth;
+static volatile int growth_counts=1;   // a card with no partial mirror (mirror_decide)
 static unsigned queries;
+#define WHOLE_LEFT (256ull << 20)
+#define WHOLE_COMMIT_MB 1024.0
+static int vk_mem_vram(uint64_t *u,uint64_t *b,int *e){(void)u;(void)b;(void)e;return 0;}
 static const char *cfg_value(const char *key){assert(!strcmp(key,"TOTK_MEMORY"));return mode;}
 static void plat_commit_info(double *p,double *u,double *l){*p=15555;*u=used;*l=limit;queries++;}
 static double plat_commit_growth_mb(void){return growth;}
@@ -55,12 +61,24 @@ int main(void){
  growth=-1;assert(!mirror_commit_room(pool,&available));assert(available==2482);  // unknown: not counted
  growth=NAN;assert(!mirror_commit_room(pool,&available));assert(available==2482);
  growth=INFINITY;assert(!mirror_commit_room(pool,&available));assert(available==2482);
- // 95 % of the limit or more: the page files' growth no longer counts (GitHub #94: 73752 of 74754 MB, device lost)
- used=limit+1;growth=8000;assert(!mirror_commit_room(pool,&available));assert(available==0);  // over the limit now
+ used=limit+1;growth=8000;assert(mirror_commit_room(pool,&available));assert(available==8000);  // over the limit now
+ // a card with partial mirrors: the page files' growth does not count, a partial mirror is made instead (A-206: an RTX
+ // 5070 Ti, 5.4 GB of commit free and 184129 MiB of growth; GitHub #94: 73752 of 74754 MB, device lost)
+ growth_counts=0;limit=77270;used=77270-5400;growth=184129;assert(!mirror_commit_room(pool,&available));assert(available==5400);
  limit=74754;used=73752;growth=44000;assert(!mirror_commit_room(pool,&available));assert(available==1002);
- used=71017;assert(!mirror_commit_room(pool,&available));assert(available==3737);  // 95.0 %: not counted
- used=71000;assert(mirror_commit_room(pool,&available));assert(available==47754);  // 94.98 %: counted
- growth=0;
+ limit=48804;used=26349;assert(mirror_commit_room(pool,&available));assert(available==22455);  // ample commit: whole
+ growth_counts=1;limit=74754;used=73752;assert(mirror_commit_room(pool,&available));assert(available==45002);
+ // what is made is kept: right after its charge the give-back check finds the commit not nearly used up, with or
+ // without growth counted, whatever the page files and the commit say (0.4.6 made it with growth counted and gave it
+ // back a second later without)
+ const double growths[]={0,1000,3071,4000,5244,184129,-1,NAN,INFINITY};
+ for(int gc=0;gc<2;gc++)for(unsigned g=0;g<sizeof growths/sizeof *growths;g++)for(double free=-3000;free<20000;free+=37){
+  growth_counts=gc;growth=growths[g];limit=40000;used=limit-free;
+  if(!mirror_commit_room(pool,&available))continue;
+  used+=4655;double commit[2];
+  if(crowded_now(commit)){printf("made then crowded: growth_counts %d growth %g free %g\n",gc,growth,free);return 1;}
+ }
+ growth_counts=1;growth=0;
  const char *overrides[]={"import","mirror","verify"};
  used=30000;limit=30001;
  for(unsigned i=0;i<3;i++){mode=overrides[i];unsigned before=queries;assert(mirror_commit_room(pool,&available));
@@ -82,6 +100,7 @@ int main(void){
             source.write_text(head + policy + r'''
 int main(void){double available;used=999;limit=1000;assert(mirror_commit_room(1ull<<40,&available));
  assert(!queries && available==-1);(void)cfg_value;(void)plat_commit_info;(void)plat_commit_growth_mb;(void)growth;
+ (void)crowded_now;
  return 0;}
 ''', encoding="utf-8")
             result = subprocess.run([str(CC), "-O2", "-DRT_TARGET_HWAOI=0", "-Wall", "-Wextra", "-Werror",

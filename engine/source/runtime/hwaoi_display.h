@@ -79,7 +79,7 @@ static inline float hwaoi_display_cull_scale(const unsigned out[2]) {
 
 // The scene for the temporal upscaler (HWAOI_TEMPORAL=fsr, HWAOI_FSR_QUALITY): the output divided by 1.5 (quality),
 // 1.7 (balanced) or 2 (performance) on each side, rounded to even sizes (1920x1080: 1280x720, 1130x636, 960x540).
-// Smaller than the output, so the presets' texture pool plan covers it.
+// The texture pool is planned from this scene, not from the output (resolution.c, A-215).
 static inline int hwaoi_display_fsr_scene(const unsigned out[2], const char *quality, unsigned scene[2]) {
     unsigned tenths = !quality ? 0 : !strcmp(quality, "quality") ? 15 : !strcmp(quality, "balanced") ? 17
                     : !strcmp(quality, "performance") ? 20 : 0;

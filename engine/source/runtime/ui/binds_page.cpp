@@ -168,6 +168,16 @@ const char *binds_pad_hint(int action, const char *fallback, int *face_label) {
     if (!n) return fallback;
     if (face_label) *face_label = input_pad_label(p[0]);
     if (p[0] >= PAD_SOUTH && p[0] <= PAD_NORTH && input_pad_label(p[0]) == PAD_LABEL_NONE) return fallback;
+    // A hint is a small picture beside a word, as the game's own button pictures are: on a pad SDL knows by no maker
+    // the shoulder buttons, triggers and stick clicks are named as the game's HUD names them there (hud_prompts.c
+    // pic_pad: LB, LT, LS), not by their place in words ("Left bumper", "Dorsale sinistro"), which the menu's
+    // side bar has no room for (MENU-RAIL-LR). The bindings page keeps the words: it has the room.
+    if (pad_family_of_type(input_pad_type()) == PAD_FAMILY_GENERIC) {
+        switch (p[0]) {
+        case PAD_L: return "LB"; case PAD_R: return "RB"; case PAD_ZL: return "LT"; case PAD_ZR: return "RT";
+        case PAD_LSTICK: return "LS"; case PAD_RSTICK: return "RS";
+        }
+    }
     bool rows_pad = g_pad_ok;   // the hints name the gamepad the menu shows, not the bindings rows' player's
     g_pad_ok = false;
     const char *name = pad_label(p[0]);

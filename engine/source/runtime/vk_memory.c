@@ -2307,6 +2307,13 @@ enum { BACK_WHOLE = 1, BACK_APART = 2 };
 static volatile int32_t back_wanted;   // BACK_WHOLE: an allocation was refused and a whole mirror can go; BACK_APART: a pool
                                        // has to go over from its partial mirror to its own buffer (partial_refused)
 static _Thread_local int refused_here; // an allocation of this thread was refused since it last asked
+// 1 on a card with no partial mirror (mirror_decide sets it): there what Windows' page files can still grow by counts
+// beside the commit limit, both when a whole mirror is made (mirror_commit_room) and when it is given back (crowded_now).
+// Elsewhere neither counts it: a whole mirror that only a page file's growth would hold was made and, its 4.7 GB charged,
+// given back 1.5 s later for a partial one (A-206; on an RTX 5070 Ti with 5.4 GB of commit free, 184 GB the page file
+// could grow by: 676 MiB of commit left meanwhile, and Windows enlarged its page file). Read on pipeline threads too
+// (vk_mem_crowded).
+static volatile int32_t growth_counts;
 
 // The job of the submission being recorded. vk_mem_mirror_begin opens it before anything else of the submission can add
 // a callback, so that stage_done runs before the ones that report the GPU's writes.
@@ -3331,12 +3338,13 @@ static int mirror_commit_room(uint64_t bytes, double *available_mb) {
     // raised it by 4,104 MiB), so the mirror is weighed against it; but a page file Windows may still enlarge raises the
     // limit when the commit reaches it, and the mirror's charge is a reservation written to it only if the card's
     // memory is evicted. GitHub #15: 16 GB of RAM, 2.4 GB of commit left at the decision, the pool read over PCIe at
-    // 136 ms of GPU time per frame. The room the page files have on their disks counts (plat_commit_growth_mb), but not
-    // once the commit is at 95 % of its limit or more: the mirror's charge would then be met only by Windows enlarging a
-    // page file while the game loads. GitHub #94: an RTX 4070 Ti SUPER lost the device during the mirror's first copies
-    // after a 10 s frame, with 73,752 of 74,754 MB of commit in use at the stop, and the pool read where it is played;
-    // its log does not show the commit at the decision, so this guards the edge, not proven to be that case.
-    double growth = used_mb >= 0.95 * limit_mb ? 0 : plat_commit_growth_mb();
+    // 136 ms of GPU time per frame: on a card with no partial mirror the room the page files have on their disks counts
+    // (plat_commit_growth_mb, growth_counts), as it does when the mirror is given back. A card with partial mirrors makes
+    // one of those instead, which holds the pages in use (as fast: mission 3.3 at 1080p on an RTX 5070 Ti, 16.72 ms a frame
+    // either way, GPU 4.18 ms against 4.13 with a whole mirror, 169 MiB resident): its
+    // whole mirror's charge is never left to Windows enlarging a page file while the game loads (GitHub #94: an RTX 4070
+    // Ti SUPER lost the device during the mirror's first copies, with 73,752 of 74,754 MB of commit in use at the stop).
+    double growth = __atomic_load_n(&growth_counts, __ATOMIC_ACQUIRE) ? plat_commit_growth_mb() : 0;
     *available_mb = (limit_mb > used_mb ? limit_mb - used_mb : 0) + (isfinite(growth) && growth > 0 ? growth : 0);
     return *available_mb >= (double)bytes / 1048576.0 + 3072.0;
 #else
@@ -3382,6 +3390,7 @@ static void mirror_decide(PoolRec *r) {
     // Vulkan does not allow (NVIDIA's drivers up to 590 say 4 GiB less 2 MiB, and keep a larger host import's size only
     // modulo 4 GiB: GitHub #94); a partial mirror's pages are allocations of their own, 64 KiB each.
     uint64_t limit = import_limit(c);
+    __atomic_store_n(&growth_counts, !partial_available(c), __ATOMIC_RELEASE);
     if (mirror_uma && n >= UMA_PARTIAL)
         snprintf(why, sizeof why, "an integrated GPU: a whole mirror would take another %.0f MiB of system memory", n / 1048576.0);
     else if (max_mb && *max_mb && n > strtoull(max_mb, NULL, 10) << 20)
@@ -3393,8 +3402,9 @@ static void mirror_decide(PoolRec *r) {
         snprintf(why, sizeof why, "its %.1f MiB mirror leaves too little of the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
     else if (!mirror_commit_room(n, &commit_available))
-        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (page file growth counted below 95 %% of the limit); a %.0f MiB "
-                 "mirror needs 3072 MiB headroom", commit_available, (double)n / 1048576.0);
+        snprintf(why, sizeof why, "system commit budget: %.0f MiB available (%s); a %.0f MiB mirror needs 3072 MiB headroom",
+                 commit_available, growth_counts ? "with what the page files can grow by" : "page files' growth not counted",
+                 (double)n / 1048576.0);
     plat_mutex_lock(&gen_lock);
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
@@ -3536,7 +3546,14 @@ static int crowded_now(double commit[2]) {
 #ifdef _WIN32
     double proc;
     plat_commit_info(&proc, &commit[0], &commit[1]);
-    if (isfinite(commit[1]) && commit[1] > 0 && commit[1] - commit[0] < WHOLE_COMMIT_MB) return 2;
+    if (isfinite(commit[1]) && commit[1] > 0) {
+        double room = commit[1] - commit[0];   // as mirror_commit_room weighs it: page files' growth where it counted there
+        if (__atomic_load_n(&growth_counts, __ATOMIC_ACQUIRE)) {
+            double growth = plat_commit_growth_mb();
+            if (isfinite(growth) && growth > 0) room += growth;
+        }
+        if (room < WHOLE_COMMIT_MB) return 2;
+    }
 #else
     (void)commit;
 #endif
@@ -3563,8 +3580,7 @@ static const char *whole_crowded(void) {
     if (++tight < WHOLE_ASKS) return NULL;
     tight = 0;
 #ifdef _WIN32
-    // mirror_commit_room counts what the page files can still grow by when it makes the mirror, this does not: a PC may
-    // make one, copy 5 GB into it and give it back a second later. These numbers tell which of the two is right there.
+    // Both count what the page files can still grow by, or neither (growth_counts): these numbers tell what was left.
     if (what == 2) rt_log("mem: %.0f of %.0f MiB of the system's commit are in use, and its page files can grow by %.0f MiB more",
                           commit[0], commit[1], plat_commit_growth_mb());
 #endif

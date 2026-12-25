@@ -361,8 +361,12 @@ void res_init(void) {
                 rt_fatal("resolution: HWAoI OUTPUT_RES=%s unsupported; choose auto, 1280x720, 1920x1080, 2560x1440, "
                          "3840x2160, 2560x1080, 3440x1440, 3840x1600, 5120x2160 or 5120x1440", value);
             // Temporal upscaling: the scene below the output by HWAOI_FSR_QUALITY, scaled back by FSR in place of the
-            // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The pool plan stays the output's
-            // (res_heap_extra_bytes), which a smaller scene never exceeds.
+            // game's FSR 1 EASU (vk_temporal.c). An explicit SCENE_RES wins. The texture pool is planned from the scene
+            // (hwaoi_display_pool_plan below), the application memory reserved for the output's plan
+            // (res_heap_extra_bytes). The game's output-size pictures (the upscaler's, the HUD's) come from the same pool:
+            // at 3840x2160 with DLSS Performance (scene 1920x1080, pool 4655 MiB) three stage loads, a whole mission and
+            // 8 minutes of menus held on an RTX 5070 Ti, where the same pool under a 3840x2160 scene ended the game at its
+            // first stage load with a guest abort (A-215, 2026-12-25).
             const char *quality = cfg_value("TOTK_FSR_QUALITY");
             // DLSS Super Resolution takes the same place with the same ratios (vk_dlss.c). Without its files the scene
             // stays at the output size; on a card that turns out not to run DLSS the game's own upscale takes over.

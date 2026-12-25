@@ -379,7 +379,8 @@ def run(exe, out, name, script, w=1920, h=1080, dpi=96, lang="en", hook=False, e
                 print(f"FAIL {name}: the log has {text!r}; {scratch / 'run.log'}", flush=True)
                 return False
         for text in ("side bar's tabs run under the version line", "menu: a description is cut",
-                     "menu: the status line is cut"):   # the menu's own layout checks
+                     "menu: the status line is cut", "menu: the side bar's tab hints overlap each other"):
+            # the menu's own layout checks
             if text in result.stderr:
                 print(f"FAIL {name}: {text}; {scratch / 'run.log'}", flush=True)
                 return False
@@ -616,6 +617,22 @@ def main():
     for family, value in (("xbox", "3"), ("ps4", "5"), ("ps5", "6")):
         results.append(run(exe, out, "glyphs-" + family, "open\npadtap DOWN\nshot " + family + "-buttons\n",
                            extra_env={"AOD_PREVIEW_PAD_TYPE": value}))
+    # A pad SDL knows by no maker (type 1, "standard"): its shoulder buttons are named by their place, in words as long as
+    # "Dorsale sinistro", and the side bar's tab hints must still leave its title free (MENU-RAIL-LR, 2026-12-25).
+    for lang in ("en", "it", "ru", "zh-Hans"):
+        for w, h, dpi in ((1280, 720, 96), (1920, 1080, 96), (3840, 2160, 96), (1280, 720, 192)):
+            name = f"rail-generic-{lang}-{w}x{h}-dpi{dpi}"
+            results.append(run(exe, out, name, f"open\npadtap DOWN\nframes 2\nshot {name}\n", w, h, dpi, lang,
+                               extra_env={"AOD_PREVIEW_PAD_TYPE": "1"},
+                               log_lacks=("menu: the side bar's title left out",)))
+    # The tab buttons bound to the D-pad of a DualSense: Russian names them in words wider than the rail, the title
+    # gives way and the two hints are drawn smaller, never over each other.
+    for w, h, dpi in ((1280, 720, 96), (1920, 1080, 96)):
+        name = f"rail-dpad-ru-{w}x{h}"
+        results.append(run(exe, out, name, f"open\npadtap DOWN\nframes 2\nshot {name}\n", w, h, dpi, "ru",
+                           extra_env={"AOD_PREVIEW_PAD_TYPE": "6", "HWAOI_BIND_L": "key:default, pad:dpad_left",
+                                      "HWAOI_BIND_R": "key:default, pad:dpad_right"},
+                           log_has=("menu: the side bar's title left out",)))
     if not args.shots_only:
         results.extend(run(exe, out, name, script) for name, script in scenarios())
         results.extend(run(exe, out, name, script, w, h, dpi, lang, extra_env=env)
