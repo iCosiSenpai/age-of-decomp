@@ -118,7 +118,8 @@
       "{install}/game",
       "--game={input:nup}",
       "--dlss={input:dlss}"
-    ]
+    ],
+    "opens": "game"
   },
   "config": [
     {

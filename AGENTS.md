@@ -291,7 +291,11 @@ file in an unbuilt game folder stops the setup with its name (exit 4). An update
 The developer hub's "Launcher features" showed 4 of 6 for this manifest up to RecompLauncher's cfc9d3c (2026-12-03,
 #1012): "Checks the player's copy" (Verified Copies) counted only `game.dumps` or `game.check.ids`. Since then it counts
 `dumps`, `check.ids`, `check.nup_build_id` or `check.n64_id` on the game input (`profile.rs knows_the_copy`), so our
-`nup` input's `nup_build_id` earns it: 5 of 6 with a launcher of that main or newer. No `dumps` list: two good dumps of
+`nup` input's `nup_build_id` earns it: 5 of 6 with a launcher of that main or newer. RecompLauncher's 64fb72f
+(2026-12-25, #1852) made the box four rows: Easy Setup, Straight to Game (`start.opens` = `"game"`: our `--play` starts
+the game without the launcher's window), Game Settings and Cloud Saves; all four from our own file is Full Support, and
+the hub counts only the file in a published release. Verified Copies is gone from the box, but `nup_build_id` still
+finds and checks the player's copy. No `dumps` list: two good dumps of
 the same game are different files (on 2026-11-22 a base + update dump and a dump with the 1.0.3 update record alone
 passed every check and built the same game); the full check stays in `prepare`. The game folder's `mods` (GitHub #67)
 is `folders.mods` with an "Open Mods Folder" action (RecompLauncher's guide after 548992e, #1016): RecompLauncher makes
