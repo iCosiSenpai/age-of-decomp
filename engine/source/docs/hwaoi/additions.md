@@ -27,6 +27,12 @@ Add an entry here when a change adds a switch, a rule another part relies on or 
   submission's end. An access a partial mirror cannot hold sends the whole pool to its own buffer, at once when the
   submission has not written into the mirror, else between two commands (`partial_refused`, `vk_mem_give_back`), and the
   mirror rests for `REST_SUBS` submissions. The random work of `test_pool_memory.py` finds any other way out.
+- What the GPU writes into a mirror comes back at the submission's end and is reported at its fence with
+  `vk_gpu_wrote_back` (`vk_mem_gpu_wrote` returns 1; `note_written_back`, `note_gpu_write`'s `back`): the texture cache
+  hears of it (`gpu_told`), the mirror's next sync does not copy it in again. Reported as a CPU write up to 0.4.6, a sky
+  battle's compute shaders (a guarded storage buffer of 400,000,024 declared bytes, about 1.6 % of its pages changed)
+  sent 400 MB back and the same 400 MB in again every frame (GitHub #167; `tests/hwaoi/test_mirror_write_back.py`).
+  The write-back of the whole declared range is still there.
 - A refused allocation of a staged mirror frees memory before it costs shadow storage (`page_again`: unbound pages, unused
   ones, a whole mirror), and one of transient memory never makes a command run again (`mem_short` against
   `vk_mem_refused`: walk would run a whole called command buffer twice).

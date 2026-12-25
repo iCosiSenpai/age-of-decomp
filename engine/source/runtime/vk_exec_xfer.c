@@ -62,21 +62,23 @@ static uint32_t max1(uint32_t v) { return v ? v : 1; }
 
 // ---- completion callbacks (completion thread)
 
-typedef struct { uint64_t addr, size; } Range;
+typedef struct { uint64_t addr, size; int back; } Range;
 
 static void guest_written_cb(void *arg) {
     Range *r = arg;
-    vk_gpu_written(r->addr, r->size);
+    if (r->back) vk_gpu_wrote_back(r->addr, r->size);
+    else vk_gpu_written(r->addr, r->size);
     free(r);
 }
 
-// The GPU wrote [addr, addr+size) of CPU-visible memory: tell the texture cache once the fence is reached.
-static void note_gpu_write(VkExec *ex, uint64_t addr, uint64_t size) {
+// The GPU wrote [addr, addr+size) of CPU-visible memory: tell the texture cache once the fence is reached. back: every
+// part of it went into a mirror whose write-back brings it to guest memory (vk_mem_gpu_wrote returned 1 for each).
+static void note_gpu_write(VkExec *ex, uint64_t addr, uint64_t size, int back) {
     vk_usnap_drop(addr, size);
     if (nvn_gpu_only(addr)) return;
     Range *r = malloc(sizeof *r);
     if (!r) rt_fatal("vk: out of memory");
-    *r = (Range){addr, size};
+    *r = (Range){addr, size, back};
     vk_mem_gpu_pending(addr, size);
     vk_completion_add(ex->fence, guest_written_cb, r);
 }
@@ -639,7 +641,7 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     if (to_image) {
         if (written) vk_texture_gpu_written(p->tex);
     } else {
-        vk_mem_gpu_wrote(&m, size), note_gpu_write(ex, p->src, size);
+        note_gpu_write(ex, p->src, size, vk_mem_gpu_wrote(&m, size));
     }
 }
 
@@ -830,7 +832,7 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
 
 static void copy_b2b(VkExec *ex, const p_copy_b2b *p) {
     uint64_t src = p->src, dst = p->dst, left = p->size;
-    int started = 0;
+    int started = 0, back = 1;
     while (left) {
         VkMemSpan s, d;
         if (!vk_mem_resolve(src, 1, &s) || !vk_mem_resolve(dst, 1, &d)) {
@@ -851,13 +853,13 @@ static void copy_b2b(VkExec *ex, const p_copy_b2b *p) {
         if (!started) vk_exec_pass_end(ex), vk_exec_barrier(ex), started = 1;
         VkBufferCopy bc = {s.offset, d.offset, n};
         vkCmdCopyBuffer(ex->cb, s.buffer, d.buffer, 1, &bc);
-        vk_mem_gpu_wrote(&d, n);
+        back &= vk_mem_gpu_wrote(&d, n);
         ex->recorded++;
         vk_mem_count(s.cls, VK_MUSE_COPY_SRC, n);
         vk_mem_count(d.cls, VK_MUSE_GPU_WRITE, n);
         src += n, dst += n, left -= n;
     }
-    if (started) note_gpu_write(ex, p->dst, p->size - left);
+    if (started) note_gpu_write(ex, p->dst, p->size - left, back);
 }
 
 // ---- buffer fills (ClearBuffer, and ReportValue as a 4-byte one): vkCmdFillBuffer in GPU order after a full
@@ -871,7 +873,7 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         return;
     }
     uint64_t dst = p->addr, left = p->size;
-    int started = 0;
+    int started = 0, back = 1;
     while (left) {
         VkMemSpan d;
         if (!vk_mem_resolve(dst, 1, &d) || d.offset % 4) {
@@ -885,12 +887,12 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         VK_MEM_PICK(d, n);
         if (!d.buffer) break;
         vkCmdFillBuffer(ex->cb, d.buffer, d.offset, n, p->value);
-        vk_mem_gpu_wrote(&d, n);
+        back &= vk_mem_gpu_wrote(&d, n);
         ex->recorded++;
         vk_mem_count(d.cls, VK_MUSE_GPU_WRITE, n);
         dst += n, left -= n;
     }
-    if (started) note_gpu_write(ex, p->addr, p->size - left);
+    if (started) note_gpu_write(ex, p->addr, p->size - left, back);
 }
 
 // ---- texture clears

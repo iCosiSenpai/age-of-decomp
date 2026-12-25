@@ -96,6 +96,8 @@ typedef struct {
     Range *written;
     int nwritten, cwritten;
     int noted;                           // the notes before this one are in guest memory (vk_exec_draw_given_back)
+    Range *back;                         // the same for writes into a mirror that its write-back brings to guest memory
+    int nback, cback, noted_back;        // (vk_mem_gpu_wrote returned 1): reported with vk_gpu_wrote_back
 } CbRes;
 
 static CbRes *cur;
@@ -197,6 +199,7 @@ static void cb_done(void *arg) {   // completion thread
     CbRes *r = arg;
     VkCtx *c = vk_ctx();
     for (int i = 0; i < r->nwritten; i++) vk_gpu_written(r->written[i].addr, r->written[i].size);
+    for (int i = 0; i < r->nback; i++) vk_gpu_wrote_back(r->back[i].addr, r->back[i].size);
     for (int i = 0; i < r->npools; i++) {
         vkResetDescriptorPool(c->device, r->pools[i], 0);
         plat_mutex_lock(&spare_lock);
@@ -212,7 +215,7 @@ static void cb_done(void *arg) {   // completion thread
         plat_mutex_unlock(&spare_lock);
         if (!kept) vmaDestroyBuffer(c->vma, r->chunks[i].buf, r->chunks[i].alloc);
     }
-    free(r->written), free(r->pools), free(r->chunks), free(r);
+    free(r->written), free(r->back), free(r->pools), free(r->chunks), free(r);
 }
 
 void vk_exec_draw_new_cb(void) { memset(&B, 0, sizeof B); }
@@ -220,7 +223,7 @@ void vk_exec_draw_new_cb(void) { memset(&B, 0, sizeof B); }
 // A mirror was given back in the middle of the submission: guest memory has what the GPU wrote so far. A range written
 // once more from here on is noted once more: its bytes are on their way again, and copies into the mirror leave them out.
 void vk_exec_draw_given_back(const VkExec *ex) {
-    if (cur && cur_fence == ex->fence) cur->noted = cur->nwritten;
+    if (cur && cur_fence == ex->fence) cur->noted = cur->nwritten, cur->noted_back = cur->nback;
 }
 
 static CbRes *cb_res(VkExec *ex) {
@@ -336,6 +339,18 @@ static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
     vk_mem_gpu_pending(addr, size);
 }
 
+// note_written for a write into a mirror whose write-back brings the bytes to guest memory and leaves them in the mirror
+// (vk_mem_gpu_wrote returned 1): at the fence the texture cache hears of them, and the mirror's next sync does not copy
+// them back into it (vk_gpu_wrote_back; GitHub #167, a storage buffer of 400 MB written every frame).
+static void note_written_back(VkExec *ex, uint64_t addr, uint64_t size) {
+    CbRes *r = cb_res(ex);
+    for (int i = r->noted_back; i < r->nback; i++)
+        if (r->back[i].addr == addr && r->back[i].size == size) return;
+    if (r->nback == r->cback) r->back = grow(r->back, &r->cback, sizeof *r->back);
+    r->back[r->nback++] = (Range){addr, size};
+    vk_mem_gpu_pending(addr, size);
+}
+
 static int reset_mapped(void *context, uint64_t addr, uint32_t size) {
     (void)context;
     VkMemSpan span;
@@ -399,10 +414,11 @@ int vk_exec_reset_indirect(VkExec *ex, uint64_t list_addr, uint32_t descriptor_b
         VkBufferCopy copy = {source_offset, span.offset, sizeof record};
         vkCmdCopyBuffer(ex->cb, source, span.buffer, 1, &copy);
         ex->recorded++;
-        vk_mem_gpu_wrote(&span, sizeof record);
+        int back = vk_mem_gpu_wrote(&span, sizeof record);
         vk_usnap_drop(addr, sizeof record);
         vk_mem_count(span.cls, VK_MUSE_GPU_WRITE, sizeof record);
-        note_written(ex, addr, sizeof record);
+        if (back) note_written_back(ex, addr, sizeof record);
+        else note_written(ex, addr, sizeof record);
     }
     free(pointers);
     vk_exec_barrier(ex);   // subsequent shader accesses and indirect reads see every completed record
@@ -1393,9 +1409,11 @@ static void count_use(int cls, int use, uint64_t n) {
 // aligned, a copy in transient memory when the backing is host memory with an unaligned offset. 0 when neither works.
 // written: the shader stores into it (a mirror's range goes back to guest memory at the end of the submission).
 // direct_only: guarded aliases must share the real backing; a transient copy would lose writes and alias coherence.
+static int bound_back;   // bind_range: its written range goes back to guest memory from a mirror (note_written_back)
 static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, uint64_t max, int use, int written,
                       int direct_only, VkDescriptorBufferInfo *out) {
     VkMemSpan sp;
+    bound_back = 0;
     if (!addr || !vk_mem_resolve(addr, 1, &sp)) return 0;
     uint64_t n = size && size < sp.avail ? size : sp.avail;
     if (n > max) n = max;
@@ -1404,7 +1422,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
         VK_MEM_USE(sp, n);
         if (!sp.buffer) return 0;
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
-        if (written) vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
+        if (written) bound_back = vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
         count_use(sp.cls, use, n);
         VK_MEM_BOUND(sp, n);
         return 1;
@@ -1529,7 +1547,8 @@ static VkBufferView texel_view(VkExec *ex, uint64_t h, int storage) {
         return VK_NULL_HANDLE;
     VkDeviceSize range = bi.range / bytes * bytes;
     if (!range) return VK_NULL_HANDLE;
-    if (storage) note_written(ex, addr, bi.range);
+    if (storage && bound_back) note_written_back(ex, addr, bi.range);
+    else if (storage) note_written(ex, addr, bi.range);
     return texel_view_of(bi.buffer, bi.offset, range, tf.vk);
 }
 
@@ -1966,7 +1985,8 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
             fallback_storage_diag(r, st, written, b->addr - lead, &bi);
             if (written && bi.buffer != VK_NULL_HANDLE) {
                 gpu_write_binding_diag(ex, st, r, b, &bi, guarded);
-                note_written(ex, b->addr - lead, bi.range);
+                if (bound_back) note_written_back(ex, b->addr - lead, bi.range);
+                else note_written(ex, b->addr - lead, bi.range);
                 const uint8_t *ctl, *code;
                 uint32_t len;
                 if (vk_sync_noting() && ex->prog && bound_stage(ex, st, &ctl, &code, &len))
@@ -4204,11 +4224,12 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
     if (!sp.buffer) return;
     VkBufferCopy cp = {o, sp.offset, u->size};
     vkCmdCopyBuffer(ex->cb, b, sp.buffer, 1, &cp);
-    vk_mem_gpu_wrote(&sp, u->size);
+    int back = vk_mem_gpu_wrote(&sp, u->size);
     vk_usnap_drop(u->dst, u->size);
     ex->recorded++;
     vk_mem_count(sp.cls, VK_MUSE_GPU_WRITE, u->size);
-    note_written(ex, u->dst, u->size);
+    if (back) note_written_back(ex, u->dst, u->size);
+    else note_written(ex, u->dst, u->size);
     upd_note(ex, u);
 }
 

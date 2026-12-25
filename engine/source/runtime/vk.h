@@ -285,7 +285,8 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 //   mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its buffer.
 // - VK_MEM_PICK where a copy, fill or update reads or writes a span: the mirror if the pool has one, never a new one.
 // - vk_mem_gpu_wrote after recording a GPU write of [sp.offset, sp.offset + size) into sp.buffer: a mirror's bytes go
-//   back to guest memory at the end of the submission. No-op for imported buffers.
+//   back to guest memory at the end of the submission. No-op for imported buffers. It returns 1 when the write-back is
+//   a mirror's that keeps the bytes: the caller reports them at the fence with vk_gpu_wrote_back, else vk_gpu_written.
 // - vk_mem_mirror_begin at the start of a submission's recording, vk_mem_mirror_end (records the write-backs; returns
 //   the commands recorded) after its last barrier.
 // vk_sync.c records the copies the mirrors' first accesses queued (vk_mem_mirror_pending) into a prologue command
@@ -307,7 +308,7 @@ static inline int vk_mem_backed(const VkMemSpan *sp) { return sp->buffer != VK_N
 // partial mirror keeps it on the imported buffer unless the GPU wrote into the mirror there in this submission.
 void vk_mem_use_unsized(VkMemSpan *sp, uint64_t guess);
 #define VK_MEM_USE_UNSIZED(sp, guess) do { if (vk_mirror_on && (sp).pool) vk_mem_use_unsized(&(sp), (guess)); } while (0)
-void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
+int vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 // The offset in its pool of a span that has one (sp->pool), whichever of the pool's buffers it is on: the parts of an import
 // (GitHub #94) overlap, so the same bytes have two buffers there.
 uint64_t vk_mem_pool_offset(const VkMemSpan *sp);
@@ -338,6 +339,9 @@ void vk_mem_shadow_sync(void);
 void vk_mem_part_sent(void);   // vk_sync.c, once the copies that go before a part are recorded (shadow and mirror)
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
+// The same for bytes a mirror wrote back (vk_mem_gpu_wrote returned 1): the texture cache hears of them, the mirror's
+// next sync does not copy them into the mirror again (GitHub #167).
+void vk_gpu_wrote_back(uint64_t addr, uint64_t size);
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
                                           // 1 when it has one
 void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m);   // once

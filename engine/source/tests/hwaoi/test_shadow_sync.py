@@ -42,7 +42,7 @@ def source(mutation=None):
     code = function(m, "void vk_guest_written(") + "\n" + snaps + "\n".join(function(m, n) for n in (
         "static uint64_t snap_regions(", "static int query_stamp(", "static uint8_t *shadow_at(", "static void copy_from_wc(",
         "static void shadow_move(", "static void shadow_touch(PoolRec *r) {", "static void shadow_copy(", "static void shadow_sync_pool(",
-        "void vk_mem_shadow_sync(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "static void gpu_told(", "void vk_gpu_written(",
+        "void vk_mem_shadow_sync(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "static void gpu_told(", "static void gpu_written(", "void vk_gpu_written(",
         "int vk_mem_changed(", "int vk_mem_changed_snap(",
         "static void freeze_pass("))
     if mutation == "no-sync":       # a region asked once is never asked again
