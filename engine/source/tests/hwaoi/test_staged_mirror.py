@@ -52,7 +52,7 @@ def source(mutation=None):
         "static void range_add(MRange **a", "static int range_cmp(", "static int copy_parts(", "static uint32_t import_part(",
         "static uint64_t import_part_end(")) + "\n" + small
     code += "\n".join(function(m, n) for n in (
-        "static int copy_ranges(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "void vk_gpu_written(", "static void mirror_create(",
+        "static int copy_ranges(", "void vk_mem_gpu_pending(", "void vk_mem_part_sent(", "static void gpu_written(", "void vk_gpu_written(", "static void mirror_create(",
         "static void own_buffer("))
     draw = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
     notes = between(draw, "typedef struct { uint64_t addr, size; } Range;", "static CbRes *cur;")
