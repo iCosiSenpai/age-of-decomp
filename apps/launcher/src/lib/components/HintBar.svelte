@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tr } from '../i18n.svelte';
   import { app } from '../state.svelte';
+  import { api } from '../api';
   import Glyph from './Glyph.svelte';
 
   // The device in use: the pad pressed last, or the keyboard and mouse after a key or a click.
@@ -20,6 +21,13 @@
     {:else}
       <span class="faint">{tr('No controller connected: keyboard and mouse work everywhere')}</span>
     {/if}
+  </div>
+  <!-- Who makes it and where to find the project: GitHub, Discord and the Sponsor button's page (lib.rs LINKS). -->
+  <div class="credits">
+    <span class="by">Age of Decomp · iCosiSenpai</span>
+    <button class="link" onclick={() => api.openLink('github')}>GitHub</button>
+    <button class="link" onclick={() => api.openLink('discord')}>Discord</button>
+    <button class="link" onclick={() => api.openLink('sponsor')}>{tr('Support the project')}</button>
   </div>
   <div class="right">
     <span><Glyph button="dpad" family={app.hintPad} /> {tr('Move')}</span>
@@ -47,6 +55,38 @@
     display: flex;
     align-items: center;
     gap: 16px;
+  }
+  .credits {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .by {
+    color: var(--text-faint);
+    margin-right: 6px;
+  }
+  .link {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px 8px;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .link:hover,
+  .link:focus-visible {
+    border-color: var(--focus);
+    background: var(--focus-soft);
+  }
+  /* A narrow window keeps the device and the buttons' hints; the credits give way first. */
+  @media (max-width: 1100px) {
+    .credits {
+      display: none;
+    }
   }
   .right span {
     display: inline-flex;
