@@ -67,11 +67,9 @@
 ## What it is
 
 The game's ARM64 code is translated to C ahead of time and compiled for your processor, with a runtime that provides
-the Switch 2's system services and draws through Vulkan (NVN 2 → Vulkan, Ampere shaders → SPIR-V). The engine
-started as [HWAoI Recomp](https://github.com/Alano6678/hwaoi-recomp) (built on
-[DKB Recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp)) and is developed in this repository since 0.2.0
-([`engine/source`](engine/source), origin and authors in [`engine/ORIGIN.md`](engine/ORIGIN.md)). Around it Age of
-Decomp has the launcher, the setup, the settings, native controller support, packaging for Windows and Linux, and
+the Switch 2's system services and draws through Vulkan (NVN 2 → Vulkan, Ampere shaders → SPIR-V). The engine is
+Age of Decomp's own and is developed in this repository ([`engine/source`](engine/source); where it came from is in
+the credits below). Around it Age of Decomp has the launcher, the setup, the settings, native controller support, packaging for Windows and Linux, and
 RecompLauncher integration.
 
 | | |
