@@ -1,5 +1,6 @@
 """Stage reuse, repair, cancelled-build locks and preservation of local game state."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -218,6 +220,101 @@ class CompilerCacheTests(unittest.TestCase):
             cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/three"))
             self.assertNotEqual(stamp.read_bytes(), first)
             self.assertEqual((out / f"work/toolchain/llvm/bin/clang{exe}").read_bytes(), b"owned fixture")
+
+    def test_a_file_unchanged_since_it_was_hashed_is_not_read_again(self):
+        # 2026-12-26: more than a minute of a two-minute update went in reading unchanged bundle and toolchain files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); out = root / "output"; out.mkdir()
+            path = root / "bundle" / "python" / "lib.py"; expected = self.put(path.parent, path.name, b"first")
+            old = time.time_ns() - 10 * 10**9; os.utime(path, ns=(old, old))
+            reads = []
+            real = cache.digest
+            with patch.object(cache, "digest", side_effect=lambda p: reads.append(Path(p)) or real(p)):
+                first = cache.Hashes(out)
+                self.assertEqual(first.digest(path), expected)
+                first.save()
+                again = cache.Hashes(out)
+                self.assertEqual(again.digest(path), expected)
+                self.assertEqual(len(reads), 1)          # the record answered
+                again.save()
+                # A file put in its place (an update unpacked over it, a repaired copy) is read again, even with the
+                # same size and the same modification time: it is another file
+                other = path.with_name("other.part"); other.write_bytes(b"other"); os.replace(other, path)
+                os.utime(path, ns=(old, old))
+                third = cache.Hashes(out)
+                self.assertEqual(third.digest(path), hashlib.sha256(b"other").hexdigest())
+                self.assertEqual(len(reads), 2)
+                third.save()
+                # Written in place: another modification time
+                path.write_bytes(b"third")
+                later = time.time_ns() - 5 * 10**9; os.utime(path, ns=(later, later))
+                self.assertEqual(cache.Hashes(out).digest(path), hashlib.sha256(b"third").hexdigest())
+                self.assertEqual(len(reads), 3)
+                # A file written just now is not remembered: a second write in the same tick could keep its times
+                fresh = root / "bundle" / "python" / "new.py"; fresh.write_bytes(b"new")
+                fourth = cache.Hashes(out); fourth.digest(fresh); fourth.save()
+                fifth = cache.Hashes(out); fifth.digest(fresh)
+                self.assertEqual(sum(1 for r in reads if r == fresh), 2)
+            # A record that a power cut left without its text is no record: every file is read
+            (out / cache.Hashes.RECORD).write_bytes(b'{"format": 1, "fi')
+            self.assertEqual(cache.Hashes(out).known, {})
+
+    def test_bundle_check_still_refuses_a_changed_file_with_a_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle = root / "bundle"; out = root / "output"; out.mkdir()
+            names = ("python/python.exe", "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py", *backend.REQUIRED)
+            files = {n: self.put(bundle, n, n.encode()) for n in dict.fromkeys(names)}
+            (bundle / "bundle.json").write_text(json.dumps({"format": "hwaoi-compiler-v1", "files": files,
+                                                            "source_revision": "fixture"}))
+            old = time.time_ns() - 10 * 10**9
+            for n in files:
+                os.utime(bundle / n, ns=(old, old))
+            hashes = cache.Hashes(out)
+            backend.bundle_check(bundle, defer_materialized=True, hashes=hashes); hashes.save()
+            (bundle / "python/python.exe").write_bytes(b"damaged interpreter")
+            with self.assertRaisesRegex(ValueError, "Bundle file changed: python/python.exe"):
+                backend.bundle_check(bundle, defer_materialized=True, hashes=cache.Hashes(out))
+
+    def test_new_libraries_leave_the_game_code_stamp_alone(self):
+        # The generated code reads only the compiler's own headers: new SDL/Vulkan/zstd files (deps/) must not recompile
+        # its 365 objects, a new compiler must
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle = root / "bundle"; out = root / "output"
+            exe = ".exe" if os.name == "nt" else ""
+            files = {p: self.put(bundle, p, p.encode()) for p in (f"llvm/bin/clang{exe}", "deps/include/a.h", f"bin/ninja{exe}")}
+            stamp = cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/one"))
+            narrow = cache.compiler_stamp(out)
+            first, mtime = narrow.read_bytes(), narrow.stat().st_mtime_ns
+            files["deps/include/a.h"] = self.put(bundle, "deps/include/a.h", b"new SDL header")
+            wide = stamp.read_bytes()
+            cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/two"))
+            self.assertNotEqual(stamp.read_bytes(), wide)
+            self.assertEqual((narrow.read_bytes(), narrow.stat().st_mtime_ns), (first, mtime))
+            files[f"llvm/bin/clang{exe}"] = self.put(bundle, f"llvm/bin/clang{exe}", b"new compiler")
+            cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/three"))
+            self.assertNotEqual(narrow.read_bytes(), first)
+            # A copied compiler that had been damaged and is put back rebuilds the game code too
+            again = narrow.read_bytes()
+            (out / f"work/toolchain/llvm/bin/clang{exe}").write_bytes(b"corruption")
+            cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/four"))
+            self.assertNotEqual(narrow.read_bytes(), again)
+
+    def test_the_first_compiler_stamp_keeps_a_built_game_built(self):
+        # Up to 0.4.7 there was one stamp: the first setup with two must not make Ninja compile the whole game again
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle = root / "bundle"; out = root / "output"
+            exe = ".exe" if os.name == "nt" else ""
+            files = {p: self.put(bundle, p, p.encode()) for p in (f"llvm/bin/clang{exe}", "deps/include/a.h", f"bin/ninja{exe}")}
+            stamp = cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/one"))
+            cache.compiler_stamp(out).unlink()                      # as an older engine left the folder
+            old = time.time_ns() - 3600 * 10**9; os.utime(stamp, ns=(old, old))
+            cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/two"))
+            self.assertEqual(cache.compiler_stamp(out).stat().st_mtime_ns, old)
+            # With another compiler in the same update it is new, and the game code is compiled again
+            cache.compiler_stamp(out).unlink(); os.utime(stamp, ns=(old, old))
+            files[f"llvm/bin/clang{exe}"] = self.put(bundle, f"llvm/bin/clang{exe}", b"new compiler")
+            cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/three"))
+            self.assertGreater(cache.compiler_stamp(out).stat().st_mtime_ns, old)
 
     def test_resource_cache_rechecks_changed_bytes_and_rejects_wrong_source(self):
         with tempfile.TemporaryDirectory() as tmp:

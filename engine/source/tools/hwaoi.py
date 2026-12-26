@@ -480,6 +480,7 @@ def build_parser():
                        default=Path("F:/Ninja/ninja.exe") if WINDOWS else Path(shutil.which("ninja") or "/usr/bin/ninja"))
     build.add_argument("--jobs", type=int, default=0, help="0 selects workers from available RAM/commit; 1..8 sets a ceiling")
     build.add_argument("--toolchain-stamp", type=Path, help="compiler/dependency identity for incremental builds")
+    build.add_argument("--compiler-stamp", type=Path, help="the compiler's identity alone: the generated code's objects")
     build.add_argument("--icon", type=Path, help="the game's .ico (tools/hwaoi_icon.py) to embed in the executable")
     launch = sub.add_parser("launch", help="Open the experimental game with live input and local logs")
     launch.add_argument("--exe", type=Path, default=ROOT / "work/build/hwaoi196608" / GAME_EXE)
@@ -587,6 +588,9 @@ def dispatch(args):
                 if args.toolchain_stamp:
                     need(args.toolchain_stamp.is_file(), "toolchain identity stamp is missing")
                     command += ["--toolchain-stamp", args.toolchain_stamp.resolve()]
+                if args.compiler_stamp:
+                    need(args.compiler_stamp.is_file(), "compiler identity stamp is missing")
+                    command += ["--compiler-stamp", args.compiler_stamp.resolve()]
                 if args.icon:
                     need(args.icon.is_file(), "game icon is missing")
                     command += ["--icon", args.icon.resolve()]

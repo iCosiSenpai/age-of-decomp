@@ -9,6 +9,12 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.8 (unreleased)
 
+### Updates
+- The setup after an update no longer reads again the files in the game's folder that did not change, the compiler, the
+  engine's sources and the game's generated code: that took more than a minute when the PC had not read them lately.
+  An update that brings new libraries (SDL, Vulkan, zstd) no longer compiles the whole game again, only the engine's
+  part. Thanks to the player who asked whether updates could rebuild less.
+
 ### RecompLauncher
 - The game's page on RecompLauncher can show Straight to Game: Age of Decomp now tells RecompLauncher that Play
   goes straight into the game, without the launcher's window in between, as it always did.
