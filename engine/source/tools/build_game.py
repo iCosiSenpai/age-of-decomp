@@ -338,7 +338,8 @@ def port_version():
     return path.read_text(encoding='utf-8').strip() if path.is_file() else 'unknown'
 
 
-def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=None, make_lib=False, toolchain_stamp=None):
+def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=None, make_lib=False, toolchain_stamp=None,
+               compiler_stamp=None):
     """build.ninja text, and the object lists per module. With prebuilt the generated objects already exist in
     out/obj and are link inputs without a compile edge. runtime_lib: a prebuilt library replaces the runtime objects
     except INSTALL_SIDE. make_lib: build only that library, from the runtime objects except INSTALL_SIDE."""
@@ -392,6 +393,9 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
     objs = {}
     compile_edges = []
     stamp = f' | {ninja_path(toolchain_stamp)}' if toolchain_stamp else ''
+    # The generated code includes runtime/cpu.h, simd.h, simd_fp.h (its depfiles) and the compiler's own headers, never
+    # deps/: its objects take the compiler's stamp alone when there is one, so new libraries rebuild only the runtime.
+    gen_stamp = f' | {ninja_path(compiler_stamp)}' if compiler_stamp else stamp
     for mod, files in mods.items():
         objs[mod] = []
         for f in files:
@@ -401,7 +405,7 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
             objs[mod].append(o)
     # Start expensive units early without changing the canonical link order.
     for size, f, o in sorted(compile_edges, key=lambda e: (-e[0], e[1].as_posix())):
-        lines.append(f'build {ninja_path(o)}: cc_gen {ninja_path(f)}{stamp}')
+        lines.append(f'build {ninja_path(o)}: cc_gen {ninja_path(f)}{gen_stamp}')
         if size >= LARGE_UNIT:
             lines.append('  pool = large_gen')
             lines.append('  genflags = $genflags ' + ' '.join(LARGE_UNIT_FLAGS))
@@ -798,6 +802,7 @@ def main():
     ap.add_argument('--runtime-lib', type=Path, help=f'link against this {LIB_NAME} instead of compiling runtime/ '
                                                     f'({", ".join(sorted(INSTALL_SIDE))} and modules.c still compile)')
     ap.add_argument('--toolchain-stamp', type=Path, help='validated compiler/dependency identity; changes rebuild objects')
+    ap.add_argument('--compiler-stamp', type=Path, help="the compiler's identity alone; changes rebuild the generated code")
     ap.add_argument('--icon', type=Path, help='an .ico to embed as the executable and window icon')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
@@ -908,7 +913,7 @@ def main():
     if runtime_lib and not runtime_lib.is_file():
         sys.exit(f'{runtime_lib} not found: build it with --make-runtime-lib')
     text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs is not None, runtime_lib,
-                                 args.make_runtime_lib, args.toolchain_stamp)
+                                 args.make_runtime_lib, args.toolchain_stamp, args.compiler_stamp)
     write_if_changed(out / 'build.ninja', text)
 
     env = dict(os.environ)

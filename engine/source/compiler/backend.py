@@ -59,13 +59,15 @@ def need_free(folder, gib, what):
                                "are free. Free some space and start the setup again.")
 
 
-def bundle_check(bundle, *, defer_materialized=False):
-    """Validate the bundle; build-only inputs may be hash-checked during synchronization."""
+def bundle_check(bundle, *, defer_materialized=False, hashes=None):
+    """Validate the bundle; build-only inputs may be hash-checked during synchronization. With `hashes`, a file found
+    unchanged since a setup hashed it is not read again (cache.Hashes)."""
     bundle = Path(bundle).resolve(strict=True)
     manifest = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
     require(manifest.get("format") == "hwaoi-compiler-v1", "Unsupported compiler bundle")
-    missing = [relative for relative in manifest["files"]
-               if not ((bundle / relative).resolve().is_relative_to(bundle) and (bundle / relative).is_file())]
+    # Each path resolved once: Windows takes about 0.15 ms a call, and the bundle has some 9,000 files
+    resolved = {relative: (bundle / relative).resolve() for relative in manifest["files"]}
+    missing = [relative for relative, path in resolved.items() if not (path.is_relative_to(bundle) and path.is_file())]
     if missing:
         # Windows' own "Extract all" leaves out a file whose whole path is over 260 characters (GitHub #110: the
         # player's setup stopped here); RecompLauncher recognises "path is too long" and gives its own advice.
@@ -75,13 +77,14 @@ def bundle_check(bundle, *, defer_materialized=False):
         require(False, f"Missing bundle file: {missing[0]}" +
                 (f" and {len(missing) - 1} more" if len(missing) > 1 else "") + "." + why)
     for relative, expected in manifest["files"].items():
-        path = (bundle / relative).resolve()
+        path = resolved[relative]
         critical_source = relative.startswith(("source/compiler/", "source/tools/hwrecomp/", "source/config/games/")) or relative in (
             "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py", "source/tools/hwaoi_aoc.py")
         deferred = defer_materialized and not critical_source and (relative.startswith(("source/", "llvm/", "deps/", "translator/")) or
                                            relative in ("bin/ninja.exe", "bin/zlib1.dll", "bin/ninja"))
         if not deferred:
-            require(hwaoi.sha256(path) == expected, f"Bundle file changed: {relative}. Extract the ZIP again.")
+            require((hashes.digest(path) if hashes is not None else hwaoi.sha256(path)) == expected,
+                    f"Bundle file changed: {relative}. Extract the ZIP again.")
     for relative in (*REQUIRED, "source/tools/hwaoi.py", "source/tools/hwaoi_romfs.py"):
         require(relative in manifest["files"], f"Incomplete bundle: {relative}")
     return manifest
@@ -350,7 +353,9 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
     update_nup = Path(update_nup).resolve(strict=True) if update_nup else None
     dlc_nup = Path(dlc_nup).resolve(strict=True) if dlc_nup else None
     print("[1/6] Checking compiler files and game identity...", flush=True)
-    manifest = bundle_check(bundle, defer_materialized=True)
+    # Read before the lock, written under it: the hashes of the files the last setup found, by their size and times.
+    hashes = cache.Hashes(Path(output).resolve())
+    manifest = bundle_check(bundle, defer_materialized=True, hashes=hashes)
     checked = time.perf_counter()
     print(f"  Bundle preflight: {checked - started:.2f}s; managed inputs verified before use.", flush=True)
     check_translator(bundle / TRANSLATOR, clean_environment(bundle))   # before the long build, and once installed
@@ -404,9 +409,11 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
         backup = Path("work/backups") / f"compiler-{time.time_ns()}"
         sources = {p: sha for p, sha in manifest["files"].items() if p.startswith("source/")}
         syncing = time.perf_counter()
-        cache.synchronize(bundle, output, sources, lambda p: Path(p).relative_to("source"), backup, state.get("source_files"))
+        cache.synchronize(bundle, output, sources, lambda p: Path(p).relative_to("source"), backup, state.get("source_files"),
+                          hashes)
         state["source_files"] = sources
-        toolchain_stamp = cache.prepare_tools(bundle, output, manifest, backup)
+        toolchain_stamp = cache.prepare_tools(bundle, output, manifest, backup, hashes)
+        hashes.save()
         print(f"  Source/tool synchronization: {time.perf_counter() - syncing:.2f}s", flush=True)
         state["setup_timings"] = {"preflight": round(checked - started, 3),
                                   "source_tools": round(time.perf_counter() - syncing, 3)}
@@ -415,10 +422,15 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
         if log_path.is_file() and log_path.stat().st_size > (8 << 20):
             log_path.replace(output / "compiler.log.old")
         with log_path.open("a", encoding="utf-8") as log, contextlib.redirect_stdout(Tee(sys.stdout, log)):
-            return build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, started)
+            try:
+                return build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, started,
+                                    hashes)
+            finally:
+                hashes.save()
 
 
-def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, total_started):
+def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, total_started,
+                 hashes=None):
     started = time.perf_counter()
     timings = dict(state.get("setup_timings", {}))
     def done(stage, began):
@@ -469,7 +481,7 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         reuse = state.get("generation_key") == generation_key and state.get("generated_files")
         try:
             hwaoi.require_successful_generation(generated)
-            reuse = reuse and cache.generated_files(generated) == state["generated_files"]
+            reuse = reuse and cache.generated_files(generated, hashes) == state["generated_files"]
         except (OSError, ValueError):
             reuse = False
         if reuse:
@@ -481,7 +493,7 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
             run_tool(bundle, output, *common, "generate", "--rate-unlock",
                      "--out", "work/generated/hwaoi196608-full", "--limit", "0", "--jobs", jobs)
             state["generation_key"] = generation_key
-            state["generated_files"] = cache.generated_files(generated)
+            state["generated_files"] = cache.generated_files(generated, hashes)
         done("generation", began)
         print(f"[5/6] Compiling and linking the native {'Windows' if WINDOWS else 'Linux'} game "
               "(this can take a while)...", flush=True)
@@ -500,7 +512,8 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         if not WINDOWS:   # every compile and the link read the sniper sysroot: the game needs glibc 2.31, no more
             tools += ["--sysroot", output / "work/toolchain/llvm/sysroot"]
         run_tool(bundle, output, *common, "build", "--romfs", "work/game/romfs", *tools,
-                 "--toolchain-stamp", toolchain_stamp, "--jobs", jobs, *(["--icon", icon] if has_icon else []))
+                 "--toolchain-stamp", toolchain_stamp, "--compiler-stamp", cache.compiler_stamp(output),
+                 "--jobs", jobs, *(["--icon", icon] if has_icon else []))
         game = output / "work/build/hwaoi196608"
         require((game / hwaoi.GAME_EXE).is_file(), "The linker did not produce the game executable")
         done("compile_link", began)
@@ -511,7 +524,7 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
             return Path("work/build/hwaoi196608") / ("zlib1.dll" if relative == "bin/zlib1.dll" else
                 Path("xlate-managed-irbanks") / Path(relative).relative_to("translator"))
         cache.synchronize(bundle, output, delivery, destination, Path("work/backups") / f"delivery-{time.time_ns()}",
-                          state.get("delivery_files"))
+                          state.get("delivery_files"), hashes)
         state["delivery_files"] = delivery
         check_translator(game / "xlate-managed-irbanks" / Path(TRANSLATOR).name, clean_environment(bundle))
         if not (game / "hwaoi.ini").is_file():

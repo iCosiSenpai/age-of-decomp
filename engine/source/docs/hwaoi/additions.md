@@ -244,3 +244,27 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   fell among the refreshes (`gfx_present.c vb_note`) and, every 300, how many came 0, 1, 2 or more refreshes after the one
   before. VK_KHR_present_wait is no display time on NVIDIA's Windows driver (it returned 1 to 6 ms after each present,
   with FIFO too). Tests: `tests/hwaoi/test_present_align.py`.
+
+## What a setup after an update reads and compiles again
+
+`compiler/cache.py` (`Hashes`, `prepare_tools`, `compiler_stamp`), `compiler/backend.py`, `tools/build_game.py`;
+`tests/hwaoi/test_compiler_cache.py` and `test_build_speed.py` keep it. Research and timings:
+`plan&activity/research/rebuild-on-update-2026-12-26.md`.
+
+- `work/file-hashes.json` in the game folder remembers the SHA-256 of every file a setup hashed, with its size,
+  modification and change times and file ID (as git's index). A file with the same four is not read again; a file
+  modified less than 2 s before it was hashed is not remembered. It answers for the copies in the game folder (the
+  compiler, the sources, the 665 MB of generated C), which an update leaves as they are; the bundle of a new release is
+  all new files and is read once. A deleted or unreadable record only means that every file is read.
+- Two stamps in `work/toolchain`: `identity.json` (llvm/, deps/, Ninja) for the runtime's objects, `compiler.json`
+  (llvm/ alone) for the 365 objects of the generated code, which include only runtime/cpu.h, simd.h, simd_fp.h and the
+  compiler's own headers (`ninja -t deps`). New SDL, Vulkan, VMA or zstd files recompile the runtime, not the game.
+  A copied compiler that had been damaged and is put back gives a new `compiler.json`: the game code is compiled again.
+  The first setup that makes `compiler.json` on a game built by an earlier version gives it the time of `identity.json`
+  when the compiler is the same, so Ninja does not compile the whole game for a new file.
+- Measured on the developer's PC (20 threads): a forced regeneration, disk cache cold, took 110 s, 65 s of it reading
+  unchanged files; a setup with nothing to do takes about 12 s, 2 s of it resolving the bundle's 8,900 paths, each once.
+- Not done: a narrower generation key. `tools/hwaoi.py` is in it and changed in almost every release, but always together
+  with the code patches, which change the generated C anyway; the key must keep covering what it writes beside the C
+  (`hwaoi-input.json`, `expected.json`). Patches outside the generated C and the game code as its own library are in
+  `TASKS.md` (REBUILD-LESS).

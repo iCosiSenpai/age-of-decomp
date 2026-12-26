@@ -25,6 +25,48 @@ def key(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class Hashes:
+    """SHA-256 of files, remembered with each file's size, modification and change times and file ID, as git's index
+    does: a file that has the same four as when it was hashed is not read again. A file that an update, a copy, an
+    extraction or a repair wrote has another time or another ID, and is hashed again. With the disk cache cold, reading
+    the bundle and the copied compiler and sources again took more than a minute of a two-minute update (2026-12-26).
+    A file modified less than two seconds before it is hashed is not remembered: another write in the same tick of the
+    clock could leave its times as they were. The record lives in the output folder; without one every file is read."""
+    RECORD = "work/file-hashes.json"
+    RACY_NS = 2_000_000_000
+
+    def __init__(self, output=None):
+        self.record = Path(output) / self.RECORD if output is not None else None
+        old = read_record(self.record) if self.record is not None else None
+        files = old.get("files") if old and old.get("format") == 1 else None
+        self.known = files if isinstance(files, dict) else {}
+        self.seen = {}
+
+    def digest(self, path):
+        path = Path(path)
+        st = path.stat()
+        mark = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
+        name = os.path.normcase(str(path))
+        old = self.known.get(name)
+        if isinstance(old, list) and len(old) == 5 and old[:4] == mark and isinstance(old[4], str):
+            self.seen[name] = old
+            return old[4]
+        value = digest(path)
+        if time.time_ns() - st.st_mtime_ns > self.RACY_NS:
+            self.seen[name] = mark + [value]
+        return value
+
+    def save(self):
+        """Keeps the files hashed or found in this setup; an unchanged record is not written again."""
+        if self.record is not None:
+            write_changed(self.record, json.dumps({"format": 1, "files": self.seen}, sort_keys=True,
+                                                  separators=(",", ":")).encode("utf-8"))
+
+
+def file_digest(path, hashes=None):
+    return hashes.digest(path) if hashes is not None else digest(path)
+
+
 def write_synced(path, data):
     """The bytes reach the disk before the file takes its name: a PC that loses its power has the old file or the new
     one afterwards, not one of zeros."""
@@ -94,13 +136,13 @@ def workspace_lock(output):
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def synchronize(bundle, output, files, destination, backup, previous=None):
+def synchronize(bundle, output, files, destination, backup, previous=None, hashes=None):
     """Copy changed managed files only; preserve mtimes and back up replaced sources."""
     changed = 0
     for relative, expected in files.items():
         source = inside(bundle, relative)
         target = inside(output, destination(relative))
-        if target.is_file() and digest(target) == expected:
+        if target.is_file() and file_digest(target, hashes) == expected:
             continue
         if target.exists():
             require(target.is_file(), f"Expected a file at {target}")
@@ -134,10 +176,16 @@ def managed_files(output, manifest):
             if p.is_file() and "__pycache__" not in p.parts}
 
 
-def prepare_tools(bundle, output, manifest, backup):
+def compiler_stamp(output):
+    return inside(output, "work/toolchain/compiler.json")
+
+
+def prepare_tools(bundle, output, manifest, backup, hashes=None):
     """The bundle's compiler (llvm/, deps/, Ninja) copied into work/toolchain: the build reads its own copy, so a newer
     release unpacked over the bundle does not change the tools under a running build. The stamp is an input of every
-    compile: another compiler rebuilds the objects."""
+    compile: another compiler rebuilds the objects. The generated game code reads only the compiler's own headers
+    besides runtime/cpu.h, simd.h and simd_fp.h, so its 365 objects take `compiler_stamp`, the compiler (llvm/) alone:
+    new SDL, Vulkan or zstd files in deps/ rebuild the runtime, not the game code."""
     exe = ".exe" if os.name == "nt" else ""
     ninja = f"bin/ninja{exe}"
     files = {p: sha for p, sha in manifest["files"].items() if p.startswith(("llvm/", "deps/")) or p == ninja}
@@ -146,9 +194,24 @@ def prepare_tools(bundle, output, manifest, backup):
         return Path("work/toolchain") / (f"ninja{exe}" if relative == ninja else relative)
     stamp = inside(output, "work/toolchain/identity.json")
     previous = read_record(stamp) or {}
-    changed = synchronize(bundle, output, files, destination, backup, previous.get("files"))
+    before = previous.get("files") if isinstance(previous.get("files"), dict) else {}
+    stamped = stamp.stat().st_mtime_ns if stamp.is_file() else None
+    llvm = lambda table: {p: sha for p, sha in table.items() if p.startswith("llvm/")}
+    rest = lambda table: {p: sha for p, sha in table.items() if not p.startswith("llvm/")}
+    compiler = llvm(files)
+    changed_compiler = synchronize(bundle, output, compiler, destination, backup, llvm(before), hashes)
+    changed = changed_compiler + synchronize(bundle, output, rest(files), destination, backup, rest(before), hashes)
     if changed or previous.get("identity") != key(files):
         write_changed(stamp, json.dumps({"identity": key(files), "installed": time.time_ns(), "files": files}).encode("ascii"))
+    narrow = compiler_stamp(output)
+    record = read_record(narrow) or {}
+    if changed_compiler or record.get("identity") != key(compiler):
+        new = not narrow.is_file()
+        write_changed(narrow, json.dumps({"identity": key(compiler), "installed": time.time_ns()}).encode("ascii"))
+        if new and not changed_compiler and stamped is not None and llvm(before) == compiler:
+            # The first setup with this stamp, on a build that the same compiler made: it takes the time of the stamp
+            # the objects had, so that Ninja does not compile the whole game again for a new file.
+            os.utime(narrow, ns=(stamped, stamped))
     return stamp
 
 
@@ -163,8 +226,8 @@ def generation_key(output, manifest):
                 "python": {p: sha for p, sha in manifest["files"].items() if p.startswith("python/")}})
 
 
-def generated_files(folder):
-    return {p.relative_to(folder).as_posix(): digest(p) for p in sorted(folder.rglob("*"))
+def generated_files(folder, hashes=None):
+    return {p.relative_to(folder).as_posix(): file_digest(p, hashes) for p in sorted(folder.rglob("*"))
             if p.is_file() and not p.name.startswith(".") and p.suffix in (".c", ".h", ".json", ".txt")}
 
 

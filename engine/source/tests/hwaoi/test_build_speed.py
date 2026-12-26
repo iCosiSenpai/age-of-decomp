@@ -97,6 +97,26 @@ class BuildSpeedTests(unittest.TestCase):
             self.assertEqual(lines[at + 1], "  pool = gen")
             self.assertFalse(lines[at + 2].startswith("  genflags"))
 
+    def test_game_code_objects_take_the_compiler_stamp_alone(self):
+        # New deps/ (SDL, Vulkan headers, VMA, zstd) recompile the runtime, not the 365 objects of the game code
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); out = root / "out"; out.mkdir()
+            gen = root / "main_0000.c"; gen.write_text("int f(void){return 1;}")
+            rt = root / "runtime.c"; rt.write_text("int g(void){return 2;}")
+            wide, narrow = root / "identity.json", root / "compiler.json"
+            values = {"CLANG": root / "clang.exe", "DEPS": root / "deps"}
+            with patch.multiple(build_game, **values), patch.object(build_game, "runtime_sources", side_effect=lambda *args: [rt]):
+                text, _, _ = build_game.ninja_file(root, out, {"main": [gen]}, 2, toolchain_stamp=wide, compiler_stamp=narrow)
+                lines = text.splitlines()
+                game = next(l for l in lines if l.startswith("build ") and ": cc_gen " in l)
+                runtime = next(l for l in lines if l.startswith("build ") and ": cc_rt " in l)
+                self.assertTrue(game.endswith("| " + build_game.ninja_path(narrow)), game)
+                self.assertTrue(runtime.endswith("| " + build_game.ninja_path(wide)), runtime)
+                # Without a compiler stamp (an older caller) both take the one stamp, as before
+                text, _, _ = build_game.ninja_file(root, out, {"main": [gen]}, 2, toolchain_stamp=wide)
+                game = next(l for l in text.splitlines() if l.startswith("build ") and ": cc_gen " in l)
+                self.assertTrue(game.endswith("| " + build_game.ninja_path(wide)), game)
+
     @unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang/Ninja")
     def test_ninja_noop_parallelism_and_compiler_stamp(self):
         with tempfile.TemporaryDirectory(prefix="hwaoi-build speed-") as tmp:
