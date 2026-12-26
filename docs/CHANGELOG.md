@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.8 (unreleased)
+## 0.4.8 (2026-12-26)
 
 ### Launcher
 - The Discord button in the launcher's bottom bar stands out now: it is in Discord's colour, with Discord's logo, and a
@@ -29,8 +29,8 @@ logs to find and fix problems: please report what you see, with the newest `game
   engine's sources and the game's generated code: that took more than a minute when the PC had not read them lately.
   An update that brings new libraries (SDL, Vulkan, zstd) no longer compiles the whole game again, only the engine's
   part. An update that changes the game fixes Age of Decomp makes in the game's code translates and compiles again only
-  the parts those fixes touch: about 4 seconds instead of 30 on the PC where it was tried. Thanks to the player who asked
-  whether updates could rebuild less.
+  the parts those fixes touch: about 4 seconds instead of 30 on the PC where it was tried. Thanks to RArasyah (#154), who
+  asked whether updates could rebuild less.
 
 ### RecompLauncher
 - The game's page on RecompLauncher can show Straight to Game: Age of Decomp now tells RecompLauncher that Play
