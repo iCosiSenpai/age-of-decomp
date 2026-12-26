@@ -1044,6 +1044,29 @@ def linux_python_skip(rel: str) -> bool:
     return False
 
 
+def stage_runtime_lib() -> None:
+    """The engine's runtime compiled once here, with the bundle's own compiler, libraries and flags, into
+    runtime-lib/libtotkrt.a and its record (build_game.py --make-runtime-lib): a player's setup links it instead of
+    compiling runtime/ (backend.py, build_game.py library_mismatch), so an update that changes only the engine compiles
+    nothing but the few files that hold the player's game (build_game.py install_side). It is made from our sources
+    alone, which the bundle carries beside it (GPL); no game is at hand here, and none goes into it."""
+    exe = ".exe" if WIN else ""
+    work = ROOT / "out" / "engine" / f"runtime-lib-{OSNAME}"   # objects, outside the bundle
+    command = [bundle_python(STAGE), "-B", "-E", "-s", STAGE / "source" / "tools" / "build_game.py",
+               "--version", "hwaoi196608", "--make-runtime-lib", "--out", work, "--toolchain", STAGE / "llvm",
+               "--deps", STAGE / "deps", "--ninja", STAGE / "bin" / f"ninja{exe}"]
+    if not WIN:
+        command += ["--sysroot", STAGE / "llvm" / "sysroot", "--ar", TC / "tools" / "llvm-ar"]
+    run(command, cwd=STAGE / "source")
+    lib = STAGE / "runtime-lib"
+    lib.mkdir()
+    for name in ("libtotkrt.a", "libtotkrt.json"):
+        shutil.copy2(work / name, lib / name)
+    for leftover in (STAGE / "source").rglob("__pycache__"):   # -B, but a module imported by name may still write one
+        shutil.rmtree(leftover, ignore_errors=True)
+    log(f"runtime-lib: {(lib / 'libtotkrt.a').stat().st_size / 2**20:.0f} MiB")
+
+
 def cmd_stage(args) -> None:
     """The full portable compiler: Python, the translator, LLVM (Windows: llvm-mingw; Linux: clang, lld and the sniper
     sysroot), deps and Ninja."""
@@ -1147,6 +1170,7 @@ def cmd_stage(args) -> None:
         missing = [name for name in LINUX_LICENSES if not (STAGE / "licenses" / name).is_file()]
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
+    stage_runtime_lib()
     files = {p.relative_to(STAGE).as_posix(): sha256(p) for p in sorted(STAGE.rglob("*")) if p.is_file()}
     clashes = case_clashes(files)
     if clashes:

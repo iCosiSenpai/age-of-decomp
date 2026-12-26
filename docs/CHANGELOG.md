@@ -18,6 +18,10 @@ logs to find and fix problems: please report what you see, with the newest `game
 - With the system set to show fewer animations, the light that moves along the launcher's progress bars stops too.
 
 ### Updates
+- An update that changes only the engine now compiles nothing: the engine comes ready-made in the download, and the
+  setup only puts the game together with it again, which took 7 seconds on the PC where it was tried instead of
+  compiling 134 of the engine's files. The few files that hold your own copy of the game are still compiled on your PC,
+  so the download carries nothing taken from the game.
 - The first setup after this update translates the game's code once more, because the translator itself changed (about
   half a minute on a fast PC, longer on a handheld); it compiles none of the game's code again. The updates after it are
   the shorter ones described here.

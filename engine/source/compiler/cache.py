@@ -176,6 +176,11 @@ def managed_files(output, manifest):
             if p.is_file() and "__pycache__" not in p.parts}
 
 
+# The prebuilt runtime in a bundle (engine.py stage_runtime_lib) and in work/toolchain of a game folder
+RUNTIME_LIB_DIR = "runtime-lib"
+RUNTIME_LIB = "libtotkrt.a"
+
+
 def compiler_stamp(output):
     return inside(output, "work/toolchain/compiler.json")
 

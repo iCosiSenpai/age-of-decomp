@@ -153,7 +153,13 @@ DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
 # functions sit on it).
 INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c'}
+# The headers the generator and this script write for one install (the modules' layout, the patch table, the RomFS
+# configuration). A runtime file that includes one, directly or through a runtime header, bakes the player's game into
+# its object: install_side() adds it to INSTALL_SIDE, so the library never holds game-derived data (hard rule 1).
+GENERATED_HEADERS = frozenset({'layout.h', 'patches.h', 'romfs_config.h'})
 LIB_NAME = 'libtotkrt.a'
+LIB_RECORD = 'libtotkrt.json'   # beside the library: what it was compiled from (library_record, library_mismatch)
+_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/totk.rc: the manifest of totk.exe
 TOOLCHAIN_BIN = None   # llvm-mingw bin directory, set by main() for --toolchain
@@ -293,6 +299,74 @@ def runtime_sources(skip=()):
     return sorted(p for pat in pats for p in RUNTIME.glob(pat) if p.name not in skip and not other_os(p.name))
 
 
+def _quoted_includes(path):
+    try:
+        return {Path(name).name for name in _INCLUDE.findall(Path(path).read_text(encoding='utf-8', errors='replace'))}
+    except OSError:
+        return set()
+
+
+def install_side(sources):
+    """The names of the runtime sources compiled per install: INSTALL_SIDE, and every source that includes one of the
+    GENERATED_HEADERS, directly or through a header of runtime/ (followed to any depth)."""
+    headers = {p.name: p for pat in ('*.h', 'platform/*.h', 'ui/*.h') for p in RUNTIME.glob(pat)}
+    tainted, grew = set(GENERATED_HEADERS), True
+    while grew:
+        grew = False
+        for name, path in headers.items():
+            if name not in tainted and _quoted_includes(path) & tainted:
+                tainted.add(name)
+                grew = True
+    return set(INSTALL_SIDE) | {Path(p).name for p in sources if _quoted_includes(p) & tainted}
+
+
+def _file_sha(path):
+    with Path(path).open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def _clang_version():
+    try:
+        return subprocess.run([str(CLANG), '--version'], capture_output=True, text=True, timeout=60).stdout.splitlines()[0]
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ''
+
+
+def _portable_flags(flags):
+    """RT_FLAGS without the place of the sysroot, which differs between the bundle and a player's game folder."""
+    return ['--sysroot' if f.startswith('--sysroot=') else f for f in flags]
+
+
+def library_record(sources, side):
+    """What the library is made of: the hashes of its sources (paths below runtime/), the runtime flags and the
+    compiler. A build that links against it compiles nothing of runtime/ but the install-side files only while all three
+    are the same as its own (library_mismatch)."""
+    return {'format': 1, 'compiler': _clang_version(), 'flags': _portable_flags(RT_FLAGS),
+            'install_side': sorted(side),
+            'sources': {Path(p).relative_to(RUNTIME).as_posix(): _file_sha(p) for p in sources if Path(p).name not in side}}
+
+
+def library_mismatch(lib, skip=()):
+    """Why the prebuilt library cannot stand in for this build's runtime objects, or '' when it can."""
+    try:
+        record = json.loads((Path(lib).parent / LIB_RECORD).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return f'no readable {LIB_RECORD} beside it'
+    if not isinstance(record, dict) or record.get('format') != 1:
+        return f'{LIB_RECORD} of another format'
+    sources = runtime_sources(skip)
+    now = library_record(sources, install_side(sources))
+    if record.get('compiler') != now['compiler']:
+        return 'another compiler made it'
+    if record.get('flags') != now['flags']:
+        return 'other runtime flags'
+    if record.get('sources') != now['sources']:
+        changed = sorted(set(record.get('sources') or {}) ^ set(now['sources']) |
+                         {k for k, v in now['sources'].items() if (record.get('sources') or {}).get(k) not in (None, v)})
+        return 'other runtime sources (' + ', '.join(changed[:4]) + (', ...' if len(changed) > 4 else '') + ')'
+    return ''
+
+
 def runtime_object(out, src):
     """obj/runtime/<path below runtime>.o, so platform/win32.c cannot collide with a top-level win32.c."""
     src = Path(src)
@@ -413,10 +487,12 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
             lines.append('  pool = gen')
     rt = []
     sources = runtime_sources(skip)
+    if make_lib or runtime_lib:
+        side = install_side(sources)
     if make_lib:
-        sources = [p for p in sources if p.name not in INSTALL_SIDE]
+        sources = [p for p in sources if p.name not in side]
     elif runtime_lib:
-        sources = [p for p in sources if p.name in INSTALL_SIDE] + [out / 'modules.c']
+        sources = [p for p in sources if p.name in side] + [out / 'modules.c']
     else:
         sources += [out / 'modules.c']
     for src in sources:
@@ -797,6 +873,8 @@ def main():
                                                  'instead of the host\'s (the release\'s llvm/sysroot)')
     ap.add_argument('--deps', type=Path, help=f'with --toolchain: include/, lib/ and bin/ of Vulkan, SDL3, Opus, libvpx '
                                               f'and VMA (default {DEFAULT_DEPS.relative_to(ROOT).as_posix()})')
+    ap.add_argument('--ar', type=Path, help='llvm-ar for --make-runtime-lib, where the toolchain has none (a Linux '
+                                            "bundle's LLVM: the developer's toolchain/tools/llvm-ar)")
     ap.add_argument('--make-runtime-lib', action='store_true',
                     help=f'build only <out>/{LIB_NAME} from runtime/ (no generated C, no totk.exe)')
     ap.add_argument('--runtime-lib', type=Path, help=f'link against this {LIB_NAME} instead of compiling runtime/ '
@@ -816,11 +894,13 @@ def main():
              'profile': (args.profile or ROOT / 'build' / ('profile' if args.version == 'v121'
                                                            else f'profile-{args.version}')).resolve()}
     expected = args.expected
-    if not expected:
-        if args.version not in DISPLAY_VERSIONS:
-            sys.exit(f'no expected hashes known for {args.version}; pass --expected')
-        expected = ROOT / 'tools' / 'data' / f'expected-v{DISPLAY_VERSIONS[args.version]}.json'
-    hashes = json.loads(Path(expected).read_text(encoding='utf-8'))['exefs_sha256']
+    hashes = {}
+    if not args.make_runtime_lib:   # the library is made from runtime/ alone, with no game at hand (engine.py stage)
+        if not expected:
+            if args.version not in DISPLAY_VERSIONS:
+                sys.exit(f'no expected hashes known for {args.version}; pass --expected')
+            expected = ROOT / 'tools' / 'data' / f'expected-v{DISPLAY_VERSIONS[args.version]}.json'
+        hashes = json.loads(Path(expected).read_text(encoding='utf-8'))['exefs_sha256']
     global CLANG, AR, WINDRES, NINJA, TOOLCHAIN_BIN, DEPS, ICON
     if args.icon:
         if not args.icon.is_file():
@@ -837,6 +917,8 @@ def main():
         CLANG = TOOLCHAIN_BIN / f'clang{suffix}'
         AR = TOOLCHAIN_BIN / f'llvm-ar{suffix}'
         WINDRES = TOOLCHAIN_BIN / 'llvm-windres.exe'
+    if args.ar:
+        AR = args.ar.resolve()
     if args.toolchain and WIN or args.deps and (args.toolchain or not WIN):   # Linux: --deps only, never deps-mingw
         DEPS = (args.deps or DEFAULT_DEPS).resolve()
         dlls = sorted((DEPS / 'bin').glob('*.dll')) if WIN else sorted((DEPS / 'lib').glob('*.so.*'))
@@ -855,17 +937,19 @@ def main():
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
                      + ' (docs/building.md)')
-    if not (gen / 'layout.json').is_file():
-        sys.exit(f'{gen / "layout.json"} not found: run the generator first')
-
-    layout = read_layout(gen)
-    names = [n for n, _, _ in layout]
-    wanted = args.modules.split(',') if args.modules else names
-    unknown = [m for m in wanted if m not in names]
-    if unknown:
-        sys.exit(f'unknown modules {unknown}; the layout has {names}')
-    linked = [m for m in names if m in wanted]
-    mods = {m: chunk_files(gen, m) for m in linked}
+    if args.make_runtime_lib:
+        layout, names, linked, mods = [], [], [], {}
+    else:
+        if not (gen / 'layout.json').is_file():
+            sys.exit(f'{gen / "layout.json"} not found: run the generator first')
+        layout = read_layout(gen)
+        names = [n for n, _, _ in layout]
+        wanted = args.modules.split(',') if args.modules else names
+        unknown = [m for m in wanted if m not in names]
+        if unknown:
+            sys.exit(f'unknown modules {unknown}; the layout has {names}')
+        linked = [m for m in names if m in wanted]
+        mods = {m: chunk_files(gen, m) for m in linked}
 
     cpus = os.cpu_count() or 1
     readings = [n for n in (hostmem.available_ram(), hostmem.available_commit()) if n is not None]
@@ -875,14 +959,19 @@ def main():
     missing = [n for n in names if n not in hashes]
     if missing:
         sys.exit(f'{expected}: no exefs_sha256 for {missing}')
-    write_if_changed(out / 'modules.c', module_glue(layout, linked, hashes, paths, args.version))
-    if (paths['romfs'] / 'index.json').is_file():
+    out.mkdir(parents=True, exist_ok=True)
+    if not args.make_runtime_lib:
+        write_if_changed(out / 'modules.c', module_glue(layout, linked, hashes, paths, args.version))
+    if args.make_runtime_lib:
+        pass   # romfs_config.h and the RomFS patches serve install-side files only
+    elif (paths['romfs'] / 'index.json').is_file():
         count, size, dt = romfs_index.write(paths['romfs'], out)
         print(f'romfs index: {count} files, {mib(size)}, {dt:.1f} s')
     else:
         romfs_index.write_placeholder(out)
         print(f'build_game: warning: no {paths["romfs"] / "index.json"}; {EXE} will have no RomFS', file=sys.stderr)
-    copy_romfs_patches(args.version, out)
+    if not args.make_runtime_lib:
+        copy_romfs_patches(args.version, out)
     global RUNTIME
     RUNTIME = (args.runtime or RUNTIME).resolve()
     stale = stale_shaders(RUNTIME)
@@ -912,6 +1001,14 @@ def main():
     runtime_lib = args.runtime_lib.resolve() if args.runtime_lib else None
     if runtime_lib and not runtime_lib.is_file():
         sys.exit(f'{runtime_lib} not found: build it with --make-runtime-lib')
+    if runtime_lib:
+        why_not = library_mismatch(runtime_lib, skip)
+        if why_not:   # never link a library made from other sources: compile runtime/ here instead, as without one
+            print(f'build_game: compiling runtime/ here, not linking {runtime_lib.name}: {why_not}', flush=True)
+            runtime_lib = None
+        else:
+            print(f'build_game: runtime/ comes from the prebuilt {runtime_lib.name}; only the install-side files compile',
+                  flush=True)
     text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs is not None, runtime_lib,
                                  args.make_runtime_lib, args.toolchain_stamp, args.compiler_stamp)
     write_if_changed(out / 'build.ninja', text)
@@ -942,7 +1039,11 @@ def main():
               file=sys.stderr)
         sys.exit(code)
     if args.make_runtime_lib:
-        print(f'{below_root(exe)}: {mib(exe.stat().st_size)}')
+        sources = runtime_sources(skip)
+        record = library_record(sources, install_side(sources))
+        write_if_changed(exe.parent / LIB_RECORD, json.dumps(record, indent=1, sort_keys=True) + '\n')
+        print(f'{below_root(exe)}: {mib(exe.stat().st_size)}, {len(record["sources"])} runtime sources '
+              f'({len(record["install_side"])} compile per install: {", ".join(record["install_side"])})')
         return
     for dll in dlls:   # dynamic SDL3 (zlib) and its libiconv (LGPL, unmodified DLL), found next to totk.exe; Linux: libSDL3.so.0
         shutil.copy2(dll, exe.parent / dll.name)

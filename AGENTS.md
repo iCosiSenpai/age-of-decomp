@@ -151,7 +151,8 @@ The engine is ours and lives in `engine/source/` (`engine/ORIGIN.md`: imported f
    files and `engine/source/THIRD_PARTY_NOTICES.md` (hard rule 4).
 2. `py tools/engine.py translator` when `engine/source/tools/xlate` or `tools/vendor/ryujinx` changed (output in
    `engine/source/work/`, ignored), then `py tools/engine.py stage` refreshes `out/engine/<os>` (`--allow-dirty` with
-   uncommitted engine changes; a release is never staged dirty).
+   uncommitted engine changes; a release is never staged dirty). Stage also compiles runtime/ once into
+   `runtime-lib/libtotkrt.a`, which a player's setup links instead of compiling it (additions.md, "prebuilt").
 3. The bundle's `source_revision` is a hash of the staged `compiler/ config/ recomp/ runtime/ tools/` files
    (`engine_revision` in `tools/engine.py`), not a git commit: it changes only when the engine that makes the game
    changes. The launcher compares it with the build's and offers a rebuild when they differ (`engine_changed`).
