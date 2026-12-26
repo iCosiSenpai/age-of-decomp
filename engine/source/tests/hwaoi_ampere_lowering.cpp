@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <cmath>
+#include <bit>
 #include <limits>
 #include "shader_recompiler/frontend/ampere/program_capture.h"
 using namespace Shader::Ampere;
@@ -247,6 +248,19 @@ struct Machine {
                     if ((texture_mask >> channel) & 1)
                         r.at(output++) = std::bit_cast<u32>(texture_values[channel]);
                 continue;
+            } else if ((word >> 58) == 0x01) {
+                // Maxwell LOP32I: Rd = Ra op imm32, op AND / OR / XOR in bits 53-54 (the lowering negates and takes
+                // absolute values of float sources this way).
+                const u32 mode = (word >> 53) & 3, literal = static_cast<u32>((word >> 20) & 0xffffffffULL);
+                check(mode < 3, "LOP32I operation");
+                value = mode == 0 ? (read(a) & literal) : mode == 1 ? (read(a) | literal) : (read(a) ^ literal);
+            } else if (top == 0x5980) {
+                // Maxwell FFMA, register form: Rd = Ra * Rb + Rc with one rounding; no negation, saturation, rounding
+                // or FMZ bits (48-53) in these tests.
+                const u32 c = (word >> 39) & 255;
+                check(((word >> 48) & 0x3f) == 0, "FFMA without negation, saturation, rounding or FMZ bits");
+                value = std::bit_cast<u32>(std::fma(std::bit_cast<float>(read(a)), std::bit_cast<float>(read(b)),
+                                                    std::bit_cast<float>(read(c))));
             } else throw std::runtime_error("unexpected opcode in independent evaluator");
             if (dst != 255) r[dst] = value;
         }
@@ -432,7 +446,8 @@ int main() try {
               ((array_gather.instructions[2] >> 20) & 255) == 12,
               "array gather packs layer/x/y independently");
         if (offsets) check(((array_gather.instructions[3] >> 20) & 255) == 13,
-                          "array gather offset follows y"); ++checks;
+                          "array gather offset follows y");
+        ++checks;
     }
     // Hand-written IEEE binary16 expectations include even/odd rounding ties,
     // subnormals and their normal boundary, signed zero, overflow and infinities.
@@ -580,6 +595,27 @@ int main() try {
         check(m.r[4] == (((lanes >> (lane & 3)) & 1) ? 0x5555U : 0xaaaa0000U + lane), "MOV quad lane mask"); ++checks;
     }
     check(!lower(op(0x202, 246, 0, 9, 1U << 8)), "lane mask MOV into scratch rejected"); ++checks;
+    // FFMA's source negations follow Mesa NAK's sm70_encode.rs encode_alu_base (MIT, Copyright 2022 Collabora, Ltd.): in
+    // the register-register-register form (0x223) Rb is in bits 32-39 negated by bit 63 and Rc in bits 64-71 negated by
+    // bit 75; in the register-register-constant form (0x623) the constant is negated by bit 63 and the register, now
+    // in bits 64-71, by bit 75. Eglantine bdec002eee (2026-12-17) moves bit 75 onto the constant instead: not ported
+    // (checked while looking for GitHub #148's cause, which it is not).
+    for (bool bit75 : {false, true}) for (bool bit63 : {false, true}) {
+        Machine m;
+        m.r[2] = std::bit_cast<u32>(2.0f); m.r[3] = std::bit_cast<u32>(3.0f); m.constant = std::bit_cast<u32>(10.0f);
+        m.run(lower(op(0x623, 9, 2, bit63 ? 1U << 31 : 0U, 3 | (bit75 ? 1U << 11 : 0U))));   // Rb = R3, c[0x0][0x0]
+        const float want = 2.0f * (bit75 ? -3.0f : 3.0f) + (bit63 ? -10.0f : 10.0f);
+        check(std::bit_cast<float>(m.r[9]) == want, "FFMA register-register-constant negations");
+        check(m.r[3] == std::bit_cast<u32>(3.0f) && m.r[2] == std::bit_cast<u32>(2.0f), "FFMA sources unchanged");
+        ++checks;
+    }
+    for (bool bit75 : {false, true}) for (bool bit63 : {false, true}) {
+        Machine m;
+        m.r[2] = std::bit_cast<u32>(2.0f); m.r[3] = std::bit_cast<u32>(3.0f); m.r[4] = std::bit_cast<u32>(10.0f);
+        m.run(lower(op(0x223, 9, 2, 4 | (bit63 ? 1U << 31 : 0U), 3 | (bit75 ? 1U << 11 : 0U))));   // Rb = R4, Rc = R3
+        const float want = 2.0f * (bit63 ? -10.0f : 10.0f) + (bit75 ? -3.0f : 3.0f);
+        check(std::bit_cast<float>(m.r[9]) == want, "FFMA register form negations"); ++checks;
+    }
     ProgramCaptureState capture;
     check(capture.Observe(op(0x94d, 0, 0, 0, 1U << 23), 0) == ProgramCaptureState::Result::Continue,
           "DKB secondary EXIT predicate capture preserved"); ++checks;
