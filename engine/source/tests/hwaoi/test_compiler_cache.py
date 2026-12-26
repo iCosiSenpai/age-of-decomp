@@ -316,6 +316,59 @@ class CompilerCacheTests(unittest.TestCase):
             cache.prepare_tools(bundle, out, {"files": files}, Path("work/backups/three"))
             self.assertGreater(cache.compiler_stamp(out).stat().st_mtime_ns, old)
 
+    def test_a_bundle_with_the_prebuilt_runtime_links_it(self):
+        # engine.py stage puts runtime-lib/libtotkrt.a into the bundle: the setup copies it beside the compiler and hands
+        # it to the build; a bundle without one (older) builds as before, and the copy of the last one goes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle = root / "bundle"; out = root / "game"; nup = root / "source.nup"
+            nup.write_bytes(b"owned source package fixture")
+            exe = ".exe" if os.name == "nt" else ""
+            names = ("source/tools/hwaoi.py", "source/tools/hostmem.py", "source/tools/check_content.py",
+                     "source/recomp/gen.py", "source/runtime/a.c", f"llvm/bin/clang{exe}", "deps/include/a.h",
+                     f"bin/ninja{exe}", "translator/totk_xlate.id",
+                     "translator/totk_xlate.exe" if os.name == "nt" else "translator/totk_xlate",
+                     *(("bin/zlib1.dll",) if os.name == "nt" else ()),
+                     "runtime-lib/libtotkrt.a", "runtime-lib/libtotkrt.json")
+            manifest = {"source_revision": "fixture", "files": {p: self.put(bundle, p) for p in names}}
+            identity = {"header": "header", "toc": "toc", "size": nup.stat().st_size}
+            hashes = {"main": "fixture-module-hash"}; builds = []
+            def verify(folder):
+                if not (folder / "main").is_file():
+                    raise FileNotFoundError("missing synthetic module")
+                return {"exefs_sha256": hashes}
+            def tool(b, o, *args):
+                action = args[2]
+                if action == "prepare-romfs":
+                    folder = o / "work/game/romfs"; self.put(folder, "cache.bin", b"owned cached resource")
+                    (folder / "index.json").write_text(json.dumps({
+                        "status": "pass", "storage": "nup-cache-v1", "exefs_sha256": hashes, "nup_header_sha256": "header",
+                        "nup_toc_sha256": "toc", "nup_size": identity["size"], "nup_path": str(args[args.index("--nup") + 1]),
+                        "cache_size": (folder / "cache.bin").stat().st_size, "cache_sha256": cache.digest(folder / "cache.bin")}))
+                elif action == "generate":
+                    folder = o / "work/generated/hwaoi196608-full"; self.put(folder, "main/a.c", b"owned generated fixture")
+                    self.put(folder, "hwaoi-input.json", b"{}")
+                    (folder / "hwaoi-generation.json").write_text(json.dumps({"status": "pass", "input_sha256": cache.digest(folder / "hwaoi-input.json")}))
+                elif action == "build":
+                    builds.append([str(a) for a in args])
+                    self.put(o, "work/build/hwaoi196608/" + backend.hwaoi.GAME_EXE, b"owned output fixture")
+            disk = type("Disk", (), {"free": 60 << 30})()
+            with patch.object(backend, "bundle_check", return_value=manifest), patch.object(backend, "inspect_nup", return_value=identity), \
+                 patch.object(backend.hwaoi, "verify", side_effect=verify), \
+                 patch.object(backend, "extract_game_exefs", side_effect=lambda a, f, u=None: self.put(f, "main")), \
+                 patch.object(backend, "run_tool", side_effect=tool), patch.object(backend, "install_game_dlc", return_value={}), \
+                 patch.object(backend, "check_translator"), patch.object(backend.shutil, "disk_usage", return_value=disk), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                backend.build(bundle, nup, out)
+                library = out / "work/toolchain" / cache.RUNTIME_LIB_DIR / cache.RUNTIME_LIB
+                self.assertEqual(library.read_bytes(), b"owned fixture")
+                self.assertIn("--runtime-lib", builds[-1])
+                self.assertEqual(Path(builds[-1][builds[-1].index("--runtime-lib") + 1]).resolve(), library.resolve())
+                for name in ("runtime-lib/libtotkrt.a", "runtime-lib/libtotkrt.json"):
+                    del manifest["files"][name]
+                backend.build(bundle, nup, out)
+                self.assertNotIn("--runtime-lib", builds[-1])
+                self.assertFalse(library.exists())
+
     def test_resource_cache_rechecks_changed_bytes_and_rejects_wrong_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); folder = root / "cache"; nup = root / "source.nup"

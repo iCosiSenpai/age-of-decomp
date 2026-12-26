@@ -413,6 +413,13 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
                           hashes)
         state["source_files"] = sources
         toolchain_stamp = cache.prepare_tools(bundle, output, manifest, backup, hashes)
+        # The runtime compiled once when the bundle was made (engine.py stage_runtime_lib): copied beside the compiler, so
+        # a release unpacked over the bundle does not change it under a running build. An older bundle has none: the
+        # copy of the last one goes, and runtime/ compiles here as before.
+        prebuilt = {p: sha for p, sha in manifest["files"].items() if p.startswith(cache.RUNTIME_LIB_DIR + "/")}
+        cache.synchronize(bundle, output, prebuilt, lambda p: Path("work/toolchain") / p, backup,
+                          state.get("runtime_lib_files"), hashes)
+        state["runtime_lib_files"] = prebuilt
         hashes.save()
         print(f"  Source/tool synchronization: {time.perf_counter() - syncing:.2f}s", flush=True)
         state["setup_timings"] = {"preflight": round(checked - started, 3),
@@ -511,8 +518,10 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
                  "--ninja", output / "work/toolchain" / ("ninja.exe" if WINDOWS else "ninja")]
         if not WINDOWS:   # every compile and the link read the sniper sysroot: the game needs glibc 2.31, no more
             tools += ["--sysroot", output / "work/toolchain/llvm/sysroot"]
+        library = output / "work/toolchain" / cache.RUNTIME_LIB_DIR / cache.RUNTIME_LIB
         run_tool(bundle, output, *common, "build", "--romfs", "work/game/romfs", *tools,
                  "--toolchain-stamp", toolchain_stamp, "--compiler-stamp", cache.compiler_stamp(output),
+                 *(["--runtime-lib", library] if library.is_file() else []),
                  "--jobs", jobs, *(["--icon", icon] if has_icon else []))
         game = output / "work/build/hwaoi196608"
         require((game / hwaoi.GAME_EXE).is_file(), "The linker did not produce the game executable")

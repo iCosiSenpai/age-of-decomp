@@ -276,3 +276,15 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   removing a site by hand lifted 1 of 362 chunks in 3.3 s against 27.8 s for a full lift, byte for byte the same, and
   putting it back gave the first files again. A change of the generator itself lifts every chunk.
   `tests/hwaoi/test_gen_chunk_cache.py`.
+- The runtime comes prebuilt: `tools/engine.py stage_runtime_lib` compiles runtime/ with the bundle's own compiler,
+  libraries and flags into `runtime-lib/libtotkrt.a` and `libtotkrt.json` (the hashes of its sources, the portable
+  flags, the compiler's version). A player's setup copies both to `work/toolchain/runtime-lib/` and passes
+  `--runtime-lib` (backend.py, hwaoi.py); build_game.py then compiles only the install-side files and `modules.c` and
+  links the library whole (`--whole-archive`: the runtime's weak defaults). `install_side()` finds them by their
+  includes: a source that includes `layout.h`, `patches.h` or `romfs_config.h` (`GENERATED_HEADERS`), also through a
+  runtime header, compiles per install, so the library holds no game-derived data. In 0.4.8 that is `romfs.c`,
+  `patches.c`, `ov_zstd.c`, `frame_rate.c`, `loader.c`, `memory.c`, `romfs_probe.c` (the old fixed list had the first
+  three). `library_mismatch()` refuses a library from other sources, flags or compiler: runtime/ then compiles here, as
+  without one. Measured: an engine-only update in 7.4 s with no compile (0.6 s link); the game started and closed
+  normally. Linux: the bundle's LLVM has no llvm-ar, so stage passes the developer's `toolchain/tools/llvm-ar` (`--ar`).
+  `tests/hwaoi/test_prebuilt_runtime.py`, `test_compiler_cache.py` (the bundle's library is linked).
