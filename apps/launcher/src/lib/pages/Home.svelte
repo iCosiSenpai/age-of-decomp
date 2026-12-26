@@ -7,6 +7,7 @@
   import Icon from '../components/Icon.svelte';
   import Glyph from '../components/Glyph.svelte';
   import SettingRow from '../components/SettingRow.svelte';
+  import DiscordButton from '../components/DiscordButton.svelte';
 
   // The build's state: none (not set up), incomplete (the build was stopped), stale (the engine was updated and the
   // game must be built again before it plays), complete. A complete build made by another engine than this
@@ -113,6 +114,7 @@
       {#each quick as s (s.key)}<SettingRow {s} brief />{/each}
       <button class="btn ghost more" onclick={() => (app.page = 'display')}>{tr('All display settings')} <Icon name="arrow" size={16} /></button>
     </div>
+    <div class="side">
     <div class="card">
       <h3>{tr('Controllers')}</h3>
       {#if app.pads.length}
@@ -130,6 +132,13 @@
         <p class="muted">{tr('No controller connected. Xbox, PlayStation, Switch and Switch 2 controllers work natively: just connect one.')}</p>
       {/if}
       <button class="btn ghost more" onclick={() => (app.page = 'controls')}>{tr('Test and assign controllers')} <Icon name="arrow" size={16} /></button>
+    </div>
+    <!-- The project's Discord server (Jay, Discord 2026-12-25: "make the server invite pop out"). -->
+    <div class="card">
+      <h3>Senpai's Clubroom</h3>
+      <p class="muted">{tr('Help, news and chat with other players, on Discord.')}</p>
+      <div class="more"><DiscordButton label={tr('Join the Discord server')} /></div>
+    </div>
     </div>
   </div>
 </section>
@@ -251,6 +260,16 @@
   }
   .card h3 {
     margin-bottom: 4px;
+  }
+  /* The right column: Controllers, then the Discord card under it. */
+  .side {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+  }
+  .side > .card:first-child {
+    flex: 1;   /* Controllers takes the column's spare height, so both columns still end level */
   }
   .more {
     margin-top: 12px;

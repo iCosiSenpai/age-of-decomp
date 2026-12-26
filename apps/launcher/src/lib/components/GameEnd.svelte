@@ -4,6 +4,7 @@
   import { said, tr } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import Icon from './Icon.svelte';
+  import DiscordButton from './DiscordButton.svelte';
 
   let end = $derived(app.game.end);
 </script>
@@ -22,6 +23,9 @@
       {:else if end.next === 'setup' && app.page !== 'setup'}
         <button class="btn" onclick={() => (app.page = 'setup')}><Icon name="setup" size={16} /> {tr('Open Setup')}</button>
       {/if}
+      <!-- Help from other players and from the maintainer: the project's Discord server, still (no animation on a card
+           that reports a problem). -->
+      <DiscordButton label={tr('Ask for help on Discord')} animated={false} />
       <button class="btn ghost" onclick={() => (app.game.end = null)}>{tr('Close')}</button>
     </div>
   </section>
