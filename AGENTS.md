@@ -36,8 +36,7 @@ sessions are short on purpose (to save tokens and money), so the notebook must a
 
 **Reports from players** (allowed without asking, and expected every time work starts or resumes, and before a
 release: the user asked for it to be done always): read the issues and pull requests of this repository
-(`gh issue list/view`, `gh pr list/view` on iCosiSenpai/age-of-decomp), the upstream engine's
-(Alano6678/hwaoi-recomp), RecompLauncher's own (elripalda/RecompLauncher: launcher fixes and changes that concern this
+(`gh issue list/view`, `gh pr list/view` on iCosiSenpai/age-of-decomp), RecompLauncher's own (elripalda/RecompLauncher: launcher fixes and changes that concern this
 project land there, like its #374 / #385), the player reports on https://recomplauncher.com/game/age-of-decomp
 (tab "Player reports" / "Segnalazioni dei giocatori", read with the built-in browser), and the maintainer's Discord
 server, Senpai's Clubroom (https://discord.gg/4jWhecrNgd: the project's channel, #support and #general, read in the
@@ -155,8 +154,10 @@ The engine is ours and lives in `engine/source/` (`engine/ORIGIN.md`: imported f
 3. The bundle's `source_revision` is a hash of the staged `compiler/ config/ recomp/ runtime/ tools/` files
    (`engine_revision` in `tools/engine.py`), not a git commit: it changes only when the engine that makes the game
    changes. The launcher compares it with the build's and offers a rebuild when they differ (`engine_changed`).
-4. Upstream (Alano6678/hwaoi-recomp) is read for ideas and for problems that also happen here (`refs/hwaoi-recomp`,
-   its issues and pull requests). Something taken from it is ported by hand and credited in `docs/CHANGELOG.md`.
+4. The engine no longer follows hwaoi-recomp (the maintainer, 2026-12-26: Age of Decomp's engine is its own; that
+   project is thanked in the README's credits, `engine/ORIGIN.md` and the licence notices, which stay as GPL-3.0
+   requires). Its checkout (`refs/hwaoi-recomp`) is only one more project to look at under hard rule 10, like DKB
+   Recomp; it is no longer read in the report checks. Something taken from it is ported by hand and credited.
 5. `tools/build_xlate_hwaoi.py` applies its patches with `git apply` to plain folders: it sets
    `GIT_CEILING_DIRECTORIES` so that git does not take the paths from this repository's top.
 
