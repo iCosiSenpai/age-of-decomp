@@ -18,6 +18,9 @@ logs to find and fix problems: please report what you see, with the newest `game
 - With the system set to show fewer animations, the light that moves along the launcher's progress bars stops too.
 
 ### Updates
+- The first setup after this update translates the game's code once more, because the translator itself changed (about
+  half a minute on a fast PC, longer on a handheld); it compiles none of the game's code again. The updates after it are
+  the shorter ones described here.
 - The setup after an update no longer reads again the files in the game's folder that did not change, the compiler, the
   engine's sources and the game's generated code: that took more than a minute when the PC had not read them lately.
   An update that brings new libraries (SDL, Vulkan, zstd) no longer compiles the whole game again, only the engine's
