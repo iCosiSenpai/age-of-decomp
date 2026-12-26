@@ -21,8 +21,15 @@ Emission runs in worker processes, one chunk per task. Each worker loads the mod
 time and resolves its jump tables (recomp/jumptables.py), so memory per worker does not grow with the module.
 Chunks are sized from a per-instruction estimate of the C they produce, so their names and contents only depend on
 the input; a chunk whose text did not change is not rewritten and keeps its mtime.
+
+Each module's chunk-cache.json keeps, per chunk, the key of what its text is made from: this generator's sources, the
+Python and numpy versions, the module's bytes and base, the module's function starts, the chunk's functions, the patch
+sites and spin waits in its address range (with every patch set), the page and the emitter's options. A chunk whose key
+and file (size and modification time) are as recorded is not lifted again; its statistics come from the record. A code
+patch that changes a few sites then lifts a few chunks instead of all 362 (26 s on the developer's PC, 2026-12-26).
 """
 import argparse
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -523,6 +530,50 @@ def _retry(fn, *args):
 _W = {}  # worker state: 'mods' {name: (path, base)}, 'starts' {name: sorted array}, 'emitters' {name: Emitter}
 
 
+CHUNK_CACHE = 'chunk-cache.json'
+_RESULT = ('module', 'number', 'file', 'functions', 'bytes', 'stats', 'unsupported')
+
+
+def generator_identity():
+    """What every chunk's text depends on besides its own inputs: the generator's sources, the marker it writes and
+    the interpreter's and numpy's versions."""
+    h = hashlib.sha256()
+    for p in sorted(Path(__file__).resolve().parent.glob('*.py')):
+        h.update(p.name.encode() + b'\0' + p.read_bytes() + b'\0')
+    h.update(f'{GENERATED_MARKER}\0{sys.version}\0{np.__version__}'.encode())
+    return h.hexdigest()
+
+
+def chunk_key(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def chunk_key_of(common, number, fns, sites, spins):
+    """The key of chunk `number`: its module's `common` inputs, its functions [(start, end)], and the patch sites
+    {address: (set, words)} and spin waits {back-edge: head} inside its address range, the only ones its text reads."""
+    lo, hi = fns[0][0], fns[-1][1]
+    return chunk_key({**common, 'number': number, 'functions': fns,
+                      'sites': sorted([a, k, list(w)] for a, (k, w) in sites.items() if lo <= a < hi),
+                      'spins': sorted([b, h] for b, h in spins.items() if lo <= b < hi)})
+
+
+def read_chunk_cache(path):
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    chunks = value.get('chunks') if isinstance(value, dict) else None
+    return chunks if isinstance(chunks, dict) else {}
+
+
+def unchanged_file(path, record):
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return False
+    return record.get('size') == st.st_size and record.get('mtime_ns') == st.st_mtime_ns
+
+
 def _worker_init(mods, starts, table, opts):
     _W['mods'] = mods
     _W['starts'] = starts
@@ -638,6 +689,8 @@ def main():
         raise SystemExit(f'not in {args.exefs}: {", ".join(sorted(unknown))}')
 
     paths, starts_abs, info, tasks = {}, {}, {}, []
+    identity = generator_identity()
+    reused, keys = {}, {}
     for name, base, _ in mods:
         if name not in want:
             continue
@@ -653,9 +706,26 @@ def main():
         chunks = partition(est[:n], args.chunk_fns, args.chunk_bytes, args.big_fn)
         moddir = args.out / name
         moddir.mkdir(parents=True, exist_ok=True)
+        # What a chunk of this module is made from (the emitter sees the module, its starts, its sites and spins)
+        common = {'generator': identity, 'module': name, 'base': base,
+                  'bytes': hashlib.sha256(path.read_bytes()).hexdigest(),
+                  'starts': hashlib.sha256(np.ascontiguousarray(abs_starts, dtype=np.int64).tobytes()).hexdigest(),
+                  'opts': opts, 'page': table.page, 'sets': [list(x) for x in table.sets]}
+        sites = table.for_module(name, base)
+        spins = table.spins_for(name, base)
+        previous = read_chunk_cache(moddir / CHUNK_CACHE)
+        reused[name] = []
         for number, (i0, i1) in enumerate(chunks):
             fns = list(zip(abs_starts[i0:i1].tolist(), ends[i0:i1].tolist()))
-            tasks.append((int(est[i0:i1].sum()), (name, number, str(moddir / f'{name}_{number:04d}.c'), fns)))
+            key = chunk_key_of(common, number, fns, sites, spins)
+            file = moddir / f'{name}_{number:04d}.c'
+            old = previous.get(file.name)
+            if isinstance(old, dict) and old.get('key') == key and isinstance(old.get('result'), dict) \
+                    and unchanged_file(file, old):
+                reused[name].append({**old['result'], 'written': False, 'error': None, 'seconds': 0.0, 'cache': old})
+                continue
+            keys[(name, number)] = key
+            tasks.append((int(est[i0:i1].sum()), (name, number, str(file), fns)))
         paths[name] = (str(path), base)
         starts_abs[name] = abs_starts
         info[name] = {'base': base, 'lo': mod.lo, 'hi': mod.hi, 'emitted': abs_starts[:n].tolist(),
@@ -667,21 +737,27 @@ def main():
 
     # Largest chunks first, so the pool does not end on a long tail.
     tasks.sort(key=lambda t: -t[0])
-    results = {name: [] for name in info}
+    results = {name: list(reused.get(name, [])) for name in info}
     done_at, errors = {}, []
     t_emit = time.perf_counter()
+    kept = sum(len(v) for v in reused.values())
+    if kept:
+        print(f'{kept} chunks unchanged since they were made (chunk-cache.json), {len(tasks)} to lift', file=sys.stderr,
+              flush=True)
     ctx = mp.get_context('spawn')
     jobs, why = pick_jobs(args.jobs)
-    print(f'emitting with {jobs} workers ({why})', file=sys.stderr, flush=True)
-    with ctx.Pool(jobs, initializer=_worker_init, initargs=(paths, starts_abs, table, opts)) as pool:
-        for i, r in enumerate(pool.imap_unordered(_emit_chunk, [t for _, t in tasks], chunksize=1)):
-            results[r['module']].append(r)
-            if r['error']:
-                errors.append(r['error'])
-            done_at[r['module']] = time.perf_counter() - t_emit
-            if (i + 1) % 200 == 0 or i + 1 == len(tasks):
-                print(f'emitted {i + 1}/{len(tasks)} chunks, {time.perf_counter() - t_emit:.0f}s', file=sys.stderr,
-                      flush=True)
+    if tasks:
+        print(f'emitting with {jobs} workers ({why})', file=sys.stderr, flush=True)
+        with ctx.Pool(min(jobs, len(tasks)), initializer=_worker_init,
+                      initargs=(paths, starts_abs, table, opts)) as pool:
+            for i, r in enumerate(pool.imap_unordered(_emit_chunk, [t for _, t in tasks], chunksize=1)):
+                results[r['module']].append(r)
+                if r['error']:
+                    errors.append(r['error'])
+                done_at[r['module']] = time.perf_counter() - t_emit
+                if (i + 1) % 200 == 0 or i + 1 == len(tasks):
+                    print(f'emitted {i + 1}/{len(tasks)} chunks, {time.perf_counter() - t_emit:.0f}s', file=sys.stderr,
+                          flush=True)
 
     for name, d in info.items():
         rs = sorted(results[name], key=lambda r: r['number'])
@@ -693,6 +769,15 @@ def main():
         t = time.perf_counter()
         table_written = write_if_changed(moddir / f'{name}_table.c', table_text(name, d['emitted']))
         removed = remove_stale(moddir, name, d['chunks'], errors)
+        records = {}
+        for r in rs:
+            if r.get('cache'):
+                records[r['file']] = r['cache']
+            elif not r['error']:
+                st = (moddir / r['file']).stat()
+                records[r['file']] = {'key': keys[(name, r['number'])], 'size': st.st_size, 'mtime_ns': st.st_mtime_ns,
+                                      'result': {k: r[k] for k in _RESULT}}
+        write_if_changed(moddir / CHUNK_CACHE, json.dumps({'format': 1, 'chunks': records}, sort_keys=True) + '\n')
         manifest = {
             'module': name,
             'marker': GENERATED_MARKER,

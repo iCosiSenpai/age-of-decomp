@@ -266,5 +266,13 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   unchanged files; a setup with nothing to do takes about 12 s, 2 s of it resolving the bundle's 8,900 paths, each once.
 - Not done: a narrower generation key. `tools/hwaoi.py` is in it and changed in almost every release, but always together
   with the code patches, which change the generated C anyway; the key must keep covering what it writes beside the C
-  (`hwaoi-input.json`, `expected.json`). Patches outside the generated C and the game code as its own library are in
-  `TASKS.md` (REBUILD-LESS).
+  (`hwaoi-input.json`, `expected.json`). The game code as its own library is in `TASKS.md` (REBUILD-LESS).
+- `recomp/gen.py` keeps a `chunk-cache.json` per module: each chunk's key (`chunk_key_of`: the generator's sources, Python
+  and numpy, the module's bytes, base and function starts, the chunk's functions, the patch sites and spin waits in its
+  address range with every patch set, the page, the emitter's options) and the size and time of its file. A chunk with
+  the same key and file is not lifted again. Code patches stay in the generated C (`if (rt_patch_on[set])`: a
+  replacement must be compiled), but a patch change now lifts and compiles only its chunk. Checked on the real game:
+  one site's word changed through the whole setup gave 3.6 s of generation instead of about 30 and one chunk compiled;
+  removing a site by hand lifted 1 of 362 chunks in 3.3 s against 27.8 s for a full lift, byte for byte the same, and
+  putting it back gave the first files again. A change of the generator itself lifts every chunk.
+  `tests/hwaoi/test_gen_chunk_cache.py`.
