@@ -11,12 +11,16 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ### Launcher
 - The Discord button in the launcher's bottom bar stands out now: it is in Discord's colour, with Discord's logo, and a
-  light crosses it every few seconds (not when the system is set to show fewer animations). It opens Senpai's Clubroom,
-  the project's Discord server, and the invite is in every release's notes too. Thanks to Jay (TheBlueJay74), who asked
-  on Discord for the invite to be easier to see.
+  light crosses it every few seconds (not when the system is set to show fewer animations). Home has a card for Senpai's
+  Clubroom, the project's Discord server, and when the game ends with an error its card has an "Ask for help on Discord"
+  button next to the logs. The invite is in every release's notes too. Thanks to Jay (TheBlueJay74), who asked on
+  Discord for the invite to be easier to see.
 - With the system set to show fewer animations, the light that moves along the launcher's progress bars stops too.
 
 ### Updates
+- The first setup after this update translates the game's code once more, because the translator itself changed (about
+  half a minute on a fast PC, longer on a handheld); it compiles none of the game's code again. The updates after it are
+  the shorter ones described here.
 - The setup after an update no longer reads again the files in the game's folder that did not change, the compiler, the
   engine's sources and the game's generated code: that took more than a minute when the PC had not read them lately.
   An update that brings new libraries (SDL, Vulkan, zstd) no longer compiles the whole game again, only the engine's

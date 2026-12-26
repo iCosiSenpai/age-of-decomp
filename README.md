@@ -23,6 +23,7 @@
 </p>
 
 <p align="center">
+  <a href="https://discord.gg/4jWhecrNgd"><img alt="Senpai's Clubroom on Discord: members online" src="https://img.shields.io/discord/1574403737995452552?style=for-the-badge&logo=discord&logoColor=white&label=Discord&labelColor=5865F2&color=0f1115"></a><br>
   <a href="https://discord.gg/4jWhecrNgd"><b>Join Senpai's Clubroom on Discord</b></a>: help, news and chat about every iCosiSenpai project.
 </p>
 
