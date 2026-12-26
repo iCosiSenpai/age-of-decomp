@@ -223,8 +223,11 @@ class StageGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); stage = root / "stage"; tc = root / "tc"; (stage / "source").mkdir(parents=True)
             commands = []
+            stale = root / "out" / "engine" / "runtime-lib-linux" / "obj" / "runtime" / "a.o"   # an earlier toolchain's
+            stale.parent.mkdir(parents=True); stale.write_bytes(b"old object")
             def build(command, **kwargs):
                 commands.append([str(c) for c in command])
+                self.assertFalse(stale.exists())   # every stage compiles the library from nothing
                 out = Path(command[command.index("--out") + 1]); out.mkdir(parents=True, exist_ok=True)
                 (out / "libtotkrt.a").write_bytes(b"!<arch>\n"); (out / "libtotkrt.json").write_text("{}")
                 return SimpleNamespace(returncode=0)

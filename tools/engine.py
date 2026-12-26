@@ -1052,6 +1052,10 @@ def stage_runtime_lib() -> None:
     alone, which the bundle carries beside it (GPL); no game is at hand here, and none goes into it."""
     exe = ".exe" if WIN else ""
     work = ROOT / "out" / "engine" / f"runtime-lib-{OSNAME}"   # objects, outside the bundle
+    # Compiled again from nothing on every stage: Ninja sees neither the compiler nor the libraries as inputs here, and
+    # the staged sources keep their times (copy2), so objects of an earlier toolchain would go into the new library
+    # under the new compiler's record (library_record). It takes about 13 s.
+    shutil.rmtree(work, ignore_errors=True)
     command = [bundle_python(STAGE), "-B", "-E", "-s", STAGE / "source" / "tools" / "build_game.py",
                "--version", "hwaoi196608", "--make-runtime-lib", "--out", work, "--toolchain", STAGE / "llvm",
                "--deps", STAGE / "deps", "--ninja", STAGE / "bin" / f"ninja{exe}"]
