@@ -265,6 +265,7 @@ export const it: Record<string, string> = {
   "Joy-Con pair": "Coppia di Joy-Con",
   "Keep running in the background": "Continua in background",
   "Keyboard and mouse": "Tastiera e mouse",
+  "Join Senpai's Clubroom on Discord": "Unisciti a Senpai's Clubroom su Discord",
   "Support the project": "Sostieni il progetto",
   "Language and console mode.": "Lingua e modalità console.",
   "Language": "Lingua",

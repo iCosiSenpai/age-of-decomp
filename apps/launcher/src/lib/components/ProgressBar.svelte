@@ -28,6 +28,7 @@
     position: absolute;
     inset: 0;
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    transform: translateX(-100%);   /* where it rests when base.css stops it (less motion): out of sight */
     animation: sheen 1.8s linear infinite;
   }
   .focus {

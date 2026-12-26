@@ -138,8 +138,11 @@ button {
   border: 2px solid var(--surface-1);
 }
 
+/* `*` alone leaves ::before and ::after moving: ProgressBar's and the Discord button's sheens are ::after. */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }
