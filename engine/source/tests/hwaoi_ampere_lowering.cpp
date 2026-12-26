@@ -258,6 +258,7 @@ struct Machine {
                 // Maxwell FFMA, register form: Rd = Ra * Rb + Rc with one rounding; no negation, saturation, rounding
                 // or FMZ bits (48-53) in these tests.
                 const u32 c = (word >> 39) & 255;
+                check(((word >> 48) & 0x3f) == 0, "FFMA without negation, saturation, rounding or FMZ bits");
                 value = std::bit_cast<u32>(std::fma(std::bit_cast<float>(read(a)), std::bit_cast<float>(read(b)),
                                                     std::bit_cast<float>(read(c))));
             } else throw std::runtime_error("unexpected opcode in independent evaluator");
