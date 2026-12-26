@@ -435,7 +435,8 @@ class ReleaseGuardTests(unittest.TestCase):
         self.assertEqual(release.release_notes(log, "9.9.9"),
                          "Build again once. Setup keeps your saves.\n\n### Fixes\n- One fix that is long and wraps.\n"
                          "- Another:\n  - its first part wraps too.\n  - Its second.\n\n  And what it means for both.\n"
-                         "- The last.\n\n**Not tested here:** no Radeon here.\n")
+                         "- The last.\n\n" + release.COMMUNITY + "\n\n**Not tested here:** no Radeon here.\n")
+        self.assertIn("https://discord.gg/", release.COMMUNITY)
 
     def test_every_release_says_what_is_not_tested_here(self):
         # Senpai has no Linux PC, SteamOS device, Radeon or PlayStation controller: every release's notes say so.

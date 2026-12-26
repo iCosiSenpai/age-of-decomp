@@ -3,3 +3,6 @@ contact_links:
   - name: Read me first (requirements, setup, known limits)
     url: https://github.com/iCosiSenpai/age-of-decomp#readme
     about: Supported build, requirements and known limits of the engine.
+  - name: Chat, help and news on Discord (Senpai's Clubroom)
+    url: https://discord.gg/4jWhecrNgd
+    about: Quick questions and talk with other players. A bug still goes in an issue here, with the game's log.

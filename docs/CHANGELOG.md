@@ -9,6 +9,13 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.8 (unreleased)
 
+### Launcher
+- The Discord button in the launcher's bottom bar stands out now: it is in Discord's colour, with Discord's logo, and a
+  light crosses it every few seconds (not when the system is set to show fewer animations). It opens Senpai's Clubroom,
+  the project's Discord server, and the invite is in every release's notes too. Thanks to Jay (TheBlueJay74), who asked
+  on Discord for the invite to be easier to see.
+- With the system set to show fewer animations, the light that moves along the launcher's progress bars stops too.
+
 ### Updates
 - The setup after an update no longer reads again the files in the game's folder that did not change, the compiler, the
   engine's sources and the game's generated code: that took more than a minute when the PC had not read them lately.

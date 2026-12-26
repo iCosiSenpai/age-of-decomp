@@ -569,10 +569,15 @@ def untested_note(changelog: str) -> str:
     return text.removesuffix(UNTESTED_TAIL)
 
 
+# The invite to the project's Discord server (README, the launcher's bottom bar: lib.rs LINKS), in every release's notes:
+# GitHub's release page and RecompLauncher, which shows the notes to players when it updates the game.
+COMMUNITY = "**Help, news and chat:** [Senpai's Clubroom on Discord](https://discord.gg/4jWhecrNgd)."
+
+
 def release_notes(changelog: str, ver: str) -> str:
     """The section `## <ver> (…)` of the changelog, its lines joined the way GitHub's release page needs them: a list
     item or a paragraph on one line (the changelog wraps them at 120 columns; GitHub keeps those breaks), then the
-    changelog's note on what is not tested here."""
+    invite to the Discord server and the changelog's note on what is not tested here, which ends them."""
     note = untested_note(changelog)
     lines = changelog.splitlines()
     start = next((i for i, line in enumerate(lines) if line.startswith(f"## {ver} ")), None)
@@ -593,6 +598,8 @@ def release_notes(changelog: str, ver: str) -> str:
         out.pop(0)
     while out and not out[-1]:
         out.pop()
+    if COMMUNITY not in out:
+        out += ["", COMMUNITY]
     if note not in out:
         out += ["", note]
     return "\n".join(out) + "\n"

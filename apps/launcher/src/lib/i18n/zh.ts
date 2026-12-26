@@ -266,6 +266,7 @@ export const zh: Record<string, string> = {
   "Joy-Con pair": "Joy-Con 组合",
   "Keep running in the background": "在后台继续运行",
   "Keyboard and mouse": "键盘和鼠标",
+  "Join Senpai's Clubroom on Discord": "加入 Discord 上的 Senpai's Clubroom",
   "Support the project": "支持本项目",
   "Language and console mode.": "语言和运行模式。",
   "Language": "语言",
