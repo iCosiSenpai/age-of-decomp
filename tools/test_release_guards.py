@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import hashlib
 import io
 import json
@@ -207,13 +208,44 @@ class StageGuardTests(unittest.TestCase):
                     patch.object(engine, "STAGE", stage), patch.object(engine, "WIN", False), \
                     patch.object(engine, "git", return_value=SimpleNamespace(stdout=" M runtime/a.c\n")), \
                     patch.object(engine, "source_files", return_value=[]), patch.object(engine, "LINUX_LICENSES", ()), \
-                    patch.object(engine, "copy_tree"), \
+                    patch.object(engine, "copy_tree"), patch.object(engine, "stage_runtime_lib"), \
                     patch.object(engine, "run", return_value=SimpleNamespace(returncode=0)):
                 engine.cmd_stage(SimpleNamespace(allow_dirty=True))
             info = json.loads((stage / "bundle.json").read_text())
             self.assertTrue(info["dirty"])
             self.assertEqual(info["source_revision"], engine.engine_revision(info["files"]))
             self.assertEqual((stage / "source/VERSION").read_text(encoding="utf-8").strip(), release.version())
+
+    def test_stage_builds_the_runtime_library_with_the_bundles_compiler(self):
+        # engine.py stage_runtime_lib: build_game.py --make-runtime-lib with the stage's own LLVM, deps and Ninja; a
+        # Linux bundle's LLVM has no llvm-ar, so the developer's toolchain/tools/llvm-ar is named. A build that leaves no
+        # library stops the stage instead of shipping a bundle without it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); stage = root / "stage"; tc = root / "tc"; (stage / "source").mkdir(parents=True)
+            commands = []
+            def build(command, **kwargs):
+                commands.append([str(c) for c in command])
+                out = Path(command[command.index("--out") + 1]); out.mkdir(parents=True, exist_ok=True)
+                (out / "libtotkrt.a").write_bytes(b"!<arch>\n"); (out / "libtotkrt.json").write_text("{}")
+                return SimpleNamespace(returncode=0)
+            with patch.object(engine, "ROOT", root), patch.object(engine, "STAGE", stage), patch.object(engine, "TC", tc), \
+                    patch.object(engine, "WIN", False), patch.object(engine, "OSNAME", "linux"), \
+                    patch.object(engine, "run", side_effect=build):
+                engine.stage_runtime_lib()
+            command = commands[0]
+            self.assertIn("--make-runtime-lib", command)
+            self.assertEqual(Path(command[command.index("--toolchain") + 1]), stage / "llvm")
+            self.assertEqual(Path(command[command.index("--sysroot") + 1]), stage / "llvm" / "sysroot")
+            self.assertEqual(Path(command[command.index("--ar") + 1]), tc / "tools" / "llvm-ar")
+            self.assertEqual((stage / "runtime-lib" / "libtotkrt.a").read_bytes(), b"!<arch>\n")
+            self.assertTrue((stage / "runtime-lib" / "libtotkrt.json").is_file())
+            shutil.rmtree(stage / "runtime-lib"); shutil.rmtree(root / "out")
+            with patch.object(engine, "ROOT", root), patch.object(engine, "STAGE", stage), patch.object(engine, "TC", tc), \
+                    patch.object(engine, "WIN", False), patch.object(engine, "OSNAME", "linux"), \
+                    patch.object(engine, "run", return_value=SimpleNamespace(returncode=0)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    engine.stage_runtime_lib()
 
     def test_engine_revision_follows_only_what_makes_the_game(self):
         base = {"source/runtime/a.c": "1", "source/compiler/backend.py": "2", "source/tools/x.py": "3",

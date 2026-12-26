@@ -1058,6 +1058,9 @@ def stage_runtime_lib() -> None:
     if not WIN:
         command += ["--sysroot", STAGE / "llvm" / "sysroot", "--ar", TC / "tools" / "llvm-ar"]
     run(command, cwd=STAGE / "source")
+    missing = [name for name in ("libtotkrt.a", "libtotkrt.json") if not (work / name).is_file()]
+    if missing:
+        die(f"the runtime library was not built ({', '.join(missing)} missing in {work})")
     lib = STAGE / "runtime-lib"
     lib.mkdir()
     for name in ("libtotkrt.a", "libtotkrt.json"):
