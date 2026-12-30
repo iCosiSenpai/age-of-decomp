@@ -64,8 +64,10 @@ try {
   const page = async (file) => (await vite.ssrLoadModule(`/src/lib/${file}.svelte`)).default;
   const [Setup, Updates, SettingsPage, SettingRow, Folders] = await Promise.all(
     ['pages/Setup', 'components/Updates', 'pages/SettingsPage', 'components/SettingRow', 'components/Folders'].map(page));
-  const text = (component, props = {}) => render(component, { props }).body.replace(/<!--.*?-->/g, '').replace(/<svg.*?<\/svg>/gs, '')
-    .replace(/<[^>]*>/g, '\n').replace(/\s*\n\s*/g, '\n').replaceAll('&amp;', '&');
+  // What a reader sees of a page: its text, a line for each piece between two tags.
+  const cut = (html, open, close, by = '') => html.split(open).map((part, i) => i ? part.slice(part.indexOf(close) + close.length) : part).join(by);
+  const text = (component, props = {}) => cut(cut(cut(render(component, { props }).body, '<!--', '-->'), '<svg', '</svg>'), '<', '>', '\n')
+    .replace(/\s*\n\s*/g, '\n').replaceAll('&amp;', '&');
 
   // A build that ended while the player was on another page: Setup opened on its first step, without the reason.
   app.launcher = structuredClone(start);
