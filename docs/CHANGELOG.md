@@ -17,6 +17,13 @@ logs to find and fix problems: please report what you see, with the newest `game
   before. Found while looking for the flickering of the red glow in the last battle that ApArtGirlBrock reported (#195);
   that report stays open, because I could not show that this was its cause.
 
+### Speed
+- The game's large picture of letters went to the graphics card whole in every frame, 6 MiB each time, although only a few
+  lines of it had changed. Now only the changed lines go: between a fifth and a tenth of the data in a battle and in the
+  menus here, and a fifth of the processor's time for it. It helps most where the processor is the limit or the graphics
+  card has few PCIe lanes. Found in the logs of RArasyah (#154) and of a player on RecompLauncher (2026-12-27), thank you
+  both.
+
 ### Sound
 - On Linux with PipeWire the sound no longer breaks off when the system takes it in larger blocks than the game asks for,
   as with many USB and wireless headsets. The game now sees how much is taken at once and keeps that much ready. I tried

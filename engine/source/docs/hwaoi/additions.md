@@ -304,3 +304,6 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
 - **Generated files after a power cut** (`cache.py drop_unverified`, state key `generated_checked`): before the generator
   runs, files that differ from the record are deleted, because its chunk cache trusts size and time. `gen.py`'s own text is
   part of every chunk's key: a change there makes every player's game translate again.
+- **Large textures by their written rows** (`tex_rows.h`, `vk_texture.c upload_rows`): an uncompressed 2D texture of
+  256 KiB or more, one level, one layer, whose storage was written since its last upload gets the rows of those pages only
+  (`vk_mem_changed_spans`, after `vk_mem_changed_snap` made the snapshot). Everything else is uploaded whole.

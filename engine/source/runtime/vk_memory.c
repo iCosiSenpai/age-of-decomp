@@ -1344,6 +1344,31 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     return untracked ? -1 : changed;
 }
 
+// Which pages of [addr, addr + size) were written after generation since, as spans of bytes from addr, by what the last
+// vk_mem_changed_snap over the range observed (call it first: it makes the snapshot). Spans less than four pages apart are
+// one. How many, 0 for none; -1 when the range is not tracked or has more than max.
+int vk_mem_changed_spans(uint64_t addr, uint64_t size, uint32_t since, TexSpan *out, int max) {
+    uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull, near = 4ull << GEN_PAGE_SHIFT;
+    if (!size || (hi - 1) >> SNAP_SHIFT >= SNAP_REGIONS) return size ? -1 : 0;
+    int n = 0;
+    plat_mutex_lock_shared(&gen_lock);
+    for (uint64_t r = lo >> SNAP_SHIFT; n >= 0 && r <= (hi - 1) >> SNAP_SHIFT; r++) {
+        if (snap_untracked[r]) { n = -1; break; }
+        if (reg_max[r] <= since && told_max[r] <= since) continue;
+        uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo, b = (r + 1) << REG_SHIFT < hi ? (r + 1) << REG_SHIFT : hi;
+        for (; a < b; a += 1ull << GEN_PAGE_SHIFT) {
+            if (!page_newer(a, since)) continue;
+            uint64_t s = a > addr ? a - addr : 0, e = a + (1ull << GEN_PAGE_SHIFT) - addr;
+            if (e > size) e = size;
+            if (n && s <= out[n - 1].hi + near) out[n - 1].hi = e;
+            else if (n == max) { n = -1; break; }
+            else out[n++] = (TexSpan){s, e};
+        }
+    }
+    plat_mutex_unlock_shared(&gen_lock);
+    return n;
+}
+
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
     *checks = __atomic_exchange_n(&n_snap_checks, 0, __ATOMIC_RELAXED);
     *calls = __atomic_exchange_n(&n_snap_calls, 0, __ATOMIC_RELAXED);
