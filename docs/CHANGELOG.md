@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.9 (unreleased)
+## 0.4.9 (2026-12-31)
 
 ### Picture
 - On a screen wider than 16:9 the story's films keep their shape: they are shown in the middle, with black at both sides,
@@ -27,7 +27,7 @@ logs to find and fix problems: please report what you see, with the newest `game
 ### Sound
 - On Linux with PipeWire the sound no longer breaks off when the system takes it in larger blocks than the game asks for,
   as with many USB and wireless headsets. The game now sees how much is taken at once and keeps that much ready. I tried
-  it with a real PipeWire, though not with a headset: with a busy processor and the system's largest usual block the sound
+  it with a real PipeWire, though not with a headset: with a busy processor and a system block of 2048 samples the sound
   broke off 83 times in 13 seconds before, and not once now. Thanks to Ssk372 (#193), whose measurements led there.
 - Changing from a 5.1 receiver to headphones while the game runs no longer makes the game play at a third of its loudness
   until the next start.
