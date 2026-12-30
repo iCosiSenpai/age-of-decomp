@@ -35,4 +35,5 @@ void movie_set_guest(const MovieGuest *g);                 // probe: stand-ins i
 void movie_set_clock(uint64_t (*clock)(void));             // probe: a fake clock (ns) for the pacing; NULL = real
 void movie_set_pace(int on);                               // probe: 0 hands every decoded frame over at the next tick
 int movie_stats(uint64_t obj, MovieStats *out);            // counters of the decoder at guest object obj; 0 if none
+int movie_picture_size(int *w, int *h);                    // of the last film the game configured; 0: none yet in this run
 int movie_quiet(uint64_t obj);                             // 1 when its worker is idle and cannot take more input now

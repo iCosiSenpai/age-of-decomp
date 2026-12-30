@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "film_fit.h"
 #include "host.h"
 #include "hwaoi_scene_sharpness.h"
 #include "nvn_api.h"
@@ -37,6 +38,7 @@
 #include "vk_temporal.h"
 #include "vk_exec.h"
 #include "memx.h"
+#include "movie.h"
 #include "nvn_program_source.h"
 #include "platform/platform.h"
 
@@ -1489,7 +1491,7 @@ static int texel_format_ok(VkFormat f, int storage, VkDeviceSize *align, uint32_
 }
 
 #define TBV_SLOTS 2048
-static struct { VkBuffer buf; VkDeviceSize off, range; VkFormat fmt; VkBufferView view; } TBV[TBV_SLOTS];
+static struct { VkBuffer buf; VkDeviceSize off, range; VkFormat fmt; VkBufferView view; uint64_t gen; } TBV[TBV_SLOTS];
 static uint64_t tbv_made, tbv_failed;
 
 static void texel_views_shutdown(VkCtx *c) {   // the device is idle
@@ -1511,7 +1513,8 @@ static VkBufferView texel_view_of(VkBuffer buf, VkDeviceSize off, VkDeviceSize r
     uint64_t h = ((uint64_t)(uintptr_t)buf * 0x9e3779b97f4a7c15ull) ^ (off * 0xff51afd7ed558ccdull) ^
                  (range * 0xc4ceb9fe1a85ec53ull) ^ (uint64_t)fmt;
     typeof(TBV[0]) *e = &TBV[(h ^ h >> 29) % TBV_SLOTS];
-    if (e->view && e->buf == buf && e->off == off && e->range == range && e->fmt == fmt) return e->view;
+    const uint64_t gen = vk_mem_pool_gen();   // a pool made or gone since: another buffer may have this handle now
+    if (e->view && e->gen == gen && e->buf == buf && e->off == off && e->range == range && e->fmt == fmt) return e->view;
     VkBufferViewCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = buf, .format = fmt,
                                  .offset = off, .range = range};
     VkBufferView v;
@@ -1521,7 +1524,7 @@ static VkBufferView texel_view_of(VkBuffer buf, VkDeviceSize off, VkDeviceSize r
         return VK_NULL_HANDLE;
     }
     if (e->view) vk_defer_buffer_view(e->view);   // command buffers recorded so far may still use it
-    *e = (typeof(*e)){buf, off, range, fmt, v};
+    *e = (typeof(*e)){buf, off, range, fmt, v, gen};
     if (!tbv_made++) rt_log("vk: buffer textures are bound as texel buffer views");
     return v;
 }
@@ -2716,8 +2719,7 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
                     rs_add(tmp, &n, ex, &ex->ubo[st][r->cbuf_slot - 3], sizeof(p_bind_buf));
                     ptr[np++] = (RsPtr){st, r};
                 }
-            } else if ((b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
-                       b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
+            } else if (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) {   // buffer textures too: their view is the handle's
                 int img = b->kind == GFX_RES_IMG, cap = img ? 32 : 128;
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
@@ -3031,18 +3033,42 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     if (!k) B.st_valid = 0;
 }
 
+// The game's copy of a film's picture over its whole scene (film_fit.h): one draw of 3 to 6 vertices, into a colour target of
+// the render area's size and no depth, with the picture as its only texture. g_film: this draw is one, its place in g_film_x
+// and g_film_w. Looked at only once a film has played and only in areas wider than 16:9.
+static int g_film, g_film_prev, g_film_x, g_film_w;
+static int film_draw(const VkExec *ex, const VkPipeInfo *info, uint32_t count) {
+    int w = (int)ex->pass_w, h = (int)ex->pass_h, pw, ph;
+    if ((int64_t)w * 9 <= (int64_t)h * 16 || count > 6 || !movie_picture_size(&pw, &ph)) return 0;
+    if (ex->depth.image || !ex->color[0].image || ex->color[0].width != ex->pass_w || ex->color[0].height != ex->pass_h) return 0;
+    if (ex->has_vp && (ex->vp[0][0] != 0 || ex->vp[0][1] != 0 || ex->vp[0][2] != (float)w || ex->vp[0][3] != (float)h)) return 0;
+    uint64_t handle = 0;
+    for (uint32_t i = 0; i < info->n_bindings; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind != GFX_RES_TEX) continue;
+        if (handle || b->count > 1 || nvn_stage_of(b->stage) != NVN_STAGE_FS || b->res->slot < 0 || b->res->slot >= 128) return 0;
+        handle = ex->tex[NVN_STAGE_FS][b->res->slot];
+    }
+    const VkTexImage *img = handle ? vk_texture_by_id_locked(&ex->tex_pool, (int)(handle & 0xfffff), NULL, NULL) : NULL;
+    if (!img || (int)img->width != pw || (int)img->height != ph || !film_fit(w, h, pw, ph, &g_film_x, &g_film_w)) return 0;
+    static int told;
+    if (!told++) rt_log("vk_exec: a film's %dx%d picture stays in its shape in the middle of %dx%d", pw, ph, w, h);
+    return 1;
+}
+
 static int g_tjit, g_tjit_prev;         // what vk_temporal_draw said of the draw being recorded: VK_TEMPORAL_*
 
 static void record_fixed(VkExec *ex) {
     VkCommandBuffer cb = ex->cb;
-    if (g_tjit != g_tjit_prev) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
-    g_tjit_prev = g_tjit;
+    if (g_tjit != g_tjit_prev || g_film != g_film_prev) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+    g_tjit_prev = g_tjit, g_film_prev = g_film;
     if (ex->dirty & VK_EXEC_DIRTY_VIEWPORT) {
         float x = 0, y = 0, w = (float)ex->pass_w, h = (float)ex->pass_h;
         if (ex->has_vp) x = ex->vp[0][0], y = ex->vp[0][1], w = ex->vp[0][2], h = ex->vp[0][3];
         if (w < 1) w = 1;
         if (h < 1) h = 1;
         if (g_tjit & VK_TEMPORAL_JITTER) vk_temporal_viewport(&x, &y);
+        if (g_film) x = (float)g_film_x, w = (float)g_film_w;
         VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
         vkCmdSetViewportWithCount(cb, 1, &v);
         ex->recorded++;
@@ -3651,6 +3677,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         vk_pipeline_set_dynamic(ex->cb, &s);
         ex->recorded++;
         MX_CPY(&B.st, &s, sizeof s), B.st_valid = 1;
+    }
+    g_film = film_draw(ex, info, (uint32_t)count);
+    if (g_film) {   // the quad covered the target: what was there before must not stay beside the picture
+        VkClearAttachment black = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .clearValue = {.color = {.float32 = {0, 0, 0, 1}}}};
+        uint32_t right = (uint32_t)(g_film_x + g_film_w);
+        VkClearRect sides[2] = {{.rect = {{0, 0}, {(uint32_t)g_film_x, ex->pass_h}}, .layerCount = 1},
+                                {.rect = {{(int32_t)right, 0}, {ex->pass_w - right, ex->pass_h}}, .layerCount = 1}};
+        vkCmdClearAttachments(ex->cb, 1, &black, 2, sides);
+        ex->recorded++;
     }
     record_fixed(ex);
     repeat_stats(ex, info);

@@ -4,6 +4,8 @@
 import type {
   DiskInfo,
   DlssStatus,
+  Folders,
+  MovePlan,
   NvidiaFile,
   LauncherState,
   NupReport,
@@ -93,8 +95,13 @@ export const api = {
   onDlssProgress: (cb: (fraction: number) => void) => listen<number>('dlss-progress', cb),
   onFgProgress: (cb: (fraction: number) => void) => listen<number>('fg-progress', cb),
   dlssPick: (path: string, kind: NvidiaFile = 'dlss') => invoke<DlssStatus>('dlss_pick', { path, kind }),
-  dlssLicense: () => invoke<void>('dlss_license'),
-  openLink: (which: 'github' | 'discord' | 'sponsor') => invoke<void>('open_link', { which }),
+  openLink: (which: 'github' | 'discord' | 'sponsor' | 'release' | 'dlss-license') => invoke<void>('open_link', { which }),
+  folders: () => invoke<Folders>('folders'),
+  movePlan: (to: string) => invoke<MovePlan>('move_plan', { to }),
+  /** The old folder when it could not be removed whole. */
+  moveGame: (to: string) => invoke<string | null>('move_game', { to }),
+  onMoveProgress: (cb: (fraction: number) => void) => listen<number>('move-progress', cb),
+  setPortable: (on: boolean) => invoke<void>('set_portable', { on }),
   pickDlssFile: async (title: string, kind: NvidiaFile = 'dlss'): Promise<string | null> => {
     if (!isTauri) return kind === 'fg' ? 'D:\\Games\\Some game\\nvngx_dlssg.dll' : 'D:\\Games\\Some game\\nvngx_dlss.dll';
     const { open } = await import('@tauri-apps/plugin-dialog');

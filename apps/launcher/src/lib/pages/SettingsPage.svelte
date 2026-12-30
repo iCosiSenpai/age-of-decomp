@@ -80,7 +80,9 @@
       <SettingRow {s} />
       {#if s.key === 'temporal' && wantsDlss && app.dlss.status}
         <div class="dlss">
-          {#if !app.dlss.status.rtx}
+          {#if !app.dlss.status.supported}
+            <span class="chip warn"><Icon name="warn" size={15} /> {tr('NVIDIA DLSS is only used on Windows')}</span>
+          {:else if !app.dlss.status.rtx}
             <span class="chip warn"><Icon name="warn" size={15} /> {tr('Needs an NVIDIA RTX card')}</span>
             <p class="help">{tr('DLSS runs only on NVIDIA RTX cards. On this PC the game plays without it.')}</p>
           {:else if app.dlss.status.ready}
@@ -96,7 +98,7 @@
               <!-- A consent, written as the family's other one (App.svelte): two plain buttons, the refusal first. -->
               <p class="help">{tr("NVIDIA DLSS is NVIDIA's software, not part of Age of Decomp. Downloading it from NVIDIA's GitHub means you accept NVIDIA's DLSS licence.")}</p>
               <div class="actions">
-                <button class="btn ghost" onclick={() => api.dlssLicense()}>{tr("NVIDIA's licence")}</button>
+                <button class="btn ghost" onclick={() => app.openLink('dlss-license')}>{tr("NVIDIA's licence")}</button>
                 <button class="btn" data-autofocus onclick={() => (dlssAsking = false)}>{tr('Cancel')}</button>
                 <button class="btn" onclick={dlssDownload}>{tr('Accept and download')}</button>
               </div>
@@ -113,7 +115,9 @@
       {/if}
       {#if s.key === 'frame_gen' && wantsFg && app.dlss.status}
         <div class="dlss">
-          {#if !app.dlss.status.fg_card}
+          {#if !app.dlss.status.supported}
+            <span class="chip warn"><Icon name="warn" size={15} /> {tr('NVIDIA DLSS is only used on Windows')}</span>
+          {:else if !app.dlss.status.fg_card}
             <span class="chip warn"><Icon name="warn" size={15} /> {tr('Needs a GeForce RTX 40 or 50 card')}</span>
             <p class="help">{tr('Frame generation runs only on GeForce RTX 40 and 50 cards. On this PC the game plays without it.')}</p>
           {:else if app.dlss.status.fg_ready}
@@ -128,7 +132,7 @@
             {#if fgAsking}
               <p class="help">{tr("NVIDIA DLSS is NVIDIA's software, not part of Age of Decomp. Downloading it from NVIDIA's GitHub means you accept NVIDIA's DLSS licence.")}</p>
               <div class="actions">
-                <button class="btn ghost" onclick={() => api.dlssLicense()}>{tr("NVIDIA's licence")}</button>
+                <button class="btn ghost" onclick={() => app.openLink('dlss-license')}>{tr("NVIDIA's licence")}</button>
                 <button class="btn" data-autofocus onclick={() => (fgAsking = false)}>{tr('Cancel')}</button>
                 <button class="btn" onclick={fgDownload}>{tr('Accept and download')}</button>
               </div>

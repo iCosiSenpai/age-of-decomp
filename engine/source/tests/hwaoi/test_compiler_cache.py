@@ -9,12 +9,75 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from compiler import backend, cache
+
+
+@contextlib.contextmanager
+def game_folder(root, generate, compile=lambda out: None):
+    """A bundle, a .nup and an output folder whose setup runs through backend.build with a stand-in for every tool.
+    `generate(output, exefs)` writes the generated files; `compile(output)` may fail. `.main()` is the setup as the
+    launcher starts it (exit code, stderr); `.calls` has the tools it ran."""
+    root = root.resolve()   # as the setup names it: a temporary folder can have a short name on Windows
+    def put(relative, data=b"owned fixture"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return cache.digest(path)
+    exe = ".exe" if os.name == "nt" else ""
+    names = ("source/tools/hwaoi.py", "source/tools/hostmem.py", "source/tools/check_content.py", "source/recomp/gen.py",
+             "source/runtime/a.c", f"llvm/bin/clang{exe}", "deps/include/a.h", f"bin/ninja{exe}",
+             f"translator/totk_xlate{exe}", "translator/totk_xlate.id", *(("bin/zlib1.dll",) if os.name == "nt" else ()))
+    game = SimpleNamespace(bundle=root / "bundle", nup=root / "source.nup", out=root / "game", calls=[], put=put)
+    game.generated = game.out / "work/generated/hwaoi196608-full"
+    game.manifest = {"source_revision": "fixture", "files": {p: put("bundle/" + p) for p in names}}
+    put("source.nup", b"owned source package fixture")
+    identity = {"header": "header", "toc": "toc", "size": game.nup.stat().st_size}
+    hashes = {"main": "fixture-module-hash"}
+    def verify(folder):
+        if not (folder / "main").is_file():
+            raise FileNotFoundError("missing synthetic module")
+        return {"exefs_sha256": hashes}
+    def tool(bundle, output, *args):
+        action = args[2]; game.calls.append(action)
+        if action == "prepare-romfs":
+            sha = put("game/work/game/romfs/cache.bin", b"owned cached resource")
+            put("game/work/game/romfs/index.json", json.dumps({
+                "status": "pass", "storage": "nup-cache-v1", "exefs_sha256": hashes, "nup_header_sha256": "header",
+                "nup_toc_sha256": "toc", "nup_size": identity["size"], "nup_path": str(game.nup),
+                "cache_size": len(b"owned cached resource"), "cache_sha256": sha}).encode())
+        elif action == "generate":
+            generate(output, args[1])
+        elif action == "build":
+            compile(output)
+            put("game/work/build/hwaoi196608/" + backend.hwaoi.GAME_EXE, b"owned output fixture")
+    def main():
+        said = io.StringIO()
+        argv = ["backend.py", "build", "--bundle", str(game.bundle), "--nup", str(game.nup), "--output", str(game.out)]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stderr(said):
+            return backend.main(), said.getvalue()
+    game.main = main
+    disk = SimpleNamespace(free=60 << 30)
+    with patch.object(backend, "bundle_check", return_value=game.manifest), patch.object(backend, "inspect_nup", return_value=identity), \
+         patch.object(backend.hwaoi, "verify", side_effect=verify), \
+         patch.object(backend, "extract_game_exefs", side_effect=lambda archive, folder, update=None: put("game/work/game/exefs/main")), \
+         patch.object(backend, "run_tool", side_effect=tool), patch.object(backend, "install_game_dlc", return_value={}), \
+         patch.object(backend, "check_translator"), patch.object(backend.shutil, "disk_usage", return_value=disk), \
+         contextlib.redirect_stdout(io.StringIO()):
+        yield game
+
+
+def generated_fixture(output, exefs):
+    folder = output / "work/generated/hwaoi196608-full"; (folder / "main").mkdir(parents=True, exist_ok=True)
+    (folder / "main/a.c").write_bytes(b"owned generated fixture")
+    (folder / "hwaoi-input.json").write_text('{"exefs_sha256": {}}')
+    (folder / "hwaoi-generation.json").write_text(json.dumps(
+        {"status": "pass", "input_sha256": cache.digest(folder / "hwaoi-input.json")}))
 
 
 class CompilerCacheTests(unittest.TestCase):
@@ -258,6 +321,42 @@ class CompilerCacheTests(unittest.TestCase):
             # A record that a power cut left without its text is no record: every file is read
             (out / cache.Hashes.RECORD).write_bytes(b'{"format": 1, "fi')
             self.assertEqual(cache.Hashes(out).known, {})
+
+    @unittest.skipUnless(os.name == "nt" or sys.platform.startswith("linux"), "Windows or Linux compiler workflow")
+    def test_a_hash_record_that_cannot_be_written_costs_only_time(self):
+        # The record only spares reading files again. A virus scanner that held it, or a full disk, ended a finished
+        # setup with an error, and put its own in the place of a failed step's reason
+        real = cache.write_synced
+        def refuse(path, data):
+            if path.name == "file-hashes.json":
+                raise PermissionError(13, "Access is denied", str(path))
+            real(path, data)
+        reason = []
+        def compile(output):
+            if reason:
+                raise ValueError(reason[0])
+        with tempfile.TemporaryDirectory() as tmp, game_folder(Path(tmp), generated_fixture, compile) as game, \
+             patch.object(cache, "write_synced", side_effect=refuse):
+            self.assertEqual(game.main(), (0, ""))
+            self.assertEqual(cache.read_record(game.out / backend.STATE)["status"], "complete")
+            self.assertFalse((game.out / cache.Hashes.RECORD).exists())
+            log = (game.out / "compiler.log").read_text(encoding="utf-8")
+            self.assertEqual(sum("file-hashes.json" in line for line in log.splitlines()), 1, log)
+            reason.append("Compiling the game failed (exit 1): a.c:3:5: error: synthetic")
+            self.assertEqual(game.main(), (2, f"ERROR: {reason[0]}\n"))
+
+    def test_a_full_disk_refuses_the_hash_record_and_the_line_about_it(self):
+        full = OSError(28, "No space left on device")
+        class Full:
+            def write(self, text):
+                raise full
+        with tempfile.TemporaryDirectory() as tmp:
+            hashes = cache.Hashes(tmp); hashes.seen = {"a": [1, 2, 3, 4, "f" * 64]}
+            with patch.object(cache.os, "fsync", side_effect=full), contextlib.redirect_stdout(Full()):
+                hashes.save()
+            self.assertEqual(list((Path(tmp) / "work").iterdir()), [], "no half-written record is left behind")
+            hashes.save()
+            self.assertEqual(cache.Hashes(tmp).known, hashes.seen)
 
     def test_bundle_check_still_refuses_a_changed_file_with_a_record(self):
         with tempfile.TemporaryDirectory() as tmp:

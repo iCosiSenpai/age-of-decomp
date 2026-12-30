@@ -1313,6 +1313,76 @@
       }
     },
     {
+      "id": "cheat_materials",
+      "label": "More materials",
+      "help": "A cheat: every material you get, in battle, as a reward or in a shop, counts this many times, up to the most the game lets you carry. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_materials": "0"
+          }
+        },
+        {
+          "label": "2 times",
+          "set": {
+            "cheat_materials": "2"
+          }
+        },
+        {
+          "label": "5 times",
+          "set": {
+            "cheat_materials": "5"
+          }
+        },
+        {
+          "label": "10 times",
+          "set": {
+            "cheat_materials": "10"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_materials": "0"
+      }
+    },
+    {
+      "id": "cheat_exp",
+      "label": "More experience",
+      "help": "A cheat: the experience your characters get in battle counts this many times. Off is the game as it is.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cheat_exp": "0"
+          }
+        },
+        {
+          "label": "2 times",
+          "set": {
+            "cheat_exp": "2"
+          }
+        },
+        {
+          "label": "5 times",
+          "set": {
+            "cheat_exp": "5"
+          }
+        },
+        {
+          "label": "10 times",
+          "set": {
+            "cheat_exp": "10"
+          }
+        }
+      ],
+      "defaults": {
+        "cheat_exp": "0"
+      }
+    },
+    {
       "id": "volume",
       "label": "Master volume",
       "help": "Above 100 % boosts quiet speakers.",

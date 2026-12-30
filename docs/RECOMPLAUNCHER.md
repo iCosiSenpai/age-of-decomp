@@ -3,27 +3,26 @@
 Age of Decomp publishes, from its public GitHub repository, a Windows portable ZIP and a Linux AppImage with a
 `.tar.xz` of the same folder, both of one version.
 
-## Install directly from the project
+## Install it
 
-1. In RecompLauncher choose **Add a Recomp** and paste `https://github.com/iCosiSenpai/age-of-decomp`.
-2. Once the team enables the preview/beta release, install its Windows x64 ZIP. Until then, use the local-folder method below.
-3. Supply your own NUP containing the base game and update 1.0.3 (NCM 196608).
-4. Complete Easy Setup, then press Play. The game continues reading resources from that NUP.
+Age of Decomp has been in RecompLauncher's catalog since November 2026: <https://recomplauncher.com/game/age-of-decomp>.
 
-Alternatively extract the ZIP and import the folder through **Settings → Developers → Add a build**.
-The `recomplauncher.json` embedded in the release belongs beside `AgeOfDecomp.exe` and `aod-cli.exe`.
-The profile exposes the settings of `docs/SETTINGS.md`, the setup step, direct Play, save paths and log folders.
+1. In RecompLauncher, open Age of Decomp in the catalog and install it.
+2. Supply your own NUP containing the base game and update 1.0.3 (NCM 196608).
+3. Complete Easy Setup, then press Play. The game continues reading resources from that NUP.
 
-## Catalog submission
+RecompLauncher offers each new release by itself. A build of your own goes in another way: extract the ZIP and import the
+folder through **Settings → Developers → Add a build**. The `recomplauncher.json` embedded in the release belongs beside
+`AgeOfDecomp.exe` and `aod-cli.exe`. The profile exposes the settings of `docs/SETTINGS.md`, the setup step, direct Play,
+save paths and log folders.
 
-Adding a project by URL works separately from a listing in the Catalog. The catalog form is at
-<https://recomplauncher.com/submit?platform=pc>. GitHub projects require sign-in with the owning GitHub account.
-A developer account also requires manual review by RecompLauncher. Submission or an account application does
-not itself mean that a listing has been approved.
+## Its page in the catalog
 
-Use the public repository URL, the Windows asset pattern `AgeOfDecomp-v*-Windows-x64.zip`, Nintendo Switch 2,
-and the player's NUP requirements above. The embedded profile supplies Easy Setup metadata. Describe the project
-as a compiler/launcher built on HWAoI Recomp, keep the existing upstream credits, and use launcher demo art only.
+The page's text (description, what's inside, what players need, tags, setup steps) and the answers to player reports are
+written in RecompLauncher's developer hub, <https://recomplauncher.com/dev>. The hub finds each release published in this
+repository by its file names (`AgeOfDecomp-v*-Windows-x64.zip`, `AgeOfDecomp-v*-Linux-x64.AppImage` and `.tar.xz`), and
+the embedded profile supplies the Easy Setup. When you write there: the engine is Age of Decomp's own and started from
+HWAoI Recomp, the upstream credits stay, and pictures show the launcher only.
 
 ## Verify a release
 
@@ -76,7 +75,8 @@ RecompLauncher (from 0.90 beta 66) moves, backs up and uninstalls a game as its 
 setup step `RECOMPLAUNCHER_DATA`: `{data}`, the `recompdata` folder inside the install folder. Age of Decomp writes only
 there and under `{install}`: the build, `hwaoi.ini`, the saves and the game's logs stay in `{install}/game`, and the
 launcher's own files (`launcher.json`, pending settings, its logs) go to `RECOMPLAUNCHER_DATA` when it is set
-(`AOD_DATA_DIR` still wins; without either, `portable.txt` or `%LOCALAPPDATA%\AgeOfDecomp`). The setup step uses no
+(`AOD_DATA_DIR` still wins; without either, `portable.txt` or `%LOCALAPPDATA%\AgeOfDecomp`). The launcher's own window
+does not offer to move the game or to go portable there: RecompLauncher has its own Move. The setup step uses no
 temp files it needs later, never asks anything, and neither it nor `--play` updates Age of Decomp: only the launcher
 window offers updates, and RecompLauncher starts the game with `--play`.
 

@@ -97,9 +97,16 @@ pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool
              -> Result<Option<String>, LaunchError> {
     check(cfg, paths, copy)?;
     let output = cfg.output(paths);
+    not_running(&output)?;
+    Ok(crate::fsr::fetch(&crate::settings::read(cfg, paths), paths.engine.as_deref(), &paths::game_bin_dir(&output), stop, progress)
+        .err())
+}
+
+/// No game runs from this folder, also none that another launcher started.
+pub fn not_running(output: &Path) -> Result<(), LaunchError> {
     // A game that has just ended, or a scan of the file, can hold it for a moment.
     let until = Instant::now() + Duration::from_secs(2);
-    while in_use(&paths::game_exe(&output)) {
+    while in_use(&paths::game_exe(output)) {
         if Instant::now() > until {
             return Err(LaunchError::Other(if cfg!(windows) {
                 "The game is already running. If it shows no window, end hwaoi.exe in the Task Manager.".into()
@@ -109,8 +116,7 @@ pub fn ready(cfg: &Config, paths: &Paths, copy: Option<&Path>, stop: &AtomicBool
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(crate::fsr::fetch(&crate::settings::read(cfg, paths), paths.engine.as_deref(), &paths::game_bin_dir(&output), stop, progress)
-        .err())
+    Ok(())
 }
 
 pub struct Launched {

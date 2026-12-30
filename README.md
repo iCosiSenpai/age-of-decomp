@@ -75,7 +75,7 @@ RecompLauncher integration.
 | | |
 |---|---|
 | 🧭 **Guided setup** | Pick your `.nup` (it is also found automatically), see every check pass, choose a folder, press *Build*: one progress bar, a list of stages, time left. Stop any time; continuing reuses everything already done. About **7 minutes** on a Core Ultra 7 265K. |
-| 🖥️ **Every setting** | Game resolution (automatic, or 720p–4K), window, screen sync, frame rate, 3D resolution, upscaling with AMD FSR or NVIDIA DLSS, NVIDIA frame generation, edge smoothing, sharpness, picture shape, colour (profiles or brightness/contrast/saturation/gamma), performance overlay, graphics card, language, console mode, volume (up to 300 %), mute in the background, audio buffer, players, controller type, button layout, the buttons the game shows, dead zone, motion, rumble strength/curve/triggers, mouse, and the engine's performance and memory options. |
+| 🖥️ **Every setting** | Game resolution (automatic, or 720p–4K), window, screen sync, frame rate, 3D resolution, upscaling with AMD FSR or NVIDIA DLSS, NVIDIA frame generation, edge smoothing, sharpness, picture shape, colour (profiles or brightness/contrast/saturation/gamma), performance overlay, graphics card, language, console mode, volume (up to 300 %), mute in the background, audio buffer, players, controller type, the buttons the game shows, dead zone, motion, rumble strength/curve/triggers, mouse, and the engine's performance and memory options. |
 | 🎮 **Controllers, natively** | SDL 3 supports Xbox, DualSense / DualSense Edge, DualShock 4, Switch Pro, Joy-Con and GameCube controllers. Switch 2 Pro and Joy-Con 2 work over USB with our SDL build. On Windows, the Switch 2 Pro Controller can also connect over Bluetooth through the included transport. The launcher and the in-game settings menu show each controller's own buttons, and the game's own button pictures follow the controller you use, your bindings and the keyboard. |
 | 🚀 **RecompLauncher ready** | Each release carries `recomplauncher.json`: one-click setup from your `.nup` (the setup checks that it is the supported copy), the settings on the game's page, Big Picture mode, save backups. |
 | 🌐 **English, Italian and Simplified Chinese** | Follows your system; switch any time. |
@@ -132,6 +132,9 @@ window from us.
    folder, such as `C:\Games\AgeOfDecomp`: Windows leaves out files whose whole path is too long.
 2. Run **AgeOfDecomp.exe** and follow *Setup*. Keep your `.nup` where it is: the game reads its resources from it.
 3. Press **Play**. In game: **Esc** settings, **F10** performance overlay, **F11** fullscreen.
+
+*System → Folders* shows where the game, its saves and the launcher's data are and what they take, moves the built game
+to another folder or drive, and has *Portable*, which keeps the launcher's data next to the program.
 
 On Linux: download `AgeOfDecomp-v<version>-Linux-x64.AppImage`, make it executable (`chmod +x`) and run it; the same
 steps follow. A `.tar.xz` of the same folder is there for a PC that does not run AppImages: unpack it and start

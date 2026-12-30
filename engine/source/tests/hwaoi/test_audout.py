@@ -100,6 +100,14 @@ class AudioOutTests(unittest.TestCase):
     def test_no_device_is_taken_that_nobody_wants(self):
         self.run_case("late-unwanted")
 
+    def test_the_lead_follows_what_the_system_takes_at_once(self):   # GitHub #193: PipeWire's block, not SDL's
+        for block in (480, 1024, 2048):
+            with self.subTest(block=block):
+                self.run_case(f"burst-{block}")
+
+    def test_headphones_after_a_receiver_get_the_stereo_mix(self):
+        self.run_case("other-device")
+
 
 if __name__ == "__main__":
     unittest.main()

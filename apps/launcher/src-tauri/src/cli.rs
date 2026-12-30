@@ -141,6 +141,41 @@ fn fetch_frame_gen(args: &[String], paths: &Paths) -> Result<(), String> {
     Ok(())
 }
 
+/// The `progress` lines. RecompLauncher runs this step after every update and knows a check from a build by them: a check
+/// stays on one number, and two different ones between 0 and 1 open its build window (docs/DEVELOPERS.md, "How the
+/// launcher tells a check from a build"). So for a finished game the numbers wait until the engine really works on it.
+struct Progress {
+    finished: bool,
+    working: bool,
+    last: f64,
+}
+
+impl Progress {
+    fn new(finished: bool) -> Self {
+        Progress { finished, working: false, last: -1.0 }
+    }
+
+    fn first(&self) -> &'static str {
+        if self.finished { "progress 0.01 Checking your copy" } else { "progress 0.00 Checking your game file" }
+    }
+
+    fn engine_said(&mut self, line: &str) {
+        self.working |= prepare::is_work(line);
+    }
+
+    fn step(&mut self, fraction: f64, starts: bool, text: &str) -> Option<String> {
+        if self.finished && !self.working || fraction - self.last < 0.005 && !starts {
+            return None;
+        }
+        self.last = fraction;
+        Some(format!("progress {fraction:.3} {text}"))
+    }
+
+    fn done(&self) -> &'static str {
+        if self.finished && !self.working { "progress 1 Already built" } else { "progress 1.000 Ready to play" }
+    }
+}
+
 fn prepare_cmd(args: &[String]) -> i32 {
     let (Some(game), Some(out)) = (arg(args, "--game"), arg(args, "--out")) else { return usage() };
     let jobs = match parse_jobs(args) {
@@ -172,7 +207,9 @@ fn prepare_cmd(args: &[String]) -> i32 {
         eprintln!("{e}");
         return 2;
     }
-    println!("progress 0.00 Checking your game file");
+    let mut progress = Progress::new(prepare::ready_marker(std::path::Path::new(&out)).is_file());
+    println!("{}", progress.first());
+    let _ = std::io::stdout().flush();
     match verify(&game, update.as_deref()) {
         Ok(r) if r.ok => {}
         Ok(r) => {
@@ -208,18 +245,20 @@ fn prepare_cmd(args: &[String]) -> i32 {
     let control = Arc::new(prepare::Control::default());
     let damaged = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let told = damaged.clone();
-    let mut last = -1.0f64;
     let result = prepare::run(&paths, &job, control, move |e| match e.kind {
         "progress" => {
             let f = e.fraction.unwrap_or(0.0);
-            if f - last >= 0.005 || e.stage.is_some() && f == 0.0 {
-                last = f;
-                println!("progress {:.3} {}", f, e.text.unwrap_or_default());
+            if let Some(line) = progress.step(f, e.stage.is_some() && f == 0.0, &e.text.unwrap_or_default()) {
+                println!("{line}");
                 let _ = std::io::stdout().flush();
             }
         }
-        "log" => eprintln!("{}", e.line.unwrap_or_default()),
-        "done" => println!("progress 1.000 Ready to play"),
+        "log" => {
+            let line = e.line.unwrap_or_default();
+            progress.engine_said(&line);
+            eprintln!("{line}");
+        }
+        "done" => println!("{}", progress.done()),
         "error" => told.store(e.code == Some("copy-damaged"), std::sync::atomic::Ordering::SeqCst),
         _ => {}
     });
@@ -253,6 +292,30 @@ fn prepare_cmd(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_of_a_finished_game_stays_on_one_number() {
+        // The headers the engine prints on a finished build, then what it prints when an update brought a new engine.
+        let headers = ["[1/6] Checking the bundle and your copy...", "[2/6] Code modules", "[5/6] Compiling and linking..."];
+        let mut check = Progress::new(true);
+        assert_eq!(check.first(), "progress 0.01 Checking your copy");
+        for (i, line) in headers.iter().enumerate() {
+            assert_eq!(check.step(i as f64 * 0.2, i == 0, "Compiling"), None);
+            check.engine_said(line);
+        }
+        assert_eq!(check.done(), "progress 1 Already built");
+        let mut build = Progress::new(true);
+        for line in ["[5/6] Compiling and linking...", "ninja: no work to do.", "[1/7] CC runtime/loader.c"] {
+            build.engine_said(line);
+        }
+        assert_eq!(build.step(0.4, false, "Compiling").as_deref(), Some("progress 0.400 Compiling"));
+        assert_eq!(build.step(0.402, false, "Compiling"), None);
+        assert_eq!(build.done(), "progress 1.000 Ready to play");
+        let mut first = Progress::new(false);
+        assert_eq!(first.first(), "progress 0.00 Checking your game file");
+        assert_eq!(first.step(0.0, true, "Checking").as_deref(), Some("progress 0.000 Checking"));
+        assert_eq!(first.done(), "progress 1.000 Ready to play");
+    }
 
     #[test]
     fn nvidias_file_is_fetched_only_with_the_licence_accepted() {

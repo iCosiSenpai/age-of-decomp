@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tr } from '../i18n.svelte';
   import { app } from '../state.svelte';
-  import { api } from '../api';
   import Glyph from './Glyph.svelte';
   import DiscordButton from './DiscordButton.svelte';
 
@@ -26,9 +25,9 @@
   <!-- Who makes it and where to find the project: GitHub, Discord and the Sponsor button's page (lib.rs LINKS). -->
   <div class="credits">
     <span class="by">Age of Decomp · iCosiSenpai</span>
-    <button class="link" onclick={() => api.openLink('github')}>GitHub</button>
+    <button class="link" onclick={() => app.openLink('github')}>GitHub</button>
     <DiscordButton small title={tr("Join Senpai's Clubroom on Discord")} />
-    <button class="link" onclick={() => api.openLink('sponsor')}>{tr('Support the project')}</button>
+    <button class="link" onclick={() => app.openLink('sponsor')}>{tr('Support the project')}</button>
   </div>
   <div class="right">
     <span><Glyph button="dpad" family={app.hintPad} /> {tr('Move')}</span>

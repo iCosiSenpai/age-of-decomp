@@ -269,6 +269,17 @@ fn sub_progress(stage: u32, line: &str) -> Option<f64> {
     }
 }
 
+/// The file that says a game folder is built for this version (RecompLauncher's done marker).
+pub fn ready_marker(output: &Path) -> PathBuf {
+    output.join(format!("aod-ready-v{}.json", crate::config::prepare_version()))
+}
+
+/// Whether a line of the engine's output is one of work it does (a chunk translated, a file compiled or linked), not of
+/// what it finds in place.
+pub fn is_work(line: &str) -> bool {
+    stage_of(line).is_none() && (sub_progress(5, line).is_some() || sub_progress(6, line).is_some())
+}
+
 fn overall(stage: u32, sub: f64) -> f64 {
     let i = (stage.clamp(1, 7) - 1) as usize;
     let before: f64 = WEIGHTS[..i].iter().sum();
@@ -607,8 +618,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
     if !job.nup.is_file() {
         return Err(format!("Game file not found: {}", job.nup.display()));
     }
-    let version = crate::config::prepare_version();
-    let marker = job.output.join(format!("aod-ready-v{version}.json"));
+    let marker = ready_marker(&job.output);
     let was = fs::read(&marker).ok();
     let finished = match fs::remove_file(&marker) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -816,7 +826,7 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
         }
         crate::settings::merge_pending(&cfg, paths)?;
         let part = marker.with_extension(format!("{}.part", std::process::id()));
-        let result = serde_json::json!({ "prepare_version": version, "compiler_version": crate::VERSION, "built": paths::stamp() });
+        let result = serde_json::json!({ "prepare_version": crate::config::prepare_version(), "compiler_version": crate::VERSION, "built": paths::stamp() });
         fs::write(&part, result.to_string()).and_then(|_| fs::rename(part, &marker)).map_err(|e| e.to_string())?;
         let mut e = Event::new("done");
         e.fraction = Some(1.0);

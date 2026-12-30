@@ -63,6 +63,11 @@ pub fn standalone_data_dir() -> PathBuf {
     platform_data_dir().join("AgeOfDecomp")
 }
 
+/// RecompLauncher started this program: it installs, moves and updates its games itself, and names their data folder.
+pub fn under_recomplauncher() -> bool {
+    std::env::var_os("RECOMPLAUNCHER").is_some() || std::env::var_os("RECOMPLAUNCHER_DATA").is_some_and(|d| !d.is_empty())
+}
+
 fn platform_data_dir() -> PathBuf {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))

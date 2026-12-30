@@ -86,6 +86,8 @@ export interface UiPrefs {
 export interface DlssStatus {
   ready: boolean;
   fg_ready: boolean;
+  /** The game uses DLSS and frame generation on this system: only on Windows. */
+  supported: boolean;
   rtx: boolean;
   /** One of this PC's cards is of a series frame generation runs on (RTX 40 and later). */
   fg_card: boolean;
@@ -99,7 +101,31 @@ export type NvidiaFile = 'dlss' | 'fg';
 export interface UpdateInfo {
   current: string;
   latest: string | null;
+  /** `latest` is newer than this version. */
+  newer: boolean;
+  /** ... and this launcher can install it. */
   available: boolean;
+}
+
+export interface Folder {
+  path: string;
+  bytes: number | null; // null: there is no such folder yet
+}
+
+/** The System page's folders (src-tauri/src/folders.rs). */
+export interface Folders {
+  game: Folder;
+  saves: Folder;
+  data: Folder;
+  /** null: something else says where the launcher's data is (RecompLauncher). */
+  portable: { on: boolean; possible: boolean } | null;
+}
+
+/** What moving the game to `to` takes. */
+export interface MovePlan {
+  to: string;
+  copy: boolean; // another drive: every file is copied
+  bytes: number;
 }
 
 export interface LauncherState {
@@ -110,6 +136,10 @@ export interface LauncherState {
   ui: UiPrefs;
   system_locale: { language: string; country: string };
   recomplauncher: boolean;
+  /** This PC is a Steam Deck, and what the game takes there, or with Device profile on Steam Deck, for a setting that is
+   *  not set (settings.rs DECK). */
+  steam_deck: boolean;
+  deck_defaults: SettingValues;
   diagnostics_available: boolean;
   diagnostics: boolean | null;
   /** A screen of this PC shows HDR now; null when the system does not say (system.rs hdr_screen). */

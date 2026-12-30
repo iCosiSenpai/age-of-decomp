@@ -607,6 +607,70 @@ static void test_late_unwanted(void) {
     kern_handle_close(h); clean();
 }
 
+/* PipeWire's block is the system's own: SDL's 480-frame buffers go until it is full, two or three together (GitHub
+ * #193). The game's thread is held up for 25 ms twice a second, as on a busy PC. Before the lead followed what is taken
+ * at once, 1200 frames of lead ran dry at a block of 1024. */
+static void test_burst(int block) {
+    audio_mode = "sdl"; device_period = 480;
+    uint32_t h = open_out(3, 48000, 2); IpcSession *s = session(h); AudioOut *o = s->state;
+    unsigned char *p = samples(4096); unsigned keep = nranges, dry = 0;
+    uint64_t tag = 1, got[8], due = 0, taken = 0;
+    for (; tag <= 4; tag++) append(s, tag, p, 4096, 960, 0);
+    (void)command(s, 1);
+    for (unsigned ms = 0; ms < 12000; ms++, nranges = keep) {
+        if (ms % 500 >= 25) {
+            (void)released(s, got, sizeof got, 1);
+            while (o->npending + o->nreleased < 4) append(s, tag++, p, 4096, 960, 0);
+        }
+        while (due * 1000 <= (uint64_t)ms * 48000) due += (unsigned)block;
+        while (taken + (unsigned)block < due) {   /* the block that starts now */
+            if (o->stream->queued < 480 * 4) { if (ms > 2000) dry++; o->stream->queued = 0; }
+            else o->stream->queued -= 480 * 4;
+            taken += 480;
+        }
+        advance(o, 1000000);
+    }
+    TASSERT(dry == 0);
+    TASSERT(o->lead == (block > 480 ? (2u * (unsigned)((block + 479) / 480 * 480) + 240) * 4 : (2 * 480 + 240) * 4));
+    /* A smaller block again: the lead comes back down within two windows. One late tick (the PC stood still for 50 ms)
+     * and one large block raise nothing. */
+    for (unsigned ms = 0; ms < 12000; ms++, nranges = keep) {
+        (void)released(s, got, sizeof got, 1);
+        while (o->npending + o->nreleased < 4) append(s, tag++, p, 4096, 960, 0);
+        if (ms % 10 == 0 && o->stream->queued >= 480 * 4) o->stream->queued -= 480 * 4;
+        if (ms % 3000 == 2999) { o->stream->queued -= o->stream->queued > 5760 ? 5760 : 0; advance(o, 50000000); }
+        advance(o, 1000000);
+    }
+    TASSERT(o->lead == (2 * 480 + 240) * 4);
+    kern_handle_close(h); _aligned_free(p); clean();
+}
+
+/* AUDIO_CHANNELS=auto: the game starts on a 5.1 receiver and the player changes to headphones. SDL follows by itself and
+ * would mix the six channels down at a third of the loudness: the stream is opened again with the game's own mix, and
+ * what was already played is not played again. A device whose answer changes all the time is not chased for ever. */
+static void test_other_device(void) {
+    audio_mode = "sdl"; device_period = 480; device_channels = 6;
+    uint32_t h = open_out(3, 48000, 6); IpcSession *s = session(h); AudioOut *o = s->state;
+    TASSERT(o->sdl_channels == 6 && opens == 1);
+    unsigned char *p = samples(16384);
+    for (uint64_t tag = 1; tag <= 8; tag++) append(s, tag, p, 16384, 480 * 12, 0);
+    (void)command(s, 1);
+    clock_ns += 1000000; out_step(o);
+    o->stream->queued -= 720 * 12;   /* the first buffer and half of the second are played */
+    clock_ns += 1000000; out_step(o);
+    TASSERT(o->played == 720 && o->npending == 4 && o->pending[0].tag == 5);
+    device_channels = 2; clock_ns += UINT64_C(3000000000); out_step(o);
+    TASSERT(opens == 2 && streams == 1 && o->sdl_channels == 2 && o->stream->spec.channels == 2 && !o->stream->paused);
+    TASSERT(o->stream->queued == 4 * 480 * 4 && o->submitted == 4 * 480 * 12 && o->consumed == 0);
+    o->stream->queued = 0; clock_ns += 1000000; out_step(o);
+    TASSERT(o->npending == 0 && o->played == 720 + 4 * 480);
+    clock_ns += UINT64_C(3000000000); out_step(o); TASSERT(opens == 2);   /* the same device: left alone */
+    for (int i = 0; i < 40; i++) { device_channels = i & 1 ? 2 : 6; clock_ns += UINT64_C(3000000000); out_step(o); }
+    TASSERT(opens == 1 + 8 && streams == 1);
+    audio_channels = "stereo"; device_channels = 2; kern_handle_close(h); audio_channels = "auto";
+    _aligned_free(p); clean();
+}
+
 int main(int argc, char **argv) {
     TASSERT(argc == 2);
     if (!strcmp(argv[1], "manager")) test_manager();
@@ -626,6 +690,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "late-stereo")) test_late(2);
     else if (!strcmp(argv[1], "late-surround")) test_late(6);
     else if (!strcmp(argv[1], "late-unwanted")) test_late_unwanted();
+    else if (!strcmp(argv[1], "burst-480")) test_burst(480);
+    else if (!strcmp(argv[1], "burst-1024")) test_burst(1024);
+    else if (!strcmp(argv[1], "burst-2048")) test_burst(2048);
+    else if (!strcmp(argv[1], "other-device")) test_other_device();
     else TASSERT(0);
     puts("audout fixture check passed");
     return 0;

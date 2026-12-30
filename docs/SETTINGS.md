@@ -58,6 +58,8 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `cheat_rupees` | Infinite rupees — A cheat: buying and other costs leave your rupees as they are, and the rupees you earn are still added. Off is the game as it is. | `0` off, `1` on | `0` | yes |
 | `cheat_health` | Infinite health — A cheat: the characters of your team never lose health in battle. Enemies and every other unit are as they were. Off is the game as it is. | `0` off, `1` on | `0` | yes |
 | `cheat_battery` | Infinite battery — A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is. | `0` off, `1` on | `0` | yes |
+| `cheat_materials` | More materials — A cheat: every material you get, in battle, as a reward or in a shop, counts this many times, up to the most the game lets you carry. Off is the game as it is. | `0` Off, `2` 2 times, `5` 5 times, `10` 10 times | `0` | yes |
+| `cheat_exp` | More experience — A cheat: the experience your characters get in battle counts this many times. Off is the game as it is. | `0` Off, `2` 2 times, `5` 5 times, `10` 10 times | `0` | yes |
 
 ## Audio
 

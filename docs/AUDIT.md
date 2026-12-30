@@ -571,3 +571,27 @@ unless a row says otherwise.
 | A-219 | At a limit of 60 every update of the game is one tick, also when the processor manages fewer than 60 a second: slow motion on a Steam Deck (GitHub #155) | High | Fixed: updates of 1 to 2 ticks while fewer than 60 pictures a second come (`frame_rate.c rate_seen`), `test_hwaoi_rate.py` |
 | A-220 | A third reviewer read the memory, drawing and presentation changes: a write-back chunk refused again before the collection ended the game, a page whose bind was refused put zeros into the game's memory, an upload that waited for ever with two submissions on their way, a pipeline refused with memory to spare gave the whole mirror back, a texture's sampler kept an old bias | High | Fixed, each with a test |
 | A-221 | FSR 3 tears what moves by itself (enemies, characters, name labels) while the camera stands still, with one player too: the game has no motion vectors for it and FSR kept the old colours | Medium | Fixed: FSR 3 gets its two masks for characters, and names go past it (`temporal_reactive.comp`, `TEMPORAL_REACTIVE=0` is the old way); FSR 4 and DLSS are untouched. Not run on a Radeon |
+
+## Eleventh audit (2026-12-30 and 31, after 0.4.8)
+
+Asked for with a review of Discord, the issues and the reports. Four agents read the runtime without graphics, the graphics
+side, the compiler with the build tools and CI, and the launcher with the documents, on a snapshot of v0.4.8; two others
+fixed the launcher's and the build's findings, each fix with a test that fails without it. Fixed for 0.4.9 unless a row says
+otherwise.
+
+| Id | Finding | Severity | State |
+|---|---|---|---|
+| A-222 | The sound's lead was two of the periods SDL asked for, but under PipeWire the system takes its own block at once, 960 to 1440 frames of a lead of 1200: 15 ms were left for the game, 5 ms at a block of 2048 (GitHub #193) | Medium | Fixed: the lead follows what is taken (`audout.c out_watch`). `test_audout.py`; the real file against a real PipeWire: 83 breaks in 13 s before at a block of 2048 with a game held up for 25 ms twice a second, none now. No headset was tried |
+| A-223 | With `AUDIO_CHANNELS=auto` the choice between six channels and the game's own stereo mix was made once: a 5.1 receiver, then headphones, played at a third of the loudness | Low | Fixed: asked again every 3 s, the stream opened again (`test_audout.py`). No device was changed for real |
+| A-224 | The story's films were pulled apart over the whole width of a 21:9 or 32:9 picture (GitHub #194, and a player on RecompLauncher with a 21:9 screen): the game copies them over its scene target with one draw. ui-canvas-notes.md said they were pillarboxed, which only the title's and the opening's are | Medium | Fixed: `vk_exec_draw.c film_draw`, `film_fit.h`, `test_film_fit.py`; seen at 5120x1440 |
+| A-225 | `rs_list` left buffer textures out of what a draw's descriptors depend on: a draw that differed only in one kept the buffer of the draw before | Medium | Fixed: `test_texel_buffer_binds.py`. Not seen in the game |
+| A-226 | A cached view of a buffer texture was known by its VkBuffer handle, which a new pool's buffer can get | Low | Fixed: the pool generation counts too, same test |
+| A-227 | `assume_focus` and `movie_smooth` took `on`, `true` and `yes` for off (A-189 left them out) | Low | Fixed: `cfg_bool` |
+| A-228 | A generated chunk that a power cut left as zeros, with its size and time, was never made again and then recorded as good (new in 0.4.8's chunk cache) | Medium | Fixed: before the generator runs, files that differ from the record go; games 0.4.8 set up are looked at once. `test_gen_chunk_cache.py` |
+| A-229 | An object left as zeros by a power cut during the compile was recorded as good, and every link failed | Medium | Fixed: an object without a record must begin as one. `test_build_speed.py` |
+| A-230 | A hash record that could not be written (a virus scanner, a full disk) made a finished setup fail, or hid why another step had | Medium | Fixed: `test_compiler_cache.py` |
+| A-231 | A trap posted as a quote ("> irm ... \| iex") was not hidden | Low | Fixed: a quoted line is left out only when somebody else wrote it before. `triage.test.js` |
+| A-232 | Nine findings in the launcher: the folder with the save forgotten after choosing others, a failed build's reason lost on another page, no word of a new version on Linux, the game folder changed by a refused Build, wrong defaults shown on a Steam Deck, `HWAOI_` lines in hwaoi.ini shown as settings, an RTX card on Linux told it was the wrong card, links that failed silently, three texts that were no longer true | Medium to low | Fixed: tests in `src-tauri` and `scripts/check-state.mjs` |
+| A-233 | A finished game's check printed six numbers between 0 and 1, which RecompLauncher's guide takes for a build and answers with its build window after every update | Low | Fixed: one number until the engine really works, then "Already built" (`cli.rs Progress`) |
+| A-234 | Unchanged files of a save are hard links to the save before, so a file pasted over the save would change the backups too | — | Not a defect here: this game's save is one file, written anew at every save |
+| A-235 | A-159 (b) again: a small range a shader may write goes back to the game's memory whole, over what the processor wrote meanwhile. The likeliest reason for GitHub #195 (the red glow on Ganondorf flickers on an RX 6750 XT), not proven | — | Open |

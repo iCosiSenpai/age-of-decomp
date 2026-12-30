@@ -83,6 +83,8 @@ pub struct Status {
     pub ready: bool,
     /// `<data>/ngx/nvngx_dlssg.dll` is there (frame generation).
     pub fg_ready: bool,
+    /// The game uses DLSS and frame generation on this system: only on Windows, whatever card is in the PC.
+    pub supported: bool,
     /// An NVIDIA RTX card is in this PC (DLSS runs only there).
     pub rtx: bool,
     /// One of them is of a series frame generation runs on (RTX 40 and later).
@@ -122,8 +124,9 @@ pub fn status(paths: &Paths, gpus: &[crate::system::Gpu]) -> Status {
     Status {
         ready: cfg!(windows) && file(paths, Kind::Dlss).is_file(),
         fg_ready: cfg!(windows) && file(paths, Kind::FrameGen).is_file(),
-        rtx: cfg!(windows) && gpus.iter().any(|g| rtx(&g.vendor, &g.name)),
-        fg_card: cfg!(windows) && gpus.iter().any(|g| fg_card(&g.vendor, &g.name)),
+        supported: cfg!(windows),
+        rtx: gpus.iter().any(|g| rtx(&g.vendor, &g.name)),
+        fg_card: gpus.iter().any(|g| fg_card(&g.vendor, &g.name)),
         version: VERSION,
         license_url: LICENSE_URL,
     }
@@ -401,6 +404,23 @@ mod tests {
         assert!(pick(&paths, Kind::Dlss, &other).is_err());
         assert!(pick(&paths, Kind::FrameGen, &source).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Linux an RTX 4090 was told that it needs an RTX 40 or 50 card.
+    #[test]
+    fn the_system_and_the_card_are_told_apart() {
+        let dir = temp("supported");
+        let paths = Paths { exe_dir: dir.clone(), data: dir.join("data"), engine: None };
+        let card = |name: &str| crate::system::Gpu {
+            index: 0, name: name.into(), label: name.into(), vendor: "NVIDIA".into(), vram_gb: 24.0, discrete: true, rank: 3, missing: None,
+        };
+        let of = |name: &str| {
+            let s = status(&paths, &[card(name)]);
+            (s.supported, s.rtx, s.fg_card)
+        };
+        assert_eq!(of("NVIDIA GeForce RTX 4090"), (cfg!(windows), true, true));
+        assert_eq!(of("NVIDIA GeForce RTX 3080"), (cfg!(windows), true, false));
+        assert_eq!(of("NVIDIA GeForce GTX 1660"), (cfg!(windows), false, false));
     }
 
     /// Elsewhere than on Windows a picked file is refused at once (DLSS runs only there), before any check.

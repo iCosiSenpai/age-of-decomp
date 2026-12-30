@@ -33,9 +33,14 @@ pub struct Config {
 }
 
 impl Config {
-    /// The game folder becomes `output`; the one it replaces is remembered.
+    /// The game folder becomes `output`. The one it replaces is remembered when it has a save, or when none is
+    /// remembered yet: a folder that never held a game would otherwise take the place of the one with the player's save,
+    /// and the game would start from its beginning.
     pub fn set_output(&mut self, output: String) {
-        if let Some(old) = self.output.take().filter(|old| !old.is_empty() && *old != output) {
+        if let Some(old) = self.output.take().filter(|old| !old.is_empty() && *old != output)
+            && (self.previous_output.as_deref().is_none_or(str::is_empty)
+                || crate::saves::has_save(&paths::saves_dir(Path::new(&old))))
+        {
             self.previous_output = Some(old);
         }
         self.output = Some(output);
@@ -229,6 +234,34 @@ mod tests {
         assert!(bad[0].file_name().unwrap().to_string_lossy().starts_with("launcher.json.bad-"));
         assert_eq!(std::fs::read(&bad[0]).unwrap(), b"{invalid");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Build pressed for a folder that never got a game, then for a third one: the first folder's save was forgotten.
+    #[test]
+    fn a_folder_without_a_save_does_not_replace_the_remembered_one() {
+        let root = std::env::temp_dir().join(format!("aod-config-previous-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let save = |name: &str| {
+            let account = paths::saves_dir(&root.join(name)).join("save").join("01ffeeddccbbaa998877665544332211");
+            std::fs::create_dir_all(&account).unwrap();
+            std::fs::write(account.join("DATA.BIN"), "progress").unwrap();
+        };
+        save("played");
+        let mut cfg = Config { output: Some(folder("played")), ..Config::default() };
+        cfg.set_output(folder("empty"));
+        assert_eq!(cfg.previous_output, Some(folder("played")));
+        cfg.set_output(folder("third"));
+        assert_eq!((cfg.output.clone(), cfg.previous_output.clone()), (Some(folder("third")), Some(folder("played"))));
+        assert_eq!(crate::saves::earlier_profiles(&cfg, &root.join("third"))[0], paths::saves_dir(&root.join("played")));
+        save("third");
+        cfg.set_output(folder("fourth"));
+        assert_eq!(cfg.previous_output, Some(folder("third")), "the newest folder with a save");
+        // The first folder is remembered with or without one: nothing better is known.
+        let mut first = Config { output: Some(folder("empty")), ..Config::default() };
+        first.set_output(folder("third"));
+        assert_eq!(first.previous_output, Some(folder("empty")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

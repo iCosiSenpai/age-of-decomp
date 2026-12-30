@@ -162,6 +162,7 @@ Checked on 2026-11-26 (RTX 5070 Ti, a copy of a save each run, 23 runs, no fatal
 - The HUD (hearts, gauges, portraits, the combo list, the button hints) stays in the 16:9 middle, unstretched; it is not
   moved to the screen's corners. Markers stay on their units (the captain's name, bar and arrow, the lock-on ring).
 - Movies are pillarboxed, not stretched (the title background is a 1920x1080 VP9 movie; the new game's opening).
+  The story's films, which the game copies over its scene, were not until 0.4.9 (`film_fit.h`, GitHub #194).
 - Menus (Plus, Options, Gallery cards, the Music list): the 16:9 middle is the 1080p picture (mean difference 0.3-2.4)
   and the text is clean; the side strips show what is behind (black, or the map). Cosmetic: Raul's card art and the
   description frame reach into the side strip, the battle pause is pillarboxed, the preparation screen's cream bands

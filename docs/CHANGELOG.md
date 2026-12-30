@@ -7,6 +7,57 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.9 (unreleased)
+
+### Picture
+- On a screen wider than 16:9 the story's films keep their shape: they are shown in the middle, with black at both sides,
+  instead of pulled apart over the whole width. Thanks to tsupin (#194), who reported it with a picture at 7680x2160, and
+  to a player on RecompLauncher (2026-12-27), who saw it at 21:9.
+- A draw that differed from the one before it only in a buffer of numbers it reads could get the buffer of the draw
+  before. Found while looking for the flickering of the red glow in the last battle that ApArtGirlBrock reported (#195);
+  that report stays open, because I could not show that this was its cause.
+
+### Sound
+- On Linux with PipeWire the sound no longer breaks off when the system takes it in larger blocks than the game asks for,
+  as with many USB and wireless headsets. The game now sees how much is taken at once and keeps that much ready. I tried
+  it with a real PipeWire, though not with a headset: with a busy processor and the system's largest usual block the sound
+  broke off 83 times in 13 seconds before, and not once now. Thanks to Ssk372 (#193), whose measurements led there.
+- Changing from a 5.1 receiver to headphones while the game runs no longer makes the game play at a third of its loudness
+  until the next start.
+
+### Cheats
+- Two new ones on the launcher's Game page: *More materials* and *More experience*, each 2, 5 or 10 times what you get.
+  Both are off by default. Thanks to RArasyah (#189), to MyMourningPP on Discord and to a player on RecompLauncher
+  (2026-12-13), who asked for them.
+
+### Launcher
+- System has a *Folders* card: where the game, its saves and the launcher's data are, how much space they take, and a
+  button to open each. *Move the game…* takes the built game, with its saves, settings and mods, to another folder or
+  drive; the old folder goes only when the copy is complete. The next setup after a move compiles the game's code once
+  more. Thanks to Peachyboowu and Sinukwan (#188) and to Jay (TheBlueJay74) on Discord, who asked for it. RecompLauncher
+  has its own way to move a game, so the button is not shown there.
+- A new *Portable* switch in System: the launcher keeps its settings, logs and NVIDIA's files next to the program. Thanks
+  to fuhuan416 (#191), who asked for it.
+- Choosing another game folder several times no longer makes the launcher forget the one with your save, and pressing Build
+  while the game runs, or during an update or a build, no longer changes the game folder.
+- When a build fails or is stopped while you are on another page, Setup now opens on the reason.
+- On Linux the launcher tells you when a new version is out and opens its download page. Under RecompLauncher it says that
+  RecompLauncher installs the updates.
+- On a Steam Deck, or with *Device profile* on Steam Deck, the settings pages show the values the game really uses there.
+- On Linux an RTX card is no longer told that it is the wrong card for DLSS: the page says that DLSS is only used on
+  Windows, and *Screen sync* stays available.
+- A link that cannot be opened now says why.
+
+### Setup
+- A file that a power cut damaged while the game was being built is now found and made again. Before, every later setup
+  failed until the game folder was deleted.
+- A virus scanner that holds one of the setup's notes no longer makes a finished setup fail, and with a full disk the
+  setup says so instead of showing another error.
+
+### RecompLauncher
+- After an update that changes nothing in the game, RecompLauncher no longer takes the check of the finished game for a
+  build.
+
 ## 0.4.8 (2026-12-26)
 
 ### Launcher

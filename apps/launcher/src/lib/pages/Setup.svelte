@@ -13,8 +13,9 @@
   let STEPS = $derived([tr('Welcome'), tr('Game file'), tr('Checks'), tr('Location'), tr('Build'), tr('Done')]);
   const NEW_GAME_GB = 25;   // a first setup, with room to play; what a folder needs at least comes with its free space
 
-  // A finished build opens on the last step; one whose game file is no longer where it was opens on the file step.
-  let step = $state(app.prepare.running ? 4 : app.launcher?.game.status !== 'complete' ? 0 : app.launcher.game.nup_present ? 5 : 1);
+  // A build that failed or was stopped while the player was on another page opens on its step, which says why. A finished
+  // one opens on the last step; one whose game file is no longer where it was opens on the file step.
+  let step = $state(app.prepare.running || app.prepare.result === 'error' || app.prepare.result === 'cancelled' ? 4 : app.launcher?.game.status !== 'complete' ? 0 : app.launcher.game.nup_present ? 5 : 1);
   let nup = $state<string | null>(app.launcher?.game.nup ?? null);
   let stale = $derived(app.launcher?.game.status === 'stale');
   // The game is built and plays, by another engine than this version's: the last step offers the rebuild.
@@ -349,7 +350,7 @@
           <button class="btn danger" onclick={() => api.cancelPrepare()}>{tr('Stop')}</button>
         {:else}
           <button class="btn ghost" onclick={() => (step = 3)}><Icon name="back" size={18} /> {tr('Back')}</button>
-          <button class="btn primary" data-autofocus onclick={startBuild}><Icon name="refresh" size={18} /> {savesWait ? tr('Put the saves back') : tr('Continue the build')}</button>
+          <button class="btn primary" data-autofocus disabled={!nup} onclick={startBuild}><Icon name="refresh" size={18} /> {savesWait ? tr('Put the saves back') : tr('Continue the build')}</button>
         {/if}
       </div>
     {:else}

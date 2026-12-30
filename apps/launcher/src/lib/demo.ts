@@ -5,8 +5,10 @@ import { PREPARE_STAGES } from './api';
 import type {
   DiskInfo,
   DlssStatus,
+  Folders,
   GameEnd,
   LauncherState,
+  MovePlan,
   NupReport,
   Pad,
   PadState,
@@ -49,7 +51,9 @@ const demoState: LauncherState = {
   },
   ui: { language: (params.get('lang') as UiLanguage | null) ?? 'auto', close_on_play: false, check_updates: true, jobs: 0 },
   system_locale: { language: 'it', country: 'IT' },
-  recomplauncher: false,
+  recomplauncher: params.has('rl'),   // ?rl: opened by RecompLauncher
+  steam_deck: params.has('deck'),   // ?deck: on a Steam Deck
+  deck_defaults: { fullscreen: '1', window_size: '1280x800', output_res: '1280x720', render_scale: 'game', vk_present: 'fifo' },
   diagnostics_available: false,
   diagnostics: null,
   hdr_screen: params.get('hdr') !== '0',   // ?hdr=0: a PC with no HDR screen turned on
@@ -107,7 +111,8 @@ const demoPads: Pad[] = [
 ];
 
 export async function demo(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  if (cmd === 'check_updates') return { current: '0.4.2', latest: params.has('update') ? 'v0.4.3' : 'v0.4.2', available: params.has('update') };
+  if (cmd === 'check_updates') return { current: '0.4.2', latest: params.has('rl') ? null : params.has('update') ? 'v0.4.3' : 'v0.4.2',
+    newer: params.has('update') && !params.has('rl'), available: params.has('update') && !params.has('rl') && params.get('update') !== 'linux' };   // ?update=linux: it is not installed from here
   if (cmd === 'install_update') throw new Error('Update installation is available in the desktop compiler.');
   await new Promise((r) => setTimeout(r, 120));
   switch (cmd) {
@@ -206,8 +211,30 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
       if (args?.kind === 'fg') demoDlss.fg_ready = true;
       else demoDlss.ready = true;
       return { ...demoDlss };
-    case 'dlss_license':
     case 'open_link':
+      if (params.has('nolink')) throw new Error('xdg-open: No such file or directory (os error 2)');   // ?nolink: no browser
+      return;
+    case 'folders':
+      await new Promise((r) => setTimeout(r, 600));
+      return structuredClone(demoFolders());
+    case 'move_plan': {
+      // ?move=same: on the same drive; ?move=full: too little room; ?move=fail: the copy stops half way
+      if (params.get('move') === 'full') throw 'The game needs 21.4 GB on that drive, and only 9.8 GB are free there';
+      return { to: String(args?.to), copy: params.get('move') !== 'same', bytes: 21.1 * 2 ** 30 } satisfies MovePlan;
+    }
+    case 'move_game':
+      demoStopped = false;
+      for (let i = 0; i <= 100 && params.get('move') !== 'same'; i++) {
+        await new Promise((r) => setTimeout(r, 60));
+        demoListeners['move-progress']?.(i / 100);
+        if (demoStopped) throw 'cancelled';
+        if (i === 40 && params.get('move') === 'fail') throw 'The game could not be copied to that folder (There is not enough space on the disk. (os error 112)). It is still in its old one and plays from there.';
+      }
+      const old = demoState.game.output;
+      demoState.game.output = String(args?.to);
+      return params.get('move') === 'left' ? old : null;   // ?move=left: something keeps the old folder
+    case 'set_portable':
+      demoPortable = !!args?.on;
       return;
     default:
       return null;
@@ -215,11 +242,24 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
 }
 
 let demoCancelled = false;
+// ?portable=no: the program's folder cannot be written to
+let demoPortable = false;
+function demoFolders(): Folders {
+  const { output, status } = demoState.game;
+  const built = status !== 'none';
+  return {
+    game: { path: output, bytes: built ? 21.1 * 2 ** 30 : null },
+    saves: { path: `${output}\\work\\saves\\hwaoi196608`, bytes: built ? 38.4 * 2 ** 20 : null },
+    data: { path: demoPortable ? 'C:\\Games\\AgeOfDecomp\\data' : demoState.data_dir, bytes: 61 * 2 ** 20 },
+    portable: demoState.recomplauncher ? null : { on: demoPortable, possible: params.get('portable') !== 'no' },
+  };
+}
 // `?dlss=none` previews a PC without an RTX card, `?dlss=old` one whose RTX card is too old for frame generation,
 // `?dlss=ready` one with the files already there.
 const demoDlss: DlssStatus = {
   ready: params.get('dlss') === 'ready',
   fg_ready: params.get('dlss') === 'ready',
+  supported: params.get('dlss') !== 'linux',   // ?dlss=linux
   rtx: params.get('dlss') !== 'none',
   fg_card: params.get('dlss') !== 'none' && params.get('dlss') !== 'old',
   version: '310.9.16',

@@ -351,6 +351,28 @@
       "help": "A cheat: placing a Zonai device leaves the battery as it is. Off is the game as it is."
     },
     {
+      "key": "cheat_materials", "section": "cheats", "group": "game", "kind": "choice", "restart": true,
+      "label": "More materials", "default": "0",
+      "help": "A cheat: every material you get, in battle, as a reward or in a shop, counts this many times, up to the most the game lets you carry. Off is the game as it is.",
+      "choices": [
+        { "value": "0", "label": "Off" },
+        { "value": "2", "label": "2 times" },
+        { "value": "5", "label": "5 times" },
+        { "value": "10", "label": "10 times" }
+      ]
+    },
+    {
+      "key": "cheat_exp", "section": "cheats", "group": "game", "kind": "choice", "restart": true,
+      "label": "More experience", "default": "0",
+      "help": "A cheat: the experience your characters get in battle counts this many times. Off is the game as it is.",
+      "choices": [
+        { "value": "0", "label": "Off" },
+        { "value": "2", "label": "2 times" },
+        { "value": "5", "label": "5 times" },
+        { "value": "10", "label": "10 times" }
+      ]
+    },
+    {
       "key": "volume", "section": "audio", "group": "audio", "kind": "slider",
       "label": "Master volume", "default": "100", "min": 0, "max": 300, "step": 5, "format": "%.0f", "unit": "%",
       "help": "Above 100 % boosts quiet speakers."
