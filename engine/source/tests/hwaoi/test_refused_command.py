@@ -323,6 +323,7 @@ static DescSlot *descriptor_slot(const dpool_ref *pool, int id, uint32_t limit, 
 static Tex *slot_resolve(TexSlot *s, view_t *v, int *hv) {(void)s;memset(v,0,sizeof *v);*hv=0;return &tex;}
 static Tex *entry_of(const tex_t *t) {(void)t;return &tex;}
 static int prompts_stale(const Tex *e) {(void)e;return 0;}
+static int upload_rows(Tex *e,uint32_t since) {(void)e;(void)since;return 0;}   // what it does when it cannot: the whole upload
 static uint32_t page_gen = 5, gen_now = 5;   // the storage was written at page_gen
 int vk_mem_changed(uint64_t a, uint64_t n, uint32_t since, uint32_t *now) {(void)a;(void)n;*now=++gen_now;return page_gen>since;}
 int vk_mem_changed_snap(uint64_t a, uint64_t n, uint32_t since, uint32_t ep, uint32_t *now) {(void)a;(void)n;(void)ep;*now=gen_now;return page_gen>since;}
