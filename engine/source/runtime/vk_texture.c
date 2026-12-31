@@ -27,6 +27,7 @@
 #include "nvn_rgba8_compare.h"
 #include "nvn_tex.h"
 #include "tex.h"
+#include "tex_rows.h"
 #include "vk.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
@@ -824,6 +825,48 @@ static int make_fresh(Tex *e) {
     return ch || prompts_stale(e) ? upload(e) : 1;   // 1 written, -1 not tracked: both upload again
 }
 
+// The rows of a large texture that were written since generation `since`, and nothing else of it (tex_rows.h): the game's
+// text texture is written a little in every frame, and whole it was 6.25 MiB a frame. 0: upload it whole.
+static uint64_t n_rows_up, rows_bytes;
+static int upload_rows(Tex *e, uint32_t since) {
+    enum { SPANS = 24, LEAST = 256 << 10 };
+    const nvn_texdesc *d = &e->t.d;
+    TexRowGeom g;
+    TexSpan span[SPANS];
+    TexRows row[SPANS];
+    VkBufferImageCopy rg[SPANS];
+    if (!since || e->owed || e->prompts || !e->t.mem || e->t.L.size < LEAST || e->pub.levels != 1 || e->pub.layers != 1 ||
+        e->pub.type != VK_IMAGE_TYPE_2D || e->f.astc_bw || e->f.expand_rgb || !tex_rows_geom(d, &g)) return 0;
+    int n = vk_mem_changed_spans(e->pub.addr, e->t.L.size, since, span, SPANS), m = n > 0 ? tex_rows_of(&g, span, n, row) : 0;
+    if (n < 0) return 0;
+    VkDeviceSize total = 0;
+    for (int i = 0; i < m; i++) {
+        uint32_t h = row[i].y1 - row[i].y0;
+        rg[i] = (VkBufferImageCopy){.bufferOffset = total, .imageSubresource = {e->pub.aspect, 0, 0, 1},
+                                    .imageOffset = {0, (int32_t)row[i].y0, 0}, .imageExtent = {(uint32_t)d->width, h, 1}};
+        total += ((VkDeviceSize)g.row_bytes * h + 15) & ~15ull;
+    }
+    if (total * 4 > (VkDeviceSize)g.row_bytes * g.rows * 3) return 0;   // nearly all of it
+    if (!m) return 1;   // only padding was written
+    uint64_t p0 = perf_begin(), u0 = kern_now_ns();
+    VkCommandBuffer cb = vk_upload_begin();
+    VkBuffer sb;
+    uint8_t *stg = vk_exec_runs_again() ? vk_staging_try(total, &sb, NULL) : vk_staging(total, &sb, NULL);
+    if (!stg) return vk_upload_end(), 0;
+    for (int i = 0; i < m; i++) tex_rows_read(&g, e->t.mem, row[i], stg + rg[i].bufferOffset);
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)m, rg);
+    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+    vk_upload_end();
+    n_reuploads++, perf_count(PERF_CNT_TEX_REUP);
+    ru_n++, ru_bytes += total, ru_ns += kern_now_ns() - u0;
+    n_rows_up++, rows_bytes += total;
+    e->wt_n = 0;
+    e->n_up++;
+    perf_end(PERF_TEX, p0);
+    return 1;
+}
+
 // make_fresh for draw bindings: the page check answers from this submission's write-watch snapshot (vk_memory.c
 // vk_mem_changed_snap) instead of a system call per texture. A write the snapshot of the texture's region missed (made
 // after it, during this replay) keeps its write-watch bit and is caught by the next submission's snapshot.
@@ -831,10 +874,12 @@ static int make_fresh_snap(Tex *e) {
     if (!e->pub.mirrored || e->pub.gpu_owned) return 1;
     uint32_t now;
     n_checks++;
-    int ch = vk_mem_changed_snap(e->pub.addr, e->t.L.size, e->uploaded ? e->wgen : 0, submit_epoch, &now);
+    const uint32_t since = e->uploaded ? e->wgen : 0;
+    int ch = vk_mem_changed_snap(e->pub.addr, e->t.L.size, since, submit_epoch, &now);
     e->wgen = now;
     if (!e->uploaded) return upload(e);
     e->last_ch = ch;
+    if (ch == 1 && upload_rows(e, since)) return 1;
     return ch || prompts_stale(e) ? upload(e) : 1;
 }
 
@@ -1296,6 +1341,9 @@ void vk_texture_new_submit(void) {
         rt_log("perf: frame %llu: texture re-uploads %llu (%.1f MiB, %.2f ms), after WriteTexels %llu (%.1f MiB, %.2f ms)",
                (unsigned long long)f * 600, (unsigned long long)ru_n, ru_bytes / 1048576.0, ru_ns / 1e6,
                (unsigned long long)ru_wt_n, ru_wt_bytes / 1048576.0, ru_wt_ns / 1e6);
+        rt_log("perf: frame %llu: textures uploaded again by their written rows %llu (%.1f MiB)", (unsigned long long)f * 600,
+               (unsigned long long)n_rows_up, rows_bytes / 1048576.0);
+        n_rows_up = rows_bytes = 0;
         ru_n = ru_bytes = ru_ns = ru_wt_n = ru_wt_bytes = ru_wt_ns = 0;
         uint64_t ck, calls, untr;
         vk_mem_snap_stats(&ck, &calls, &untr);

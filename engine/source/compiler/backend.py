@@ -485,10 +485,14 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         began = time.perf_counter()
         generated = output / "work/generated/hwaoi196608-full"
         generation_key = cache.generation_key(output, manifest)
-        reuse = state.get("generation_key") == generation_key and state.get("generated_files")
+        recorded = state.get("generated_files") or {}
+        if not state.get("generated_checked"):
+            # 0.4.8 kept a chunk that a power cut had left as zeros, and then recorded it as good. Looked at once.
+            recorded = {name: sha for name, sha in recorded.items() if not cache.ends_in_zeros(generated / name)}
+        reuse = state.get("generation_key") == generation_key and recorded
         try:
             hwaoi.require_successful_generation(generated)
-            reuse = reuse and cache.generated_files(generated, hashes) == state["generated_files"]
+            reuse = reuse and cache.generated_files(generated, hashes) == recorded
         except (OSError, ValueError):
             reuse = False
         if reuse:
@@ -496,11 +500,15 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         else:
             if generated.exists() and "exefs_sha256" not in (cache.read_record(generated / "hwaoi-input.json") or {}):
                 cache.quarantine(output, generated)   # no marker, or one that a power cut left without its text
+            dropped = cache.drop_unverified(generated, recorded)
+            if dropped:
+                print(f"  {dropped} generated files are not as a finished setup left them: they are made again.", flush=True)
             # Every game has the rate profile; its sets are on when it starts at 90 or 120 (runtime/patches.c).
             run_tool(bundle, output, *common, "generate", "--rate-unlock",
                      "--out", "work/generated/hwaoi196608-full", "--limit", "0", "--jobs", jobs)
             state["generation_key"] = generation_key
             state["generated_files"] = cache.generated_files(generated, hashes)
+        state["generated_checked"] = True
         done("generation", began)
         print(f"[5/6] Compiling and linking the native {'Windows' if WINDOWS else 'Linux'} game "
               "(this can take a while)...", flush=True)

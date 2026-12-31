@@ -4,7 +4,7 @@ import { api, PREPARE_STAGES } from './api';
 import { padFamily, type PadFamily } from './controller-glyphs';
 import catalogJson from './settings/catalog.json';
 import { resolveLocale, said, setLocale, tr } from './i18n.svelte';
-import type { Catalog, CatalogSetting, DlssStatus, LauncherState, NvidiaFile, PageId, Pad, PlayState, PrepareEvent, SettingValues, SystemInfo, UiPrefs, UpdateInfo } from './types';
+import type { Catalog, CatalogSetting, DlssStatus, LauncherState, MovePlan, NvidiaFile, PageId, Pad, PlayState, PrepareEvent, SettingValues, SystemInfo, UiPrefs, UpdateInfo } from './types';
 
 export const catalog = catalogJson as unknown as Catalog;
 
@@ -46,6 +46,13 @@ class AppState {
     downloading: false, checking: false, progress: 0, error: null,
   });
 
+  /** The game on its way to another folder (src-tauri/src/folders.rs): what the player is asked first, how far the copy
+   *  is, why it did not work, and the old folder when something of it is left. Kept here so the System page shows it again
+   *  after a page change. */
+  move = $state<{ plan: MovePlan | null; running: boolean; progress: number; error: string | null; left: string | null }>({
+    plan: null, running: false, progress: 0, error: null, left: null,
+  });
+
   /** The pad in use: the one used last, or the first one before any input. Null with the keyboard and mouse. */
   get usedPad(): Pad | null {
     if (this.lastUsed === 'keyboard') return null;
@@ -78,6 +85,7 @@ class AppState {
     api.onUpdateProgress((fraction) => (this.update.progress = fraction));
     api.onDlssProgress((fraction) => (this.dlss.progress = fraction));
     api.onFgProgress((fraction) => (this.fg.progress = fraction));
+    api.onMoveProgress((fraction) => (this.move.progress = fraction));
     if (this.launcher.ui.check_updates) void this.checkUpdates();
     if (this.launcher.game.status !== 'complete') this.page = 'setup';
     const params = new URLSearchParams(location.search);
@@ -141,6 +149,43 @@ class AppState {
     api.openFolder(kind).catch((e) => this.toast(said(e), 'err'));
   }
 
+  openLink(which: Parameters<typeof api.openLink>[0]) {
+    api.openLink(which).catch((e) => this.toast(said(e), 'err'));
+  }
+
+  /** Something has the game's folder to itself: the game, a build, an update or a move. */
+  get busy(): boolean {
+    return this.game.running || this.prepare.running || this.update.installing || this.move.running;
+  }
+
+  /** The player chose a folder for the game: what the move takes, for the question that comes first, or why not there. */
+  async planMove(to: string) {
+    this.move.error = this.move.left = this.move.plan = null;
+    try { this.move.plan = await api.movePlan(to); }
+    catch (e) { this.move.error = String(e); }
+  }
+
+  async moveGame() {
+    const to = this.move.plan?.to;
+    if (!to || this.busy) return;
+    Object.assign(this.move, { plan: null, running: true, progress: 0, error: null, left: null });
+    try {
+      this.move.left = await api.moveGame(to);
+      this.toast(tr('The game is in its new folder'), 'ok');
+    } catch (e) {
+      if (String(e) === 'cancelled') this.toast(tr('Stopped. The game is still in its old folder.'), 'info');
+      else this.move.error = String(e);
+    }
+    this.move.running = false;
+    this.readBuild();
+  }
+
+  /** The build's state and the settings, as the backend has them now. */
+  private readBuild() {
+    api.state().then((s) => (this.launcher = s)).catch(() => {});
+    api.settings().then((s) => (this.settings = s)).catch(() => {});
+  }
+
   setPads(p: Pad[]) {
     this.pads = p;
     // The pad in use was unplugged: back to the first one left, or to the keyboard.
@@ -168,7 +213,7 @@ class AppState {
   }
 
   async installUpdate() {
-    if (this.update.installing || this.prepare.running || this.game.running) return;
+    if (this.busy) return;
     this.update.installing = true;
     this.update.progress = 0;
     this.update.error = this.update.failed = null;
@@ -223,13 +268,13 @@ class AppState {
       p.running = false;
       p.fraction = 1;
       p.result = 'done';
-      api.state().then((s) => (this.launcher = s)).catch(() => {});
-      api.settings().then((s) => (this.settings = s)).catch(() => {});
+      this.readBuild();
     } else if (e.kind === 'error') {
       p.running = false;
       p.result = 'error';
       p.error = e.text ?? null;
       p.code = e.code ?? null;
+      this.readBuild();   // the folder has half a game now, or none any more
       if (e.code === 'copy-damaged') {
         p.stage = 1; // "Checking the game files", whatever the engine was doing meanwhile
         p.error = e.missing_mb
@@ -246,11 +291,21 @@ class AppState {
     } else if (e.kind === 'cancelled') {
       p.running = false;
       p.result = 'cancelled';
+      this.readBuild();
     }
   }
 
-  value(s: CatalogSetting): string {
-    return this.settings[s.key] ?? s.default;
+  /** What the game takes for a setting that `settings` does not have: the catalogue's default, or the Steam Deck's own on
+   *  a Deck and with Device profile on Steam Deck (runtime/cfg.c profile_of). "Restore defaults" leaves settings unset. */
+  defaultOf(s: CatalogSetting, settings: SettingValues = this.settings): string {
+    const profile = settings.device_profile ?? 'auto';
+    const deck = profile === 'deck' || (profile === 'auto' && !!this.launcher?.steam_deck);
+    return (deck ? this.launcher?.deck_defaults[s.key] : undefined) ?? s.default;
+  }
+
+  valueIn(settings: SettingValues, key: string): string {
+    const s = catalog.settings.find((x) => x.key === key);
+    return settings[key] ?? (s ? this.defaultOf(s, settings) : '');
   }
 
   /** The running game was started with another value of this setting and uses the new one only when it starts again.
@@ -267,8 +322,9 @@ class AppState {
     if (this.launcher?.hdr_screen === false && (s.key === 'hdr' || s.when?.hdr !== undefined)) return true;
     if (!s.when) return false;
     return Object.entries(s.when).some(([k, v]) => {
-      const dep = catalog.settings.find((x) => x.key === k);
-      return (this.settings[k] ?? dep?.default ?? '') !== v;
+      // Frame generation sets how frames reach the screen only where the game has it: not on Linux.
+      if (k === 'frame_gen' && this.dlss.status?.supported === false) return false;
+      return this.valueIn(this.settings, k) !== v;
     });
   }
 
@@ -312,7 +368,7 @@ class AppState {
    *  applies them (runtime/input.c input_rumble_preview, ov_input.c). */
   rumblePreview() {
     const num = (key: string, fallback: number) => {
-      const v = Number(this.settings[key] ?? catalog.settings.find((s) => s.key === key)?.default);
+      const v = Number(this.valueIn(this.settings, key));
       return Number.isFinite(v) ? v : fallback;
     };
     const strength = Math.min(3, Math.max(0, num('rumble_strength', 130) / 100));
@@ -330,7 +386,7 @@ class AppState {
     try {
       const saved = await write;
       if (sent === this.settingsSent) this.settings = saved;
-      if (this.game.running) for (const k of keys) this.changedHere[k] = catalog.settings.find((s) => s.key === k)?.default ?? '';
+      if (this.game.running) for (const k of keys) this.changedHere[k] = this.valueIn({}, k);
       this.toast(done, 'ok');
     } catch (err) {
       this.settings = await api.settings().catch(() => this.settings);

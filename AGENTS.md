@@ -232,6 +232,14 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
 - Paths: data = `AOD_DATA_DIR` > `RECOMPLAUNCHER_DATA` (RecompLauncher's `{data}`) > `data/` next to the exe if
   `portable.txt` > `%LOCALAPPDATA%\AgeOfDecomp`; engine bundle = `AOD_ENGINE_DIR` > `<exe dir>/engine` > repo
   `out/engine/<os>` (development).
+- System's *Folders* card (`src-tauri/src/folders.rs`, GitHub #188 and #191) moves the built game to another folder (a
+  rename on the same drive, else a copy that is compared before the old one goes) and keeps the launcher's data beside the
+  program (`portable.txt`); neither is offered under RecompLauncher. A moved game plays as it is; its next setup compiles
+  the game's code once, because `build.ninja` names the compiler by its whole path.
+- A setting that is not in `hwaoi.ini` has the device profile's default where `runtime/cfg.c`'s `DECK` table has one; the
+  launcher mirrors that table (`settings.rs DECK`, a test compares the two).
+- `cli prepare` prints one number while it only checks a finished game and ends with `progress 1 Already built` (`cli.rs
+  Progress`): two different numbers between 0 and 1 are a build for RecompLauncher, which then opens its window.
 - Engine output is read as bytes (never stop draining a pipe on non-UTF-8 text).
 - Build state (`config.rs game_state`): `status` none | incomplete | stale (a rebuild is needed: the build's
   `aod_prepare_version` is older) | complete, plus `engine_changed` (a complete build made by another engine than

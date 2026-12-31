@@ -607,6 +607,34 @@ class DisplaySettingsTests(unittest.TestCase):
         meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
         self.assertIn('{"CHEAT_BATTERY", "0", "0|1", RESTART}', meta)   # off unless the player turns it on
 
+    def test_materials_and_experience_count_several_times(self):
+        """aod_cheat_materials and aod_cheat_exp (GitHub #189): what a player gets counts as often as the page's word says, at
+        the one place that adds materials (before the cap) and where a battle hands experience to its two functions."""
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        table = self.table()
+        names = [name for name, _, _ in table.sets]
+        dis = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        sp, frame = "mov x0, sp", "sub x0, x29, #0x50"
+        rows = {"aod_cheat_materials": ("TOTK_CHEAT_MATERIALS", {0x132dd08: (
+                    "add w12, w12, w20, uxth", ["ldr w13, [x13, #0x224]", "and w14, w20, #0xffff", "madd w12, w14, w13, w12"])}),
+                "aod_cheat_exp": ("TOTK_CHEAT_EXP", {at: (own, ["ldr w9, [x9, #0x228]", "mul w1, w1, w9", own]) for at, own in (
+                    (0x11e5a80, sp), (0x11e5a90, sp), (0x11e5f78, sp), (0x11e5f88, sp), (0x11fa644, frame), (0x11fa654, frame))})}
+        meta = (ROOT / "runtime/cfg.c").read_text(encoding="utf-8")
+        for name, (env, sites) in rows.items():
+            index = names.index(name)
+            self.assertEqual(table.sets[index], (name, env, 0))
+            self.assertEqual(sorted(at for at, row in table.sites["main"].items() if row[0] == index), sorted(sites))
+            self.assertIn('{"%s", "0", "0|2|5|10", RESTART}' % env[5:], meta)
+            for at, (own, want) in sites.items():
+                with self.subTest(site=hex(at)):
+                    _, _, was = table.sites["main"][at]
+                    self.assertEqual([f"{i.mnemonic} {i.op_str}" for i in dis.disasm(struct.pack("<I", was), at)], [own])
+                    _, words = table.for_module("main", 0x7000000000)[0x7000000000 + at]
+                    text = [f"{i.mnemonic} {i.op_str}" for n, w in enumerate(words)
+                            for i in dis.disasm(struct.pack("<I", w), 0x7000000000 + at + 4 * n)]
+                    self.assertEqual(int(text[0].split("#")[1], 16), table.page)
+                    self.assertEqual(text[1:], want)
+
     def test_two_players_can_have_one_players_rate_and_enemies(self):
         """aod_coop_60 and aod_coop_enemies (GitHub #140): where a battle is set up (main+11b00c0) the number of players picks
         the update interval, 1 or 2 ticks, and which of the mission's two limits of enemies it reads; each set takes the

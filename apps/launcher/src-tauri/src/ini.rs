@@ -1,7 +1,8 @@
 //! Line-preserving editor for the runtime's `hwaoi.ini`, compatible with how the runtime itself rewrites it
-//! (runtime/cfg.c): keys match case-insensitively with an optional `TOTK_`/`HWAOI_`/`DKB_` prefix, the last line of a
-//! key wins, a replaced line keeps its key spelling and becomes `key = value`, new keys are written in lower case
-//! into their section (created at the end when missing). Comments, order and unknown keys are kept.
+//! (runtime/cfg.c): keys match case-insensitively with an optional `TOTK_` prefix, the last line of a key wins, a replaced
+//! line keeps its key spelling and becomes `key = value`, new keys are written in lower case into their section (created
+//! at the end when missing). Comments, order and unknown keys are kept. `HWAOI_` and `DKB_` begin environment variables
+//! only: a line `HWAOI_FPS_LIMIT = 30` is a key the game does not know.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,14 +12,12 @@ pub struct Ini {
     crlf: bool,
 }
 
+/// cfg.c `norm_key`.
+const PREFIX: &str = "TOTK_";
+
 fn norm(key: &str) -> String {
     let k = key.trim().to_ascii_uppercase();
-    for p in ["TOTK_", "HWAOI_", "DKB_"] {
-        if let Some(rest) = k.strip_prefix(p) {
-            return rest.to_string();
-        }
-    }
-    k
+    k.strip_prefix(PREFIX).unwrap_or(&k).to_string()
 }
 
 /// The normalised key of a `key = value` line, or None.
@@ -160,6 +159,22 @@ mod tests {
         assert_eq!(v.get("output_res").map(String::as_str), Some("1920x1080"));
         assert_eq!(v.get("fps_limit").map(String::as_str), Some("30"));
         assert!(!v.contains_key("volume"));
+    }
+
+    /// The game reads HWAOI_ and DKB_ from the environment alone. The launcher showed such a line's value as the setting's,
+    /// and wrote a change into it, where the game never saw it.
+    #[test]
+    fn a_line_with_an_environment_variables_name_is_not_the_setting() {
+        let mut i = ini("fps_limit = 60\nHWAOI_FPS_LIMIT = 30\nDKB_FPS_LIMIT = 30\n");
+        assert_eq!(i.values().get("fps_limit").map(String::as_str), Some("60"));
+        i.set("fps_limit", "120", "frame rate");
+        assert_eq!(i.lines, ["fps_limit = 120", "HWAOI_FPS_LIMIT = 30", "DKB_FPS_LIMIT = 30"]);
+        i.remove("fps_limit");
+        assert_eq!(i.lines, ["HWAOI_FPS_LIMIT = 30", "DKB_FPS_LIMIT = 30"]);
+        assert!(!i.values().contains_key("fps_limit"));
+        let game = include_str!("../../../../engine/source/runtime/cfg.c");
+        assert!(game.contains(&format!("#define PREFIX \"{PREFIX}\"")));
+        assert!(game.contains("return strncmp(key, PREFIX, PREFIX_LEN) ? key : key + PREFIX_LEN;"));
     }
 
     #[test]

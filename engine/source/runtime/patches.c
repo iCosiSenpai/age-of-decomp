@@ -60,6 +60,16 @@ void rt_patches_init(void) {
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : on);
     }
+    // HWAoI, GitHub #189: how many times each material and all experience count, words of the page the two sets read.
+    static const struct { const char *set, *env; int at; } times[] = {{"aod_cheat_materials", "TOTK_CHEAT_MATERIALS", 0x224},
+                                                                      {"aod_cheat_exp", "TOTK_CHEAT_EXP", 0x228}};
+    for (size_t k = 0; k < sizeof times / sizeof *times; k++) {
+        int set = rt_patch_set(times[k].set);
+        if (set < 0 || !rt_patch_on[set]) continue;
+        uint32_t n_times = (uint32_t)cfg_int(times[k].env);
+        if (!n_times || n_times > 10) n_times = 1;   // "on" by hand is no number
+        memcpy((uint8_t *)page + times[k].at, &n_times, sizeof n_times);
+    }
     // HWAoI: the 2D recorder's quads (set hwaoi_ui_quads), rectangles and lines (hwaoi_ui_shapes) are scaled for the
     // canvas of hwaoi_ui_canvas, the shared text texture is laid out in its units (hwaoi_ui_text, GitHub #23), and
     // the parked panes, the fade, the map's frame, the menus' background and what covers the map follow its width

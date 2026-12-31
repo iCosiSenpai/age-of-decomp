@@ -37,6 +37,7 @@ const char *cfg_get(const char *key){
 }
 const char *cfg_value(const char *key){const char *v=cfg_get(key);return v?v:"60";}
 int cfg_bool(const char *key){assert(!strcmp(key,"TOTK_COOP_60"));return coop;}
+int cfg_int(const char *key){(void)key;return 0;}
 unsigned cfg_version(void){return version;}
 int rt_patch_set(const char *name){
  if(player)return -1;
@@ -177,6 +178,7 @@ const char *cfg_get(const char *key){return !strcmp(key,"TOTK_RATE_UNLOCK")?unlo
 const char *cfg_value(const char *key){return !strcmp(key,"TOTK_FPS_LIMIT")?limit:"100";}
 const CfgMeta *cfg_meta(const char *key){(void)key;return NULL;}
 int cfg_bool(const char *key){(void)key;assert(0);return 0;}
+int cfg_int(const char *key){(void)key;return 0;}
 int plat_mem_commit(uint64_t a,uint64_t n){(void)a;(void)n;return 1;}
 void rt_log(const char *fmt,...){(void)fmt;logged++;}
 void rt_fatal(const char *fmt,...){(void)fmt;exit(73);}

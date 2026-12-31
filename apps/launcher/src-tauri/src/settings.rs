@@ -43,6 +43,17 @@ struct Catalog {
     settings: Vec<Setting>,
 }
 
+/// What the game takes for a key that is not set on a Steam Deck, or with Device profile set to Steam Deck, instead of
+/// the catalogue's default (runtime/cfg.c `DECK`; the test `the_steam_decks_defaults_are_the_games` compares them). The
+/// window shows these for such a row, and after "Restore defaults" (state.svelte.ts `defaultOf`).
+pub const DECK: [(&str, &str); 5] = [
+    ("fullscreen", "1"),
+    ("window_size", "1280x800"),
+    ("output_res", "1280x720"),
+    ("render_scale", "game"),
+    ("vk_present", "fifo"),
+];
+
 pub fn catalog() -> &'static [Setting] {
     static C: OnceLock<Vec<Setting>> = OnceLock::new();
     C.get_or_init(|| serde_json::from_str::<Catalog>(CATALOG).expect("catalog.json is valid").settings)
@@ -486,6 +497,23 @@ mod tests {
         assert_eq!(file.get("fps_limit").map(String::as_str), Some("120"));
         assert_eq!(file.get("temporal").map(String::as_str), Some("fsr"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Full screen, 720p and V-Sync on a Steam Deck, where the launcher showed a window, Automatic and Fast.
+    #[test]
+    fn the_steam_decks_defaults_are_the_games() {
+        let game = include_str!("../../../../engine/source/runtime/cfg.c");
+        let rows = game.split_once("DECK[] = {\n#if RT_TARGET_HWAOI\n").expect("cfg.c has the Deck's rows").1.split_once("#else").unwrap().0;
+        let wanted: Vec<(String, String)> = rows.split("{\"").skip(1).map(|row| {
+            let mut texts = row.split('"');
+            (texts.next().unwrap().to_lowercase(), texts.nth(1).unwrap().to_string())
+        }).collect();
+        let ours: Vec<(String, String)> = DECK.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(ours, wanted);
+        for (key, value) in DECK {
+            let s = catalog().iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is a setting"));
+            assert_ne!(s.default, value, "{key}: the profile changes nothing");
+        }
     }
 
     #[test]

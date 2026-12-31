@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 mod diagnostics;
 pub mod dlss;
+pub mod folders;
 mod fsr;
 pub mod game;
 pub mod gamepad;
@@ -32,14 +33,85 @@ struct App {
     paths: Paths,
     cfg: Mutex<Config>,
     prepare: Arc<prepare::Control>,
-    preparing: Mutex<bool>,
+    work: Mutex<Work>,
     pads: Mutex<Option<gamepad::Gamepads>>,
     play: Mutex<Play>,
-    /// Stop was pressed: the game, or the start it is waiting for, ends.
+    /// Stop was pressed: the game, or the start it is waiting for, ends. So does the move of the game to another folder.
     stop: AtomicBool,
-    /// The player closed the window while the game ran (`close_requested`).
+    /// The player closed the window while the game ran, or while it was moved (`close_requested`).
     leaving: AtomicBool,
-    updating: Mutex<bool>,
+}
+
+/// What has the game's folder, or the launcher's own files, to itself now: one at a time, and none while the game runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Work {
+    #[default]
+    None,
+    Update,
+    Build,
+    Move,
+}
+
+impl App {
+    /// Why the game's folder cannot be changed now: the one question of every command that does, asked before it writes
+    /// anything. `work` is this program's own, locked by the caller until its change is made.
+    fn free(&self, work: Work) -> Res<()> {
+        match work {
+            Work::Update => return Err("An update is being installed".into()),
+            Work::Build => return Err("A build is already running".into()),
+            Work::Move => return Err("The game is being moved to another folder".into()),
+            Work::None => {}
+        }
+        if self.play.lock().unwrap().running { return Err("Close the game first".into()); }
+        Ok(())
+    }
+
+    fn begin(&self, work: Work) -> Res<()> {
+        let mut now = self.work.lock().unwrap();
+        self.free(*now)?;
+        *now = work;
+        Ok(())
+    }
+
+    fn done(&self) {
+        *self.work.lock().unwrap() = Work::None;
+    }
+
+    /// The player's files and the game's folder, as Setup's Build button hands them over. Refused as the build itself is:
+    /// the new folder used to be saved first, and the game that ran, or was being built, was then no longer the launcher's.
+    fn set_game(&self, nup: String, update: Option<String>, dlc: Option<String>, output: String) -> Res<()> {
+        let work = self.work.lock().unwrap();
+        self.free(*work)?;
+        // Saved first: a choice that could not be written does not become the live one either.
+        let mut cfg = self.cfg.lock().unwrap();
+        let mut next = cfg.clone();
+        next.nup = Some(nup);
+        next.update_nup = update;
+        next.dlc_nup = dlc;
+        next.set_output(output);
+        next.save(&self.paths)?;
+        // A settings file that cannot be read stays where it is, and does not keep the player from the new folder.
+        let _ = settings::follow(&cfg.output(&self.paths), &next.output(&self.paths), &self.paths);
+        *cfg = next;
+        Ok(())
+    }
+
+    /// The game is in `folder` now (folders.rs has moved it): the launcher's settings say so.
+    fn moved_to(&self, folder: &Path) -> Res<()> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let mut next = cfg.clone();
+        next.output = Some(folder.to_string_lossy().into_owned());
+        next.previous_output = next.previous_output.filter(|p| Path::new(p) != folder);
+        next.save(&self.paths)?;
+        *cfg = next;
+        Ok(())
+    }
+
+    /// The settings file is on its way to another folder with the game: a change now would stay behind.
+    fn settings_stay(&self) -> Res<()> {
+        if *self.work.lock().unwrap() == Work::Move { return Err("The game is being moved to another folder".into()); }
+        Ok(())
+    }
 }
 
 /// What the window shows of the game. All of it goes out as the `game` event each time something changes, and with
@@ -70,6 +142,9 @@ struct LauncherState {
     ui: UiPrefs,
     system_locale: Locale,
     recomplauncher: bool,
+    /// This PC is a Steam Deck (system.rs), and what the game takes there for a setting that is not set (settings.rs).
+    steam_deck: bool,
+    deck_defaults: BTreeMap<&'static str, &'static str>,
     diagnostics_available: bool,
     diagnostics: Option<bool>,
     /// A screen of this PC shows HDR now (system::hdr_screen); `None` when the system does not say. Read with the
@@ -100,7 +175,9 @@ fn state_of(app: &App) -> LauncherState {
         game: config::game_state(&cfg, &app.paths),
         ui: cfg.ui.clone(),
         system_locale: Locale { language, country },
-        recomplauncher: std::env::var_os("RECOMPLAUNCHER").is_some(),
+        recomplauncher: paths::under_recomplauncher(),
+        steam_deck: system::on_steam_deck(),
+        deck_defaults: settings::DECK.into(),
         diagnostics_available: diagnostics::available(),
         diagnostics: diagnostics::choice(&app.paths),
         hdr_screen: system::hdr_screen(),
@@ -148,14 +225,7 @@ async fn check_updates() -> Res<update::UpdateInfo> {
 
 #[tauri::command]
 async fn install_update(handle: tauri::AppHandle) -> Res<()> {
-    {
-        let app = handle.state::<App>();
-        let mut updating = app.updating.lock().unwrap();
-        if *updating || *app.preparing.lock().unwrap() || app.play.lock().unwrap().running {
-            return Err("Close the game and wait for setup to finish before updating.".into());
-        }
-        *updating = true;
-    }
+    handle.state::<App>().begin(Work::Update)?;
     let events = handle.clone();
     let result = tauri::async_runtime::spawn_blocking(move || update::stage(|fraction| {
         let _ = events.emit("update-progress", fraction);
@@ -164,7 +234,7 @@ async fn install_update(handle: tauri::AppHandle) -> Res<()> {
         stop_pads(&handle.state::<App>().pads);
         handle.exit(0);
     }
-    *handle.state::<App>().updating.lock().unwrap() = false;
+    handle.state::<App>().done();
     result
 }
 
@@ -215,25 +285,22 @@ async fn dlss_download(app: tauri::State<'_, App>, handle: tauri::AppHandle, kin
     }).await.map_err(|e| e.to_string())?
 }
 
-/// Opens NVIDIA's DLSS licence page (a fixed address) in the browser, the way open_folder opens folders.
-#[tauri::command]
-fn dlss_license() -> Res<()> {
-    open_with_system(dlss::LICENSE_URL.as_ref())
-}
-
-/// The project's own pages, opened from the launcher's bottom bar: fixed addresses, the page names one of them and can
-/// ask for no other. GitHub, Senpai's Clubroom on Discord (README) and the Sponsor button's page (.github/FUNDING.yml).
-const LINKS: [(&str, &str); 3] = [
+/// The web pages the launcher opens: fixed addresses, the window names one of them and can ask for no other. The bottom
+/// bar's GitHub, Senpai's Clubroom on Discord (README) and the Sponsor button's page (.github/FUNDING.yml), the newest
+/// release (where the launcher does not install it itself) and NVIDIA's DLSS licence.
+const LINKS: [(&str, &str); 5] = [
     ("github", "https://github.com/iCosiSenpai/age-of-decomp"),
     ("discord", "https://discord.gg/4jWhecrNgd"),
     ("sponsor", "https://www.buymeacoffee.com/icosisenpai"),
+    ("release", "https://github.com/iCosiSenpai/age-of-decomp/releases/latest"),
+    ("dlss-license", dlss::LICENSE_URL),
 ];
 
 fn link_address(which: &str) -> Option<&'static str> {
     LINKS.iter().find(|(name, _)| *name == which).map(|(_, url)| *url)
 }
 
-/// Opens one of LINKS in the browser, the way dlss_license opens NVIDIA's licence.
+/// Opens one of LINKS in the browser, the way open_folder opens folders.
 #[tauri::command]
 fn open_link(which: String) -> Res<()> {
     let url = link_address(&which).ok_or_else(|| format!("unknown link {which}"))?;
@@ -292,36 +359,15 @@ async fn inspect_nup(path: String, update: Option<String>) -> Res<aod_nup::profi
 
 #[tauri::command]
 fn set_game(app: tauri::State<'_, App>, nup: String, update: Option<String>, dlc: Option<String>, output: String) -> Res<LauncherState> {
-    {
-        // Saved first: a choice that could not be written does not become the live one either.
-        let mut cfg = app.cfg.lock().unwrap();
-        let mut next = cfg.clone();
-        next.nup = Some(nup);
-        next.update_nup = update;
-        next.dlc_nup = dlc;
-        next.set_output(output);
-        next.save(&app.paths)?;
-        // A settings file that cannot be read stays where it is, and does not keep the player from the new folder.
-        let _ = settings::follow(&cfg.output(&app.paths), &next.output(&app.paths), &app.paths);
-        *cfg = next;
-    }
+    app.set_game(nup, update, dlc, output)?;
     Ok(state_of(&app))
 }
 
 #[tauri::command]
 fn start_prepare(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()> {
-    let updating = app.updating.lock().unwrap();
-    if *updating { return Err("An update is being installed".into()); }
-    if app.play.lock().unwrap().running { return Err("Close the game before rebuilding".into()); }
+    app.begin(Work::Build)?;
     let cfg = app.cfg.lock().unwrap().clone();
-    let job = prepare::Job::from_config(&cfg, &app.paths)?;
-    {
-        let mut busy = app.preparing.lock().unwrap();
-        if *busy {
-            return Err("A build is already running".into());
-        }
-        *busy = true;
-    }
+    let job = prepare::Job::from_config(&cfg, &app.paths).inspect_err(|_| app.done())?;
     let paths = app.paths.clone();
     let control = app.prepare.clone();
     // A Cancel pressed from here on stops this build: the flag is cleared here, never later in the worker.
@@ -334,7 +380,7 @@ fn start_prepare(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()
             else { let _ = h.emit("prepare", e); }
         });
         if let Some(app) = handle.try_state::<App>() {
-            *app.preparing.lock().unwrap() = false;
+            app.done();
         }
         if let Some(event) = terminal {
             let _ = h.emit("prepare", event);
@@ -358,6 +404,7 @@ fn get_settings(app: tauri::State<'_, App>) -> BTreeMap<String, String> {
 
 #[tauri::command]
 fn set_setting(app: tauri::State<'_, App>, key: String, value: String) -> Res<BTreeMap<String, String>> {
+    app.settings_stay()?;
     let cfg = app.cfg.lock().unwrap().clone();
     settings::write(&cfg, &app.paths, &key, &value)?;
     Ok(settings::read(&cfg, &app.paths))
@@ -365,6 +412,7 @@ fn set_setting(app: tauri::State<'_, App>, key: String, value: String) -> Res<BT
 
 #[tauri::command]
 fn reset_settings(app: tauri::State<'_, App>, keys: Vec<String>) -> Res<BTreeMap<String, String>> {
+    app.settings_stay()?;
     let cfg = app.cfg.lock().unwrap().clone();
     settings::reset(&cfg, &app.paths, &keys)?;
     Ok(settings::read(&cfg, &app.paths))
@@ -397,10 +445,10 @@ fn tell(handle: &tauri::AppHandle, change: impl FnOnce(&mut Play)) {
 /// a while.
 #[tauri::command]
 fn play(handle: tauri::AppHandle, app: tauri::State<'_, App>) -> Res<()> {
-    let updating = app.updating.lock().unwrap();
-    if *updating { return Err("An update is being installed".into()); }
-    if *app.preparing.lock().unwrap() { return Err("Wait for the build to finish before playing".into()); }
+    let work = app.work.lock().unwrap();
+    if *work == Work::Build { return Err("Wait for the build to finish before playing".into()); }
     if app.play.lock().unwrap().running { return Err("The game is already running".into()); }
+    app.free(*work)?;
     app.stop.store(false, Ordering::SeqCst);
     app.leaving.store(false, Ordering::SeqCst);
     tell(&handle, |play| *play = Play { running: true, ..Play::default() });
@@ -497,15 +545,91 @@ fn play_to_the_end(handle: &tauri::AppHandle) -> Option<game::End> {
     }
 }
 
-/// Ends a game that never opens its window, or the start that still waits for AMD's files.
+/// The folders of the System page and what they take on the disk. Off the main thread: a game's folder has thousands of
+/// files.
+#[tauri::command]
+async fn folders(app: tauri::State<'_, App>) -> Res<folders::Folders> {
+    let (cfg, paths) = (app.cfg.lock().unwrap().clone(), app.paths.clone());
+    tauri::async_runtime::spawn_blocking(move || folders::read(&cfg, &paths)).await.map_err(|e| e.to_string())
+}
+
+/// What moving the game to `to` takes, or why it cannot go there: the window asks the player with it.
+#[tauri::command]
+async fn move_plan(app: tauri::State<'_, App>, to: String) -> Res<folders::Plan> {
+    app.free(*app.work.lock().unwrap())?;
+    let (output, engine) = (app.cfg.lock().unwrap().output(&app.paths), app.paths.engine.clone());
+    tauri::async_runtime::spawn_blocking(move || folders::plan(&output, Path::new(&to), engine.as_deref()))
+        .await.map_err(|e| e.to_string())?
+}
+
+/// Moves the built game, with its saves, settings and mods, to `to` (folders.rs). Event `move-progress`: 0..1 of what is
+/// copied, at most once per percent. The answer is the old folder when it could not be removed whole; "cancelled" when
+/// the player pressed Stop (`stop_game`) or closed the window. Not under RecompLauncher, which moves its games itself.
+#[tauri::command]
+async fn move_game(handle: tauri::AppHandle, to: String) -> Res<Option<String>> {
+    if paths::under_recomplauncher() { return Err("not under RecompLauncher".into()); }
+    let app = handle.state::<App>();
+    app.begin(Work::Move)?;
+    app.stop.store(false, Ordering::SeqCst);
+    app.leaving.store(false, Ordering::SeqCst);
+    let window = handle.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let app = window.state::<App>();
+        let output = app.cfg.lock().unwrap().output(&app.paths);
+        game::not_running(&output).map_err(|e| e.to_string())?;
+        let mut shown = -1i64;
+        folders::move_game(&output, Path::new(&to), app.paths.engine.as_deref(), &app.stop, &mut |fraction| {
+            let percent = (fraction * 100.0) as i64;
+            if percent != shown {
+                shown = percent;
+                let _ = window.emit("move-progress", fraction);
+            }
+        }, &mut |folder| app.moved_to(folder))
+    }).await.map_err(|e| e.to_string()).and_then(|r| r);
+    app.done();
+    if app.leaving.load(Ordering::SeqCst) { handle.exit(0); }
+    result.map(|left| left.map(|old| old.to_string_lossy().into_owned()))
+}
+
+/// "Portable": the launcher's data goes beside the program, or back into the player's folder (folders.rs), and the
+/// launcher starts again with it, because it reads where its data is only then.
+#[tauri::command]
+async fn set_portable(handle: tauri::AppHandle, on: bool) -> Res<()> {
+    let app = handle.state::<App>();
+    app.begin(Work::Move)?;
+    let window = handle.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let app = window.state::<App>();
+        let cfg = app.cfg.lock().unwrap();   // held: nothing else writes the launcher's settings meanwhile
+        if folders::read_portable(&app.paths).is_none_or(|portable| !portable.possible) {
+            return Err("Age of Decomp's own folder cannot be written to".to_string());
+        }
+        folders::set_portable(on, &cfg, &app.paths)
+    }).await.map_err(|e| e.to_string()).and_then(|r| r);
+    if result.is_ok() {
+        stop_pads(&app.pads);
+        handle.request_restart();   // `work` stays taken: nothing begins in between
+    } else {
+        app.done();
+    }
+    result
+}
+
+/// Ends a game that never opens its window, or the start that still waits for AMD's files; or the move of the game.
 #[tauri::command]
 fn stop_game(app: tauri::State<'_, App>) {
     app.stop.store(true, Ordering::SeqCst);
 }
 
 /// The window's close button while the game runs: the launcher goes out of sight and ends with the game (`after_the_game`).
-/// Without a game window to go to it stays on the taskbar, where a game that never opens one can still be stopped.
+/// Without a game window to go to it stays on the taskbar, where a game that never opens one can still be stopped. While
+/// the game is moved to another folder, the launcher ends when the copy has been stopped and taken away.
 fn close_requested(window: &tauri::Window, app: &App) -> bool {
+    if *app.work.lock().unwrap() == Work::Move {
+        app.leaving.store(true, Ordering::SeqCst);
+        app.stop.store(true, Ordering::SeqCst);
+        return false;
+    }
     let Play { running, opened, .. } = app.play.lock().unwrap().clone();
     if running {
         app.leaving.store(true, Ordering::SeqCst);
@@ -564,12 +688,11 @@ pub fn run() {
             paths: paths.clone(),
             cfg: Mutex::new(cfg),
             prepare: Arc::new(prepare::Control::default()),
-            preparing: Mutex::new(false),
+            work: Mutex::default(),
             pads: Mutex::new(None),
             play: Mutex::default(),
             stop: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
-            updating: Mutex::new(false),
         })
         .setup(move |tauri_app| {
             let handle = tauri_app.handle().clone();
@@ -609,7 +732,7 @@ pub fn run() {
             }
             if window.label() == "main" && let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.state::<App>();
-                if *app.preparing.lock().unwrap() {
+                if *app.work.lock().unwrap() == Work::Build {
                     prepare::cancel(&app.prepare);
                 }
                 if !close_requested(window, &app) { api.prevent_close(); }
@@ -618,7 +741,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state, set_ui, set_diagnostics, system_info, disk_info, find_nups, inspect_nup, set_game, start_prepare, cancel_prepare,
             get_settings, set_setting, reset_settings, list_pads, pad_state, pad_rumble, play, stop_game, open_folder,
-            licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, dlss_license, open_link
+            licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, open_link,
+            folders, move_plan, move_game, set_portable
         ])
         .build(tauri::generate_context!())
         .expect("error while building Age of Decomp")
@@ -733,9 +857,9 @@ fn write_last_error(paths: &Paths, e: &str) {
 mod tests {
     use super::*;
 
-    /// The bottom bar's links: web pages only, each name once, and nothing else opens.
+    /// The launcher's links: web pages only, each name once, and nothing else opens.
     #[test]
-    fn the_bottom_bar_opens_only_its_three_pages() {
+    fn the_launcher_opens_only_its_own_pages() {
         for (name, url) in LINKS {
             assert!(url.starts_with("https://"), "{name}: {url}");
             assert_eq!(link_address(name), Some(url));
@@ -744,6 +868,63 @@ mod tests {
         for other in ["", "GitHub", "file", "https://example.com", "C:\\Windows"] {
             assert_eq!(link_address(other), None, "{other}");
         }
+    }
+
+    fn app(root: &Path) -> App {
+        let paths = Paths { exe_dir: root.into(), data: root.join("data"), engine: None };
+        let cfg = Config { output: Some(root.join("game").to_string_lossy().into_owned()), ..Config::default() };
+        App {
+            paths, cfg: Mutex::new(cfg), prepare: Arc::default(), work: Mutex::default(), pads: Mutex::new(None), play: Mutex::default(),
+            stop: AtomicBool::new(false), leaving: AtomicBool::new(false),
+        }
+    }
+
+    /// Build pressed with another folder while the game ran: the build was refused, and the folder was the new one already.
+    #[test]
+    fn a_new_game_folder_is_refused_before_it_is_saved() {
+        let root = std::env::temp_dir().join(format!("aod-set-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = app(&root);
+        let other = root.join("other").to_string_lossy().into_owned();
+        let choose = || app.set_game("game.nup".into(), None, None, other.clone());
+        let unchanged = |why: &str| {
+            assert_eq!(app.cfg.lock().unwrap().output(&app.paths), root.join("game"), "{why}");
+            assert!(!app.paths.config_file().exists(), "{why}");
+        };
+        app.play.lock().unwrap().running = true;
+        assert_eq!(choose().unwrap_err(), "Close the game first");
+        assert_eq!(app.begin(Work::Build).unwrap_err(), "Close the game first");
+        unchanged("the game runs");
+        app.play.lock().unwrap().running = false;
+        for (work, why) in [(Work::Update, "An update is being installed"), (Work::Build, "A build is already running"),
+                            (Work::Move, "The game is being moved to another folder")] {
+            app.begin(work).unwrap();
+            assert_eq!(choose().unwrap_err(), why);
+            for next in [Work::Update, Work::Build, Work::Move] {
+                assert_eq!(app.begin(next).unwrap_err(), why);
+            }
+            assert_eq!(app.settings_stay().is_err(), work == Work::Move);
+            unchanged(why);
+            app.done();
+        }
+        choose().unwrap();
+        assert_eq!(Config::load(&app.paths).output(&app.paths), root.join("other"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_launcher_follows_a_moved_game() {
+        let root = std::env::temp_dir().join(format!("aod-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = app(&root);
+        let text = |name: &str| Some(root.join(name).to_string_lossy().into_owned());
+        app.cfg.lock().unwrap().previous_output = text("before");
+        app.moved_to(&root.join("new")).unwrap();
+        let saved = Config::load(&app.paths);
+        assert_eq!((saved.output, saved.previous_output), (text("new"), text("before")), "the old folder is no more: nothing to remember");
+        app.moved_to(&root.join("before")).unwrap();
+        assert_eq!(app.cfg.lock().unwrap().previous_output, None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// "Close the launcher when the game starts", and the window closed during play: the launcher left at once, the game

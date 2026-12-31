@@ -16,6 +16,14 @@
 // (about -10.6 dB), so on headphones and stereo speakers the whole game played about a third as loud as on the console
 // (a player on RecompLauncher needed the volume at 200 %, 2026-12-07). TOTK_AUDIO_CHANNELS=auto|stereo|surround: auto
 // mixes to stereo when the default output has fewer than six channels; stereo always; surround hands SDL all six.
+// SDL follows the default output by itself when the player changes it, but the choice above is made for one device: with
+// auto it is made again every OUT_RETRY_NS, and the stream is opened again when it differs (a receiver, then headphones).
+//
+// The lead: SDL's device period is what it asked for, not what is taken at once. Under PipeWire the system's own block
+// (1024 frames as a rule, 2048 with some programs open) stays as it is, so SDL's 480-frame buffers go two or three at a
+// time: 1440 frames were taken from a lead of 1200, and 15 ms were left for the game to make the next ones, 5 ms at 2048
+// (GitHub #193: stutter on a PC with four cores, gone when the system's block was forced to 480). So the worker watches
+// how much goes at once and the lead is two of those plus a guest buffer.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +35,9 @@
 
 #define OUT_MAX_BUFFERS 64
 #define OUT_RETRY_NS 3000000000ull
+#define OUT_BURST_NS 4000000ull      // what SDL takes within this time counts as taken at once
+#define OUT_BURST_LATE_NS 6000000ull // a tick later than this saw several periods together: it says nothing
+#define OUT_WINDOW_NS 5000000000ull  // how long the largest ones count
 #define OUT_MAX_BYTES (16u * 1024u * 1024u)
 typedef struct { uint64_t next, address, capacity, size, offset; } OutWire;
 _Static_assert(sizeof(OutWire) == 40, "AudioOutBuffer");
@@ -40,6 +51,11 @@ typedef struct {
     uint64_t tried_ns;         // when it last did
     volatile int32_t running;
     uint32_t event, state, rate, channels, lead;
+    uint32_t base_lead;        // the lead for SDL's own period; `lead` is this or more (out_watch)
+    uint64_t burst, burst_ns;  // game bytes taken since burst_ns
+    int burst_late;            // a late tick is part of it
+    uint64_t top[3], window_ns, burst_max;   // the three largest of this window; the third of the last or this one
+    unsigned lead_logs, reopened;
     uint32_t sdl_channels;     // what the SDL stream takes: channels, or 2 when 5.1 is mixed to stereo here
     int16_t *mix;              // the stereo mix of one appended buffer (grows to the largest)
     size_t mix_frames;
@@ -143,10 +159,22 @@ static void out_put(AudioOut *o, const uint8_t *pcm, uint64_t bytes) {
     out_need(SDL_PutAudioStreamData(o->stream, o->mix, (int)(frames * 4)), "SDL sample submission failed");
 }
 
-// The stream takes over from the silent clock (lock held): what the clock has not played of the pending buffers goes
-// into it, and the accounting starts with it.
+static void out_take(AudioOut *o, const OutDevice *d) {
+    o->stream = d->stream, o->sdl_channels = d->channels, o->lead = o->base_lead = d->lead;
+    o->burst = o->burst_max = o->top[0] = o->top[1] = o->top[2] = 0;
+    o->burst_ns = o->window_ns = kern_now_ns();
+}
+
+// The stream takes over from the silent clock or from another device's stream (lock held): what has not been played of
+// the pending buffers goes into it, and the accounting starts with it.
 static void out_adopt(AudioOut *o, const OutDevice *d) {
-    o->stream = d->stream, o->sdl_channels = d->channels, o->lead = d->lead;
+    if (o->stream)   // buffers in a stream are counted by their end, not by what was used of them
+        for (unsigned i = 0; i < o->npending; i++) {
+            OutBuffer *b = &o->pending[i];
+            uint64_t left = b->end > o->consumed ? b->end - o->consumed : 0;
+            if (left < b->bytes - b->used) b->used = b->bytes - left;
+        }
+    out_take(o, d);
     o->gain = 1;   // SDL streams start at gain 1
     o->submitted = o->consumed = o->fraction = 0;
     for (unsigned i = 0; i < o->npending; i++) {
@@ -190,6 +218,33 @@ static void out_consume(AudioOut *o, uint64_t bytes, int played) {
     }
     if (played) o->played += consumed / (2 * o->channels);
 }
+// What the device takes at once, from what is gone since the last tick (the top of the file). The third largest of a
+// window counts, so that one hiccup changes nothing; more is believed at once, less when a window has passed.
+static void out_watch(AudioOut *o, uint64_t taken, uint64_t now, uint64_t elapsed) {
+    if (now - o->burst_ns > OUT_BURST_NS) {
+        if (!o->burst_late)
+            for (int i = 0; i < 3; i++)
+                if (o->burst > o->top[i]) {
+                    memmove(&o->top[i + 1], &o->top[i], (size_t)(2 - i) * sizeof o->top[0]);
+                    o->top[i] = o->burst;
+                    break;
+                }
+        o->burst = 0, o->burst_late = 0;
+        if (taken) o->burst_ns = now;
+    }
+    if (taken) o->burst += taken, o->burst_late |= elapsed > OUT_BURST_LATE_NS;
+    const int over = now - o->window_ns >= OUT_WINDOW_NS;
+    if (o->top[2] > o->burst_max || over) o->burst_max = o->top[2];
+    if (over) o->window_ns = now, o->top[0] = o->top[1] = o->top[2] = 0;
+    uint64_t lead = 2 * o->burst_max + o->rate / 200 * 2u * o->channels, most = (uint64_t)o->rate * 2u * o->channels;
+    if (lead > most) lead = most;
+    if (lead < o->base_lead) lead = o->base_lead;
+    if (lead == o->lead) return;
+    o->lead = (uint32_t)lead;
+    if (o->lead_logs++ < 8)
+        rt_log("audout: the system takes %llu frames at once: lead %u frames",
+               (unsigned long long)(o->burst_max / (2 * o->channels)), o->lead / (2 * o->channels));
+}
 static void out_tick(AudioOut *o, uint64_t now) {
     uint64_t elapsed = now >= o->last_ns ? now - o->last_ns : 0;
     o->last_ns = now;
@@ -204,6 +259,7 @@ static void out_tick(AudioOut *o, uint64_t now) {
         uint64_t at = o->submitted - (uint64_t)queued;
         // SDL input is whole PCM frames. Do not accumulate partial-frame loss.
         at -= at % (2 * o->channels);
+        if (!o->state) out_watch(o, at - o->consumed, now, elapsed);
         o->played += (at - o->consumed) / (2 * o->channels);
         o->consumed = at;
         if (rt_trace & RT_TRACE_AUDIO) {
@@ -237,15 +293,24 @@ static void out_tick(AudioOut *o, uint64_t now) {
 }
 static void out_step(AudioOut *o) {
     OutDevice d = {0};
+    SDL_AudioStream *old = NULL;
     uint64_t now = kern_now_ns();
-    if (!o->stream && o->wanted && now - o->tried_ns >= OUT_RETRY_NS) o->tried_ns = now, out_open(o, &d);
+    if (o->wanted && now - o->tried_ns >= OUT_RETRY_NS) {
+        o->tried_ns = now;
+        // only this thread sets o->stream once it runs; a driver that answers differently each time gets eight tries
+        if (!o->stream) out_open(o, &d);
+        else if (o->channels == 6 && o->reopened < 8 && (out_mix_to_stereo() ? 2u : 6u) != o->sdl_channels)
+            o->reopened++, out_open(o, &d);
+    }
     plat_mutex_lock(&o->lock);
     out_tick(o, kern_now_ns());
-    if (d.stream) out_adopt(o, &d);
+    if (d.stream) old = o->stream, out_adopt(o, &d);
     plat_mutex_unlock(&o->lock);
-    if (d.stream)
-        rt_log("audout: an audio device is there now: SDL output%s, lead %u frames",
-               d.channels != o->channels ? " (5.1 mixed to stereo here)" : "", d.lead / (2u * o->channels));
+    if (!d.stream) return;
+    rt_log("audout: %s: SDL output%s, lead %u frames",
+           old ? "the default audio device has other channels now" : "an audio device is there now",
+           d.channels != o->channels ? " (5.1 mixed to stereo here)" : "", d.lead / (2u * o->channels));
+    if (old) SDL_DestroyAudioStream(old);
 }
 static void out_worker(void *state) {
     AudioOut *o = state;
@@ -403,7 +468,7 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         if (o->wanted) {
             OutDevice d;
             out_open(o, &d);
-            if (d.stream) o->stream = d.stream, o->sdl_channels = d.channels, o->lead = d.lead;
+            if (d.stream) out_take(o, &d);
             else rt_log("audout: no usable SDL audio device (%s); playing without sound until there is one", SDL_GetError());
         }
         out_apply_gain(o);   // the player's volume from the first sample (no other thread has o yet)

@@ -96,6 +96,7 @@ static MovieGuest G;
 static volatile int32_t g_ready;
 static PlatMutex g_init = PLAT_MUTEX_INIT;
 static Movie *g_movies[MAX_MOVIES];
+static volatile int32_t g_picture;              // width << 16 | height of the last film configured (movie_picture_size)
 static volatile int32_t g_count;                // live host decoders: movie_tick returns at once when 0
 static PlatMutex g_lock = PLAT_MUTEX_INIT;        // lock order: g_lock, then Movie.mu
 static uint64_t (*g_clock)(void) = kern_now_ns;
@@ -288,10 +289,9 @@ enum { SMOOTH_MIN_US = 25000, SMOOTH_MAX_US = 50000 };
 
 // Off when the game presents no more pictures than the movie has (30 FPS), or the size is not served.
 static void smooth_open(Movie *m) {
-    const char *e = cfg_value("TOTK_MOVIE_SMOOTH");
     double hz = frame_step_limit_hz();
     m->nout = OUT_BUFS;
-    if (!e || strcmp(e, "1") || (hz > 0 && hz < 50)) return;
+    if (!cfg_bool("TOTK_MOVIE_SMOOTH") || (hz > 0 && hz < 50)) return;
     uint32_t cpus = plat_cpu_count();
     m->smooth = movie_smooth_new(m->w, m->h, cpus >= 2 * SMOOTH_THREADS ? SMOOTH_THREADS : 2);
     if (!m->smooth) { rt_log("movie: no pictures in between at %dx%d", m->w, m->h); return; }
@@ -534,6 +534,10 @@ int movie_stats(uint64_t obj, MovieStats *out) {
     return 1;
 }
 
+int movie_picture_size(int *w, int *h) {
+    int32_t s = plat_cas32(&g_picture, 0, 0);
+    return *w = s >> 16, *h = s & 0xffff, s != 0;
+}
 int movie_quiet(uint64_t obj) {
     Movie *m = find(obj);
     if (!m) return 1;
@@ -645,6 +649,7 @@ static void ov_configure(Cpu *c) {
     release_codec(m);
     m->w = w;
     m->h = h;
+    plat_xchg32(&g_picture, w << 16 | h);
     if (!vpx_open(m)) rt_fatal("movie: libvpx VP9 decoder initialisation");
     for (int i = 0; i < IN_BUFS; i++) m->in[i] = mem_kernel_alloc(IN_CAP, 0x1000);
     smooth_open(m);

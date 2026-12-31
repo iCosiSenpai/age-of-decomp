@@ -1,4 +1,4 @@
-ce8faba52a5b75e13f73d0c5f9035217ed71dac6
+2e3a39c6c3f32e6cd1f21a74a0d6e4828c3a2a30
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-24) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-25). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -86,5 +86,12 @@ ce8faba52a5b75e13f73d0c5f9035217ed71dac6
 # game or a launcher that shows no window: ours (--play, lib.rs headless), so start says "opens": "game";
 # Verified Copies left the box, nup_build_id still finds and checks the copy. 0.95 Beta 2 (what players have)
 # reads a profile without deny_unknown_fields, so it ignores the new key.
+# Read since ce8faba (GitHub #190; main on 2026-12-30, 2e3a39c): a setup step that only checks stays on one number between
+# 0 and 1 and ends with "progress 1 Already built", or the build window opens after every update (#1992): cli.rs Progress
+# does since 0.4.9; a check longer than 5 s opens it all the same; ram as one plain amount is checked, a sixth may be
+# missing (#2064): our "16 GB" passes on a 16 GB Steam Deck; graphics.vulkan is checked by version on Windows; releases
+# built by a CI from the repo (#1911): ours are; a {data} folder that ends with a slash is made before the start (#2083):
+# not needed, ours makes its own; keeps_copy (#1999, #2008): not used, the game reads the player's .nup. Not ours:
+# player_games, packed-twice zips, {game} and {game_id}.
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.

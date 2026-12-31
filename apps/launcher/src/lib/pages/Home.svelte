@@ -18,6 +18,7 @@
   let nupOk = $derived(app.launcher?.game.nup_present ?? false);
   // The graphics card the game will use: the one chosen in Display when it can run the game, else the best that can.
   let gpu = $derived(gpuInUse(app.system?.gpus ?? [], app.settings));
+  let size = $derived(app.valueIn(app.settings, 'output_res'));
   let quick = $derived(catalog.settings.filter((s) => ['output_res', 'fps_limit', 'fullscreen'].includes(s.key)));
 </script>
 
@@ -42,7 +43,7 @@
         {#if engineChanged}
           <span class="chip warn"><Icon name="refresh" size={15} /> {tr('Rebuild available')}</span>
         {/if}
-        <span class="chip"><Icon name="display" size={15} /> {(app.settings.output_res ?? 'auto') === 'auto' ? tr('Automatic') : app.settings.output_res} · {app.settings.fps_limit ?? '60'} FPS</span>
+        <span class="chip"><Icon name="display" size={15} /> {size === 'auto' ? tr('Automatic') : size} · {app.valueIn(app.settings, 'fps_limit')} FPS</span>
         {#if gpu}
           <span class="chip"><Icon name="chip" size={15} /> {gpu.label}</span>
         {:else if app.system?.gpus.length}
@@ -54,7 +55,7 @@
 
   <div class="play-row">
     {#if built}
-      <button class="btn primary play" data-autofocus disabled={app.game.running || !nupOk} onclick={() => app.play()}>
+      <button class="btn primary play" data-autofocus disabled={app.game.running || app.move.running || !nupOk} onclick={() => app.play()}>
         <Icon name="play" size={22} />
         {!app.game.running ? tr('Play') : app.game.fetching !== null ? tr('Downloading AMD FSR… {percent}%', { percent: Math.round(app.game.fetching * 100) }) : app.game.opened ? tr('Playing…') : tr('Starting…')}
       </button>

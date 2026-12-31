@@ -284,6 +284,18 @@ pub fn hdr_screen() -> Option<bool> {
     }
 }
 
+/// This PC is a Steam Deck, as the game decides it for its Device profile (runtime/cfg.c `on_steam_deck`).
+pub fn on_steam_deck() -> bool {
+    let line = |file: &str| {
+        std::fs::read_to_string(format!("/sys/class/dmi/id/{file}")).ok().and_then(|text| text.lines().next().map(str::to_string))
+    };
+    is_steam_deck(std::env::var("SteamDeck").ok().as_deref(), line("board_vendor").as_deref(), line("product_name").as_deref())
+}
+
+fn is_steam_deck(variable: Option<&str>, vendor: Option<&str>, product: Option<&str>) -> bool {
+    variable == Some("1") || (vendor == Some("Valve") && matches!(product, Some("Jupiter" | "Galileo")))
+}
+
 pub fn disk_info(path: &Path) -> DiskInfo {
     let (free, total) = path.ancestors().find(|p| p.exists()).and_then(disk_space).unzip();
     let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
@@ -297,7 +309,7 @@ pub fn disk_info(path: &Path) -> DiskInfo {
 
 /// The free bytes for this user and all of them, on the disk a folder is on. Asked of the folder, as the engine does: a
 /// list of the disks leaves out network drives, and the setup then found 0 GB there.
-fn disk_space(folder: &Path) -> Option<(u64, u64)> {
+pub(crate) fn disk_space(folder: &Path) -> Option<(u64, u64)> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -444,6 +456,20 @@ mod tests {
         let ours: Vec<&str> = table.split("(\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
         assert_eq!(ours, wanted);
         assert_eq!(wanted.len(), 12);
+    }
+
+    #[test]
+    fn a_steam_deck_is_known_as_the_game_knows_it() {
+        assert!(is_steam_deck(Some("1"), None, None));
+        assert!(is_steam_deck(None, Some("Valve"), Some("Jupiter")) && is_steam_deck(Some("0"), Some("Valve"), Some("Galileo")));
+        assert!(!is_steam_deck(None, Some("Valve"), Some("Index")) && !is_steam_deck(None, Some("ASUS"), Some("Jupiter")));
+        assert!(!is_steam_deck(None, None, None));
+        let game = include_str!("../../../../engine/source/runtime/cfg.c");
+        let rule = game.split_once("static int on_steam_deck(void) {").unwrap().1.split_once("\n}").unwrap().0;
+        for part in ["getenv(\"SteamDeck\")", "!strcmp(env, \"1\")", "board_vendor", "\"Valve\"", "product_name", "\"Jupiter\"", "\"Galileo\""] {
+            assert!(rule.contains(part), "{part}");
+        }
+        assert_eq!(rule.matches("strcmp(").count(), 4, "no other way is known to the game");
     }
 
     #[test]

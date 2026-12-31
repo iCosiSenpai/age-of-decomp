@@ -17,10 +17,10 @@
   // the help's first sentence (Latin or CJK full stop), for brief rows
   const firstSentence = (text: string) => text.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/)?.[0] ?? text;
 
-  const valueIn = (settings: SettingValues) => (s.source === 'gpus' ? gpuChosen(app.system?.gpus ?? [], settings) : (settings[s.key] ?? s.default));
+  const valueIn = (settings: SettingValues) => (s.source === 'gpus' ? gpuChosen(app.system?.gpus ?? [], settings) : app.valueIn(settings, s.key));
   let value = $derived(valueIn(app.settings));
   let off = $derived(app.inactive(s));
-  let changed = $derived(value !== s.default);
+  let changed = $derived(value !== app.defaultOf(s));
   let waits = $derived(app.waits(s, valueIn));
 
   let dynamicOptions = $derived.by(() => {
@@ -62,7 +62,12 @@
     return [];
   });
 
-  let choiceOptions = $derived((s.choices ?? []).map((c) => ({ value: c.value, label: trc(c.label) })));
+  let choiceOptions = $derived.by(() => {
+    const opts = (s.choices ?? []).map((c) => ({ value: c.value, label: trc(c.label) }));
+    // a value the catalogue does not offer: the Steam Deck's own window size, a line written by hand
+    if (s.kind === 'choice' && !opts.some((o) => o.value === value)) opts.push({ value, label: value.replace(/^(\d+)x(\d+)$/, '$1 × $2') });
+    return opts;
+  });
 </script>
 
 <div class="row" class:off>

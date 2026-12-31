@@ -1,5 +1,6 @@
 //! GitHub release updates. Downloads are staged beside the installed compiler; a separate copy of aod-cli
 //! waits for the UI to exit, swaps only release-owned paths, rolls back failures, and restarts the compiler.
+use crate::paths::under_recomplauncher;
 use reqwest::blocking::Client;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,19 @@ struct Release { tag_name: String, draft: bool, #[serde(default)] prerelease: bo
 pub struct UpdateInfo {
     current: String,
     latest: Option<String>,
+    /// `latest` is newer than this version.
+    newer: bool,
+    /// ... and this launcher can install it: the window offers "Update and restart". On Linux it shows where the new
+    /// version is.
     available: bool,
+}
+
+impl UpdateInfo {
+    fn of(latest: Option<(String, Version)>, installs: bool) -> Result<UpdateInfo, String> {
+        let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
+        let newer = latest.as_ref().is_some_and(|(_, version)| *version > current);
+        Ok(UpdateInfo { current: crate::VERSION.into(), latest: latest.map(|(tag, _)| tag), newer, available: newer && installs })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,27 +90,19 @@ fn newest(releases: &[Release]) -> Option<(&Release, Version)> {
         .max_by(|a, b| a.1.cmp(&b.1))
 }
 
+/// What a release has for this system: a version whose files for it are not there yet is not offered.
 fn asset_name(tag: &str) -> String {
-    format!("AgeOfDecomp-{tag}-Windows-x64.zip")
-}
-
-/// RecompLauncher installs its games' updates and sets `RECOMPLAUNCHER` in what it starts: a program's own updater
-/// and its update check stay off there (its developer guide, "Not allowed"; RecompLauncher's issue #653).
-fn managed_by_recomplauncher() -> bool {
-    std::env::var_os("RECOMPLAUNCHER").is_some()
+    format!("AgeOfDecomp-{tag}-{}", if cfg!(windows) { "Windows-x64.zip" } else { "Linux-x64.AppImage" })
 }
 
 pub fn check() -> Result<UpdateInfo, String> {
-    // Under RecompLauncher there is no check at all, not only no offer: its guide lists an update check that runs
-    // with RECOMPLAUNCHER set among the things a release must not do.
-    if managed_by_recomplauncher() {
-        return Ok(UpdateInfo { current: crate::VERSION.into(), latest: None, available: false });
+    // RecompLauncher installs its games' updates, and a program's own updater and update check stay off there (its
+    // developer guide, "Not allowed"; RecompLauncher's issue #653): there is no check at all, not only no offer.
+    if under_recomplauncher() {
+        return UpdateInfo::of(None, false);
     }
     let (_, list) = release_feed()?;
-    let latest = newest(&list);
-    let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
-    Ok(UpdateInfo { current: crate::VERSION.into(), latest: latest.as_ref().map(|(r, _)| r.tag_name.clone()),
-        available: cfg!(windows) && !managed_by_recomplauncher() && latest.is_some_and(|(_, v)| v > current) })
+    UpdateInfo::of(newest(&list).map(|(r, v)| (r.tag_name.clone(), v)), cfg!(windows))
 }
 
 /// Why the update that has just been tried did not go in: `apply` starts the launcher again with it. Not with the check
@@ -174,7 +179,7 @@ fn extract(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
 
 pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
     // `check` offers nothing in either case
-    if !cfg!(windows) || managed_by_recomplauncher() { return Err("updates are not installed from here".into()); }
+    if !cfg!(windows) || under_recomplauncher() { return Err("updates are not installed from here".into()); }
     let destination = std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().to_path_buf();
     if !destination.join("build-info.json").is_file() || !destination.join("engine/bundle.json").is_file() {
         return Err("Run the compiler from the downloaded release folder to install updates.".into());
@@ -256,7 +261,7 @@ fn held_open(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
 }
 
-fn rename(from: &Path, to: &Path, until: Instant) -> std::io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path, until: Instant) -> std::io::Result<()> {
     loop {
         match fs::rename(from, to) {
             Err(e) if held_open(&e) && Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
@@ -365,13 +370,31 @@ mod tests {
 
     #[test]
     fn selects_published_compatible_semver() {
-        let releases: Vec<Release> = serde_json::from_str(r#"[
-            {"tag_name":"v0.9.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.9.0-Windows-x64.zip","url":"","size":0}]},
-            {"tag_name":"v0.10.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.10.0-Windows-x64.zip","url":"","size":0}]},
+        let releases: Vec<Release> = serde_json::from_str(&r#"[
+            {"tag_name":"v0.9.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.9.0-THIS","url":"","size":0}]},
+            {"tag_name":"v0.10.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.10.0-THIS","url":"","size":0}]},
+            {"tag_name":"v0.11.0","draft":false,"assets":[{"name":"AgeOfDecomp-v0.11.0-OTHER","url":"","size":0}]},
             {"tag_name":"v2.0.0","draft":true,"assets":[]},
             {"tag_name":"v3.0.0","draft":false,"assets":[]},
-            {"tag_name":"v4.0.0","draft":false,"prerelease":true,"assets":[{"name":"AgeOfDecomp-v4.0.0-Windows-x64.zip","url":"","size":0}]}]"#).unwrap();
+            {"tag_name":"v4.0.0","draft":false,"prerelease":true,"assets":[{"name":"AgeOfDecomp-v4.0.0-THIS","url":"","size":0}]}]"#
+            .replace("THIS", if cfg!(windows) { "Windows-x64.zip" } else { "Linux-x64.AppImage" })
+            .replace("OTHER", if cfg!(windows) { "Linux-x64.AppImage" } else { "Windows-x64.zip" })).unwrap();
         assert_eq!(newest(&releases).unwrap().0.tag_name, "v0.10.0");
+    }
+
+    /// On Linux, where the launcher installs no update, the page said "The compiler is up to date" with a newer version out.
+    #[test]
+    fn a_newer_version_is_told_also_where_it_is_not_installed_from_here() {
+        let of = |tag: &str, installs: bool| {
+            let info = UpdateInfo::of(Some((tag.into(), Version::parse(tag.trim_start_matches('v')).unwrap())), installs).unwrap();
+            (info.latest.unwrap(), info.newer, info.available)
+        };
+        assert_eq!(of("v999.0.0", true), ("v999.0.0".into(), true, true));
+        assert_eq!(of("v999.0.0", false), ("v999.0.0".into(), true, false));
+        assert_eq!(of("v0.0.1", true), ("v0.0.1".into(), false, false));
+        assert_eq!(of(&format!("v{}", crate::VERSION), true), (format!("v{}", crate::VERSION), false, false));
+        let none = UpdateInfo::of(None, true).unwrap();
+        assert_eq!((none.latest, none.newer, none.available), (None, false, false));
     }
 
     #[test]

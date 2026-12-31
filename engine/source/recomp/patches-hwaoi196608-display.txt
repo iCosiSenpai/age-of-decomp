@@ -572,6 +572,27 @@ site aod_cheat_health main 011c5b50 bd004c00 53027d4b 5ac0116b 53057d6b 4b0b03eb
 # a placement showed main+11c9c90 writing it (called from main+edd9a0 and main+ec1500).
 set aod_cheat_battery TOTK_CHEAT_BATTERY 0
 site aod_cheat_battery main 011c9e94 bd00fd22 1e216842 bd00fd22
+# More materials (set aod_cheat_materials, CHEAT_MATERIALS=2|5|10; GitHub #189): the materials are 400 u16 at +0xc94 of the
+# player's data record (the one with the rupees), a material's number less one as the index, 9,999 at most or less for some
+# (u16 at +8 of the material's 0x20-byte entry). Spending is inlined in ten places (`subs`, the cap, `strh`); everything
+# that adds goes through one function, main+132dbf8 (w0 the material, w1 how many, then w20), with `add w12, w12, w20, uxth`
+# at main+132dd08 before the cap. The set adds the count as many times as the word at page +0x224 says; the cap stays.
+# Six callers: a battle's spoils and rewards, a shop, a facility. Found 2026-12-31 from the cap's constant (0x270f).
+set aod_cheat_materials TOTK_CHEAT_MATERIALS 0
+site aod_cheat_materials main 0132dd08 0b34218c @page:x13 b94225ad 12003e8e 1b0d31cc
+# More experience (set aod_cheat_exp, CHEAT_EXP=2|5|10; GitHub #189): a character's record begins with the experience, a u32,
+# and has the level as a byte at +0x4c. Two functions add to it (x0 a pointer to the record's, w1 how much) and look the
+# level up in a table of 100: main+126ed00, held under the last level's experience, and main+126eea0, which stops one short
+# of the next level (a mission's flag asks for it). In battle three places call one or the other, and the set multiplies w1
+# there by the word at page +0x228, in the instruction that makes x0. The other callers, which pay for a level or set one,
+# give the exact difference and stay as they are. x9 is free there: a call follows.
+set aod_cheat_exp TOTK_CHEAT_EXP 0
+site aod_cheat_exp main 011e5a80 910003e0 @page:x9 b9422929 1b097c21 910003e0
+site aod_cheat_exp main 011e5a90 910003e0 @page:x9 b9422929 1b097c21 910003e0
+site aod_cheat_exp main 011e5f78 910003e0 @page:x9 b9422929 1b097c21 910003e0
+site aod_cheat_exp main 011e5f88 910003e0 @page:x9 b9422929 1b097c21 910003e0
+site aod_cheat_exp main 011fa644 d10143a0 @page:x9 b9422929 1b097c21 d10143a0
+site aod_cheat_exp main 011fa654 d10143a0 @page:x9 b9422929 1b097c21 d10143a0
 # Two players (sets aod_coop_60 and aod_coop_enemies, COOP_60 and COOP_ENEMIES; Age of Decomp, GitHub #140). When a battle
 # is set up, main+11b00c0 compares the number of players (w22) with one and picks three things: the update interval in
 # 60 Hz ticks, 1 or 2 (cinc w14, stored through the pointer at main+284e650 into main+28966a8, which main+1af5ae0 hands to

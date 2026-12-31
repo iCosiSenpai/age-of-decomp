@@ -288,3 +288,22 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   without one. Measured: an engine-only update in 7.4 s with no compile (0.6 s link); the game started and closed
   normally. Linux: the bundle's LLVM has no llvm-ar, so stage passes the developer's `toolchain/tools/llvm-ar` (`--ar`).
   `tests/hwaoi/test_prebuilt_runtime.py`, `test_compiler_cache.py` (the bundle's library is linked).
+
+## Since the eleventh audit (0.4.9)
+
+- **The sound's lead** (`audout.c out_watch`, GitHub #193): two of what the system takes at once plus a guest buffer. SDL's
+  period says only what was asked for; under PipeWire several of SDL's buffers go together. What a tick later than 6 ms saw
+  does not count, nor one or two large blocks in 5 s. The log says it: "the system takes N frames at once".
+- **Films on wide pictures** (`film_fit.h`, `vk_exec_draw.c film_draw`, GitHub #194): the game's copy of a film over its
+  scene (up to 6 vertices, one texture of the last film's size, no depth, a target as large as the pass) gets a viewport of
+  its own shape and black sides.
+- **A draw's descriptor inputs** (`rs_list`) must name every handle `bind_resources` reads, buffer textures too:
+  `BIND_SKIP=check` stops at a skip that was wrong.
+- **`aod_cheat_materials`, `aod_cheat_exp`** (`CHEAT_MATERIALS`, `CHEAT_EXP` = 0, 2, 5, 10; GitHub #189): the words at page
+  +0x224 and +0x228 (`patches.c`). The addresses are with the sets in `patches-hwaoi196608-display.txt`.
+- **Generated files after a power cut** (`cache.py drop_unverified`, state key `generated_checked`): before the generator
+  runs, files that differ from the record are deleted, because its chunk cache trusts size and time. `gen.py`'s own text is
+  part of every chunk's key: a change there makes every player's game translate again.
+- **Large textures by their written rows** (`tex_rows.h`, `vk_texture.c upload_rows`): an uncompressed 2D texture of
+  256 KiB or more, one level, one layer, whose storage was written since its last upload gets the rows of those pages only
+  (`vk_mem_changed_spans`, after `vk_mem_changed_snap` made the snapshot). Everything else is uploaded whole.

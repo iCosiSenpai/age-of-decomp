@@ -36,8 +36,10 @@ only when its inputs change, and forks hardlink the object into every private bu
 obj/objects.sha256 (SHA-256, size and mtime of every object it compiled). After Ninja finishes and before the link,
 build_game.py hashes the objects, compares each one whose size and mtime match its manifest entry, and records the
 objects Ninja just rebuilt (new mtime). A mismatch deletes the object, Ninja recompiles it, and the build prints the
-summary line. A fork checks the hardlinked generated objects against build/<version>/obj/objects.sha256 (read-only; a
-bad shared object stops the fork and asks for a main build run, which recompiles it and breaks the shared inode).
+summary line. The same goes for an object without an entry that is no object file: a PC that lost its power during a
+compile can have zeros under the object's name, with the size and time that Ninja's log knows as built. A fork checks
+the hardlinked generated objects against build/<version>/obj/objects.sha256 (read-only; a bad shared object stops the
+fork and asks for a main build run, which recompiles it and breaks the shared inode).
 
 Compile concurrency uses available physical RAM and system commit. One large unit is budgeted at 2.5 GiB, other
 workers at 512 MiB, plus 1 GiB headroom; C units over 4 MiB use a one-job pool. Each phase reports its wall time and peak memory
@@ -660,10 +662,20 @@ def write_manifest(path, man):
     pending.replace(path)
 
 
+# What clang and windres (-O coff) write first: COFF for x86-64, COFF with more than 65,279 sections, ELF
+OBJECT_STARTS = (b'\x64\x86', b'\0\0\xff\xff', b'\x7fELF')
+
+
+def is_object(path):
+    with open(path, 'rb') as f:
+        return f.read(4).startswith(OBJECT_STARTS)
+
+
 def check_objects(out, objects, man, record):
     """Compare objects with the manifest man. An object whose size and mtime match its entry is hashed and must equal
-    it; any other object was just (re)built, so with record its hash enters man. Returns (verified, bad, unrecorded):
-    the objects with a wrong hash, and with record False the ones without a current entry."""
+    it; any other object was just (re)built, so with record its hash enters man if the file is an object at all. Returns
+    (verified, bad, unrecorded): the objects with a wrong hash and the files that are no object, and with record False
+    the ones without a current entry."""
     verified, bad, unrecorded = 0, [], []
     for o in objects:
         rel = o.relative_to(out / 'obj').as_posix()
@@ -674,6 +686,8 @@ def check_objects(out, objects, man, record):
                 verified += 1
             else:
                 bad.append(o)
+        elif record and not is_object(o):
+            bad.append(o)
         elif record:
             man[rel] = (file_sha256(o), st.st_size, st.st_mtime_ns)
             verified += 1
@@ -701,9 +715,10 @@ def verify_objects(out, objs, borrowed, main_out, pairs, base, env):
     recompiled = 0
     if bad:
         for o in bad:
-            print(f'build_game: object {flag_path(o)} does not match its hash; deleting it to recompile')
+            print(f'build_game: object {flag_path(o)} is damaged (another hash than when it was compiled, or no object '
+                  'file); deleting it to recompile')
             o.unlink()
-        ninja_build(base, [ninja_path(o) for o in bad], env)
+        ninja_build(base, [flag_path(o) for o in bad], env)
         recompiled = len(bad)
         verified += check_objects(out, bad, man, True)[0]
     write_manifest(man_path, man)
@@ -721,7 +736,7 @@ def verify_objects(out, objs, borrowed, main_out, pairs, base, env):
         if unrecorded:
             print(f'build_game: warning: {len(unrecorded)} shared objects have no current hash in '
                   f'{flag_path(main_out / "obj" / MANIFEST)}; build {flag_path(main_out)} once to record them')
-    print(f'objects verified: {verified}, recompiled after a hash mismatch: {recompiled} ({time.monotonic() - t0:.1f} s)')
+    print(f'objects verified: {verified}, recompiled because damaged: {recompiled} ({time.monotonic() - t0:.1f} s)')
 
 
 # ---- Windows job object: peak memory of a process tree

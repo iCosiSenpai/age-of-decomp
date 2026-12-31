@@ -1,5 +1,5 @@
 """Owned workspace synchronization and verified build-stage reuse."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -57,10 +57,18 @@ class Hashes:
         return value
 
     def save(self):
-        """Keeps the files hashed or found in this setup; an unchanged record is not written again."""
-        if self.record is not None:
+        """Keeps the files hashed or found in this setup; an unchanged record is not written again. A record that
+        cannot be written (a virus scanner holds it, the disk is full) only means that the next setup reads the files
+        again: it neither ends a finished setup nor takes the place of the reason a step failed for."""
+        if self.record is None:
+            return
+        try:
             write_changed(self.record, json.dumps({"format": 1, "files": self.seen}, sort_keys=True,
                                                   separators=(",", ":")).encode("utf-8"))
+        except OSError as error:
+            with suppress(OSError):   # a full disk refuses compiler.log this line too
+                print(f"  {self.record.name} could not be written ({error}): the next setup reads every file again.",
+                      flush=True)
 
 
 def file_digest(path, hashes=None):
@@ -72,11 +80,16 @@ def write_synced(path, data):
     one afterwards, not one of zeros."""
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_name(f".{path.name}.{os.getpid()}.part")
-    with pending.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    pending.replace(path)
+    try:
+        with pending.open("wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        pending.replace(path)
+    except OSError:
+        with suppress(OSError):
+            pending.unlink()
+        raise
 
 
 def write_changed(path, data):
@@ -234,6 +247,33 @@ def generation_key(output, manifest):
 def generated_files(folder, hashes=None):
     return {p.relative_to(folder).as_posix(): file_digest(p, hashes) for p in sorted(folder.rglob("*"))
             if p.is_file() and not p.name.startswith(".") and p.suffix in (".c", ".h", ".json", ".txt")}
+
+
+def ends_in_zeros(path):
+    """Whether a text file lost its bytes with the PC's power: they read as zeros from some point to the end."""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(-1, os.SEEK_END)
+            return stream.read(1) == b"\0"
+    except OSError:   # missing or empty: its hash says so
+        return False
+
+
+def drop_unverified(folder, recorded):
+    """Run before the generator works over an earlier run's files: its chunk cache (recomp/gen.py chunk-cache.json) knows
+    a chunk by its size and time alone, and would keep one that a power cut left as zeros. Deletes, so that they are made
+    again, the files in the modules' folders whose SHA-256 is not the one in `recorded` ({path: SHA-256} of the last
+    finished generation); without such a record, the chunk caches, and the generator then compares every chunk's text
+    with its file. The bytes are read: the record of `Hashes` may be older than the damage. The files beside the modules'
+    folders stay: the generator compares or rewrites them itself, and refuses a folder without its hwaoi-input.json.
+    Returns how many files it deleted."""
+    dropped = 0
+    for path in sorted(folder.glob("*/*")):
+        name = path.relative_to(folder).as_posix()
+        if path.is_file() and (digest(path) != recorded.get(name) if recorded else path.name == "chunk-cache.json"):
+            path.unlink()
+            dropped += 1
+    return dropped
 
 
 def resource_cache(folder, identity, exefs, nup, previous, prepared=False):

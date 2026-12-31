@@ -1,7 +1,10 @@
 """Memory-aware concurrency and real incremental compiler/dependency invalidation."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -116,6 +119,59 @@ class BuildSpeedTests(unittest.TestCase):
                 text, _, _ = build_game.ninja_file(root, out, {"main": [gen]}, 2, toolchain_stamp=wide)
                 game = next(l for l in text.splitlines() if l.startswith("build ") and ": cc_gen " in l)
                 self.assertTrue(game.endswith("| " + build_game.ninja_path(wide)), game)
+
+    def test_a_new_object_is_recorded_only_when_it_is_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp); folder = out / "obj" / "main"; folder.mkdir(parents=True)
+            good = {"coff.o": b"\x64\x86\x0a\0", "big.o": b"\0\0\xff\xff\x02\0\x64\x86", "elf.o": b"\x7fELF\x02\x01"}
+            bad = {"zeros.o": bytes(4096), "empty.o": b"", "short.o": b"\x64", "text.o": b"// a.c"}
+            for name, data in {**good, **bad}.items():
+                (folder / name).write_bytes(data)
+            man = {}
+            verified, damaged, _ = build_game.check_objects(out, sorted(folder.iterdir()), man, True)
+            self.assertEqual((verified, sorted(p.name for p in damaged)), (3, sorted(bad)))
+            self.assertEqual(sorted(man), sorted("main/" + name for name in good))
+
+    @unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang/Ninja")
+    def test_an_object_that_lost_its_bytes_is_compiled_again(self):
+        # The power went while the game compiled: the object has its name, size and time but zeros for its bytes, Ninja's
+        # log has it as built, and objects.sha256, written when the compile ends, does not know it yet
+        with tempfile.TemporaryDirectory(prefix="hwaoi-lost object-") as tmp:
+            root = Path(tmp); out = root / "out"; out.mkdir()
+            a = root / "a.c"; a.write_text("int a(void){return 1;}")
+            (out / "modules.c").write_text("int a(void);int main(void){return a()!=1;}")
+            icon = root / "game.ico"   # one pixel: the .rc's object is made by llvm-windres, not by clang
+            image = struct.pack("<IiiHHIIiiII", 40, 1, 2, 1, 32, 0, 8, 0, 0, 0, 0) + bytes(8)
+            icon.write_bytes(struct.pack("<HHH4BHHII", 0, 1, 1, 1, 1, 0, 0, 1, 32, len(image), 22) + image)
+            values = {"CLANG": aod_toolchain.CLANG, "DEPS": aod_toolchain.DEPS, "ICON": icon,
+                      "WINDRES": aod_toolchain.CLANG.parent / "llvm-windres.exe"}
+            with patch.multiple(build_game, **values), patch.object(build_game, "runtime_sources", side_effect=lambda *args: []):
+                text, objs, exe = build_game.ninja_file(root, out, {"main": [a]}, 2)
+            (out / "build.ninja").write_text(text)
+            base = [str(aod_toolchain.NINJA), "-f", str(out / "build.ninja")]; env = dict(os.environ)
+            def ninja(target):
+                return subprocess.run([*base, target], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(ninja("objects").returncode, 0)
+            every = [o for v in objs.values() for o in v]; whole = {o: o.read_bytes() for o in every}
+            self.assertEqual(sorted(o.name for o in every), ["a.o", "game_icon.o", "modules.o"])
+            for o in every:
+                st = o.stat(); o.write_bytes(bytes(st.st_size)); os.utime(o, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertIn("no work to do", ninja("objects").stdout)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                build_game.verify_objects(out, objs, False, out, None, base, env)
+            self.assertIn("recompiled because damaged: 3", said.getvalue())
+            for o in every:   # the same but for COFF's time stamp, bytes 4 to 8
+                self.assertEqual((o.read_bytes()[:4], o.read_bytes()[8:]), (whole[o][:4], whole[o][8:]), o.name)
+            man = build_game.read_manifest(out / "obj" / build_game.MANIFEST)
+            self.assertEqual({k: v[0] for k, v in man.items()},
+                             {o.relative_to(out / "obj").as_posix(): build_game.file_sha256(o) for o in every})
+            self.assertEqual(ninja(build_game.flag_path(exe)).returncode, 0)
+            self.assertEqual(subprocess.run([str(exe)], timeout=5).returncode, 0)
+            # The next build compiles nothing and finds every object as recorded
+            with contextlib.redirect_stdout(said):
+                build_game.verify_objects(out, objs, False, out, None, base, env)
+            self.assertIn("objects verified: 3, recompiled because damaged: 0", said.getvalue())
 
     @unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang/Ninja")
     def test_ninja_noop_parallelism_and_compiler_stamp(self):
