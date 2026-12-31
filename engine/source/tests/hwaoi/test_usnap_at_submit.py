@@ -1,7 +1,7 @@
 """With the asynchronous replay the uniform blocks of a submission are copied at the submit call (vk_usnap.c vk_usnap_take).
 
 The game goes on as soon as nvnQueueSubmitCommands returns and rewrites uniform blocks the GPU has not read yet (HWAoI about
-62 KiB in every frame of its last battle, from 1 ms after the submit), while the replay of that submission may start up to a
+62 KiB in every frame of a battle, from 1 ms after the submit), while the replay of that submission may start up to a
 frame later. A copy made there had the next frame's bytes in it. The whole of runtime/vk_usnap.c runs here on made-up
 recordings, without a GPU: "video memory" is ordinary memory, and the test plays the game, the queue and the GPU's writes."""
 from pathlib import Path
@@ -130,6 +130,15 @@ int main(void) {
     VkUsnap *sd = vk_usnap_take(&ra, 1);
     vk_usnap_begin(NULL, 0, 300); CHECK(seen(0x1000) == -1); vk_usnap_end(300);
     vk_usnap_given(sd), vk_usnap_begin(&ra, 1, 301); CHECK(seen(0x1000) == 255); vk_usnap_end(301), gpu_finished(301);
+    // An empty submission is never recorded: its copy goes back when the next one is given, and the next one's counts.
+    VkUsnap *empty = vk_usnap_take(NULL, 0);
+    vk_usnap_given(empty);
+    game_writes(0x1000, 0x400, 7);
+    VkUsnap *after = vk_usnap_take(&ra, 1);
+    CHECK(after != empty);
+    vk_usnap_given(after), vk_usnap_begin(&ra, 1, 302); CHECK(seen(0x1000) == 7); vk_usnap_end(302), gpu_finished(302);
+    VkUsnap *one = vk_usnap_take(NULL, 0), *two = vk_usnap_take(NULL, 0);
+    CHECK((one == empty || two == empty) && one != two && nmade == before);
     vk_usnap_shutdown();
     printf("%d checks passed\n", checks);
     return 0;

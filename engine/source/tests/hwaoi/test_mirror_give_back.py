@@ -81,7 +81,7 @@ def source():
     room += between(m, "#define WHOLE_ROOM ", "static int whole_fits(") + function(m, "static int whole_fits(")
     back = between(m, "#define WHOLE_LEFT ", "static void mirror_forget(PoolRec *r) {")
     code = "\n".join((room, back, function(m, "static void mirror_forget(PoolRec *r) {")))
-    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
+    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n && !only_binds) maybe_split(ex);")
     return HEAD + records + r'''
 static void mirror_forget(PoolRec *r);
 static PlatMutex pool_lock;

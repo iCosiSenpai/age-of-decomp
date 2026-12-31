@@ -315,8 +315,8 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   the order of the writes in `tex_gen_bump`, `descriptor_opened` and `descriptor_registered` matters). These memories last from
   one submission to the next: `descriptor_state` looks at `vk_mem_pool_gen`, not at `vk_mem_gen`, which counts submissions.
   `SHADER_MEMO=check`, `TEX_MEMO=check` and `BIND_SKIP=check` compute every kept answer again and stop at a difference.
-- **Uniform blocks as of the submit call** (`vk_usnap.c`): the game rewrites about 62 KiB of them in every frame of the last
-  battle before the GPU is done with them, from 1 ms after `nvnQueueSubmitCommands` returned. The replay on the submitting
+- **Uniform blocks as of the submit call** (`vk_usnap.c`): the game rewrites about 62 KiB of them in every frame of a battle
+  (seen in Ambush in the Depths) before the GPU is done with them, from 1 ms after `nvnQueueSubmitCommands` returned. The replay on the submitting
   thread is safe, since the call returns after it, and lets the recorder make the copy (`rec_copy`,
   `tests/hwaoi/test_recorder_copy.py`); `REPLAY_ASYNC=1` takes the copy before it queues the submission (`vk_usnap_take`,
   GitHub #195, `tests/hwaoi/test_usnap_at_submit.py`).

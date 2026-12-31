@@ -17,8 +17,8 @@
 // The copy is taken at the submit call: where vk_exec_record starts when the replay runs on the submitting thread, which
 // comes back to the game only after it; by vk_usnap_take before the submission is queued with TOTK_REPLAY_ASYNC, where the
 // game goes on at once and the replay starts up to a frame later. HWAoI rewrites about 62 KiB of uniform blocks in every
-// frame before the GPU is done with them (the last battle, 2026-12-31: from 1 ms after the submit), so a copy taken at
-// the replay's start had the next frame's bytes in it. TOTK_UBO_SNAPSHOT=0 binds live memory as before; =ab alternates
+// frame before the GPU is done with them (Ambush in the Depths, 2026-12-31: from 1 ms after the submit), so a copy taken
+// at the replay's start had the next frame's bytes in it. TOTK_UBO_SNAPSHOT=0 binds live memory as before; =ab alternates
 // (TOTK_AB).
 #include <stdlib.h>
 #include <string.h>
@@ -294,18 +294,30 @@ VkUsnap *vk_usnap_take(const uint64_t *handles, int n) {
     return s;
 }
 
-// The replay thread, before it records that submission: vk_usnap_begin takes this copy instead of making one.
-void vk_usnap_given(VkUsnap *s) { U.given = 1, U.gave = s; }
+static void recycle(VkUsnap *s) {
+    s->nreg = 0, s->arena = NULL;
+    plat_mutex_lock(&free_lock);
+    s->next = free_snaps, free_snaps = s;
+    plat_mutex_unlock(&free_lock);
+}
+
+// The replay thread, before it records that submission: vk_usnap_begin takes this copy instead of making one. A submission
+// without a recording never gets there, and its copy goes back here.
+void vk_usnap_given(VkUsnap *s) {
+    if (U.gave) {
+        if (U.gave->arena) arena_done(U.gave->arena);
+        recycle(U.gave);
+    }
+    U.given = 1, U.gave = s;
+}
 
 static void adopt(VkUsnap *s) {
     Reg *reg = U.reg;
     int creg = U.creg;
     U.reg = s->reg, U.creg = s->creg, U.nreg = s->nreg, U.arena = s->arena;
     U.refused += s->refused, U.copy_ns += s->ns;
-    s->reg = reg, s->creg = creg, s->nreg = 0, s->arena = NULL;
-    plat_mutex_lock(&free_lock);
-    s->next = free_snaps, free_snaps = s;
-    plat_mutex_unlock(&free_lock);
+    s->reg = reg, s->creg = creg;
+    recycle(s);
 }
 
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
