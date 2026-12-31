@@ -286,7 +286,15 @@ extern "C" int nvn2_ir_bank_version(const uint8_t* control) {
 // The dump name (gfx_shader_nvn2_hash) of the NVN 2 stage a lowered code buffer came from, or 0. Lowered buffers live
 // for the process, so their addresses never name another stage.
 extern "C" uint64_t nvn2_origin(const uint8_t *code) {
+    // The replay names both stages of every draw: a name found once is found again without the lock. An entry of origins
+    // is never removed or changed and its node never moves, so a pointer to it holds for the process.
+    static std::atomic<const std::pair<const uint8_t *const, uint64_t> *> found[4096];
+    auto &near_one = found[static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code)) * 0x9E3779B97F4A7C15ull >> 52];
+    const auto *n = near_one.load(std::memory_order_acquire);
+    if (n && n->first == code) return n->second;
     std::lock_guard<std::mutex> g(lock);
     auto it = origins.find(code);
-    return it == origins.end() ? 0 : it->second;
+    if (it == origins.end()) return 0;
+    near_one.store(&*it, std::memory_order_release);
+    return it->second;
 }

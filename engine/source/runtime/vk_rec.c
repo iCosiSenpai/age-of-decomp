@@ -41,7 +41,7 @@ enum {
     R_SetDepthWriteEnable, R_SetFrontFace, R_SetPrimitiveRestartEnable, R_SetPrimitiveTopology,
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
-    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb, R_Crumb,
+    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb, R_Crumb, R_Copy,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -194,6 +194,17 @@ void rec_end(void) {
     if (!rec_live) return;
     rec_drain();
     rec_live = 0;
+}
+
+typedef struct { void *to; const void *from; size_t n; } A_Copy;
+void rec_copy(void *to, const void *from, size_t n) {
+    if (!rec_live) {
+        memcpy(to, from, n);
+        return;
+    }
+    A_Copy *a = put(R_Copy, sizeof *a);
+    *a = (A_Copy){to, from, n};
+    pub();
 }
 
 // TOTK_REC_END (default 1): the thread that recorded the part also ends it, after the breadcrumb crumb (kind 0: none)
@@ -682,6 +693,7 @@ static void exec_packet(uint32_t op, void *p) {
     case R_BlendEquation: { A_Targets *a = p; ((PFN_vkCmdSetColorBlendEquationEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_Crumb: { A_Crumb *a = p; vk_crumb(cb, a->kind, a->n); break; }
+    case R_Copy: { A_Copy *a = p; memcpy(a->to, a->from, a->n); break; }
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);

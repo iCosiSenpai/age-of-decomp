@@ -359,6 +359,7 @@ typedef struct {
     int kind, n, has_crop, crop[4], hold;
     uint64_t value, submit_no, at, queued, submitted_ticks;
     uint64_t *h;
+    VkUsnap *snap;      // RI_SUBMIT: its uniform blocks as of the submit call
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
                         // RI_WRITE_BACK: at is the guest address, queued the size
 } ReplayItem;
@@ -405,6 +406,7 @@ uint64_t gfx_replayed_submits(void) {
 
 static uint64_t submit_sync(const uint64_t *handles, int n, uint64_t submitted_ticks) {
     vk_sync_start();
+    perf_submit_thread();
     aod_fg_render_begin();   // frame generation: the frame's first submission ends its simulation (Reflex's marks)
     vk_present_drain();
     vk_texture_new_submit();
@@ -424,6 +426,7 @@ static void replay_main(void *arg) {
         plat_cond_broadcast(&rcv);
         plat_mutex_unlock(&rl);
         if (it.kind == RI_SUBMIT) {
+            vk_usnap_given(it.snap);
             uint64_t f = submit_sync(it.h, it.n, it.submitted_ticks);
             if (f != it.value)
                 rt_fatal("vk: replayed submission signalled %llu, queued as %llu", (unsigned long long)f,
@@ -625,6 +628,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n, uint64_t submitted_
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
     }
+    it.snap = vk_usnap_take(handles, n);   // the game goes on as soon as this returns, and rewrites them
     return replay_enqueue(&it);
 }
 static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); vk_sync_finish(); }

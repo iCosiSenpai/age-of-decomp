@@ -72,7 +72,9 @@ static void register_texture(dpool_t *pool, int id, const tex_t *t) {
 static void provide(PoolRec *record) {
     pidx_ent e = {.lo = record->lo, .hi = record->lo + record->size, .buf = record, .key = record};
     if (!pidx_insert(&pool_index, &e)) rt_fatal("pool-index allocation\n");
+    pool_gen++;                          // as index_put, pool_retire and MapVirtual do with every change of the map
 }
+static int unmap(PoolRec *record) { pool_gen++; return pidx_remove(&pool_index, record, NULL); }
 static const VkTexImage *lookup(const dpool_ref *pool, int id) {
     view_t view; int has_view;
     lock(); const VkTexImage *r = vk_texture_by_id_locked(pool, id, &view, &has_view); unlock();
@@ -160,12 +162,31 @@ int main(void) {
     provide(&alias); VkDescKey host_key;
     CHECK(vk_mem_descriptor_key(refs[0].addr + (uint64_t)id * 32, 32, &host_key));
     CHECK(!host_key.storage && !imported[0].used && !alias.used && !alias.stouched);
-    CHECK(pidx_remove(&pool_index, &imported[0], NULL));
+    CHECK(unmap(&imported[0]));
     vk_texture_descriptors_retire(imported[0].lo, imported[0].size, 0);
     CHECK(lookup(&refs[0], id) && vk_texture_slot_token(&refs[0], id) == alias_token);
-    CHECK(pidx_remove(&pool_index, &alias, NULL));
+    CHECK(unmap(&alias));
     vk_texture_descriptors_retire(alias.lo, alias.size, 0);
-    CHECK(!lookup(&refs[0], id));
+    CHECK(!lookup(&refs[0], id) && !vk_texture_slot_token(&refs[0], id));
+    CHECK(spare_slots && !spare_slots->serial);
+    // The retired slot serves the next one that is made; what was kept of the first never answers for it.
+    DescSlot *reused = spare_slots; vk_texture_register(&refs[1], id - 1, &textures[1], NULL);
+    CHECK(reused != spare_slots && lookup(&refs[1], id - 1)->addr == resident[1].pub.addr);
+    // One texture in two slots of the ring has one token; another texture has another, and with it the first gets its own
+    // back. A texture no slot holds any more is forgotten.
+    CHECK(vk_texture_slot_token(&refs[1], id - 1) == b_token && !vk_texture_slot_token(&refs[0], id));
+    vk_texture_register(&refs[1], id - 1, &textures[0], NULL);
+    uint64_t other_token = vk_texture_slot_token(&refs[1], id - 1);
+    CHECK(other_token && other_token != b_token && lookup(&refs[1], id - 1)->addr == resident[0].pub.addr && names.n == 2);
+    uint32_t changes = slots_gen, sampler_changes = samp_gen;
+    vk_texture_register(&refs[1], id - 1, &textures[0], NULL);
+    CHECK(slots_gen == changes && vk_texture_slot_token(&refs[1], id - 1) == other_token);
+    vk_texture_register(&refs[1], id - 1, &textures[1], NULL);
+    CHECK(slots_gen != changes && samp_gen == sampler_changes && names.n == 1 && spare_names);
+    CHECK(vk_texture_slot_token(&refs[1], id - 1) == b_token);
+    view_t mip = {.set_levels = 1, .base_level = 1, .nlevels = 1};
+    vk_texture_register(&refs[1], id - 1, &textures[1], &mip);
+    CHECK(vk_texture_slot_token(&refs[1], id - 1) != b_token && names.n == 2 && !spare_names);
     provide(&imported[0]); CHECK(!lookup(&refs[0], id)); // reused host range cannot inherit the retired registration
 
     // Physical and two virtual aliases reach the same descriptor bytes. Remapping one alias selects the other backing.
@@ -183,13 +204,13 @@ int main(void) {
     vk_texture_register(&phys[0], id, &textures[0], NULL); vk_texture_register(&phys[1], id, &textures[1], NULL);
     CHECK(vk_texture_slot_token(&phys[0], id) == vk_texture_slot_token(&virt[0], id));
     CHECK(lookup(&virt[1], id)->addr == resident[0].pub.addr);
-    pages[0][0].phys = pages[0][1].phys = &physical[1];
+    pages[0][0].phys = pages[0][1].phys = &physical[1]; pool_gen++;
     CHECK(lookup(&virt[0], id)->addr == resident[1].pub.addr && lookup(&virt[1], id)->addr == resident[0].pub.addr);
     VkDescKey key; CHECK(vk_mem_descriptor_key(virtuals[0].lo + NVN_VPOOL_PAGE - 16, 32, &key));
-    pages[0][1].phys = &physical[0];
+    pages[0][1].phys = &physical[0]; pool_gen++;
     CHECK(!vk_mem_descriptor_key(virtuals[0].lo + NVN_VPOOL_PAGE - 16, 32, &key));
     CHECK(!physical[0].used && !physical[1].used && !virtuals[0].used && !virtuals[1].stouched);
-    CHECK(pidx_remove(&pool_index, &physical[0], NULL));
+    CHECK(unmap(&physical[0]));
     for (unsigned v = 0; v < 2; v++)
         for (unsigned p = 0; p < 2; p++) if (pages[v][p].phys == &physical[0]) pages[v][p].phys = NULL;
     vk_texture_descriptors_retire(0, 0, physical[0].storage_serial);
@@ -215,6 +236,8 @@ int main(void) {
     printf("descriptor registry/resolver: %u checks passed (index %d, handle %#llx; CPU only)\n",
         checks, id, (unsigned long long)handle);
     for (uint32_t i = 0; i < descriptors.cap; i++) free(descriptors.vals[i]);
+    for (uint32_t i = 0; i < names.cap; i++) free(names.vals[i]);
+    free(names.keys); free(names.vals);
     free(descriptors.keys); free(descriptors.vals); free(by_key.keys); free(by_key.vals);
     free(pool_index.e); free(pool_index.maxhi);
     return 0;
@@ -227,28 +250,32 @@ def source():
              ('nvn_api_core.c', 'nvn_api_obj.c', 'nvn_api_cmd.c', 'vk_texture.c', 'vk_memory.c', 'vk_exec.c',
               'platform/common.c')}
     core, obj, cmd, tex, memory, replay, common = files.values()
-    parts = [PRELUDE, statement(memory, 'enum { POOL_IMPORT'), typedef(memory, 'VPage'), typedef(memory, 'PoolRec')]
-    parts += [typedef(tex, name) for name in ('TexKey', 'Tex', 'TexSlot', 'SampSlot', 'DescSlot')]
+    parts = [PRELUDE, statement(memory, 'enum { POOL_IMPORT'), typedef(memory, 'VPage'), typedef(memory, 'MirrorFlush'), typedef(memory, 'PoolRec')]
+    parts += [typedef(tex, name) for name in ('TexKey', 'Tex', 'TexSlot', 'SampSlot', 'NameKey', 'TexName', 'DescSlot', 'NearSlot', 'NearPool')]
     parts += [statement(tex, 'enum { DESC_TEXTURE')]
     for text, names in ((tex, ('static PlatRMutex tex_lock', 'static PlatOnce tex_once', 'static nvn_hmap by_key',
             'static nvn_hmap by_addr', 'static nvn_hmap descriptors', 'static uint32_t slots_gen',
             'static uint32_t samp_gen', 'static uint32_t reg_serial', 'static uint32_t agen[AGEN_N]',
-            'static uint32_t submit_epoch', 'static volatile int32_t tex_ready')),
-            (memory, ('static PlatMutex pool_lock', 'static pidx pool_index')),
+            'static NearPool near_pool[2]', 'static NearPool token_pool', 'static uint32_t slots_retired',
+            'static nvn_hmap names', 'static TexName *spare_names', 'static DescSlot *spare_slots', 'static uint32_t submit_epoch', 'static volatile int32_t tex_ready')),
+            (memory, ('static PlatMutex pool_lock', 'static uint64_t pool_gen', 'static pidx pool_index')),
             (common, ('static PlatMutex once_lock', 'static PlatCond once_done'))):
         parts += [statement(text, name) for name in names]
     parts += [r'''
 static Tex *entry_of(const tex_t *t) { (void)t; dependencies++; rt_fatal("unexpected image creation\n"); }
-static void make_fresh_snap(Tex *t) { (void)t; dependencies++; rt_fatal("unexpected upload\n"); }
+int tex_vk_format(int format, TexVkFormat *out) { (void)format; (void)out; dependencies++; return 0; }
+static int make_fresh_snap(Tex *t) { (void)t; dependencies++; rt_fatal("unexpected upload\n"); }
 ''']
     for text, starts in ((common, ('void plat_rmutex_lock(', 'void plat_rmutex_unlock(', 'void plat_once(')),
             (core, ('void nvn_called(',)),
             (tex, ('static void tex_init(', 'static void lock(', 'static void unlock(', 'static void log_limited(',
                 'static uint32_t agen_idx(', 'static void make_key(', 'static int same_but_swizzle(')),
-            (memory, ('int vk_mem_descriptor_key(',)),
-            (tex, ('static int descriptor_key(', 'static DescSlot *descriptor_slot(', 'static void descriptor_registered(',
-                'void vk_texture_register(', 'static Tex *slot_resolve(', 'uint64_t vk_texture_slot_token(',
-                'const VkTexImage *vk_texture_by_id_locked(', 'void vk_sampler_register(', 'int vk_sampler_params(',
+            (memory, ('int vk_mem_descriptor_key(', 'uint64_t vk_mem_pool_gen(')),
+            (tex, ('static int descriptor_key(', 'static DescSlot *near_find(', 'static void near_keep(', 'static DescSlot *descriptor_slot(',
+                'static void slots_gen_bump(', 'static uint32_t new_serial(', 'static TexName *name_of(',
+                'static void name_drop(', 'static void descriptor_opened(', 'static void descriptor_registered(',
+                'void vk_texture_register(', 'static VkFormat slot_view_format(', 'static int can_follow(', 'static Tex *slot_resolve(', 'uint64_t vk_texture_slot_token(',
+                'const VkTexImage *vk_texture_by_id_locked(', 'void vk_sampler_register(', 'int vk_sampler_params_locked(', 'int vk_sampler_params(',
                 'void vk_texture_descriptors_retire('))):
         parts += [function(text, start) for start in starts]
     parts += [r'''

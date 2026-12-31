@@ -21,7 +21,7 @@ from nvn2_compute_c0_test import function
 def source():
     draw = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
     shader_types = draw[draw.index("#define SHADER_SETS "):draw.index("// Registration keeps immutable")]
-    stage_memo = draw[draw.index("#define STAGEM_N "):draw.index("// Texture and image types of a stage")]
+    stage_memo = draw[draw.index("#define STAGEM_N "):draw.index("static uint64_t descriptor_serial = 1;")]
     production = "\n".join((shader_types,
         function(draw, "static int program_stage_lookup("),
         function(draw, "static int find_stage_scan("), stage_memo,
@@ -154,6 +154,14 @@ int main(void) {
     CHECK(!shader_for(&ex,0,&present,&pending,0) && !present && !pending);
     CHECK(!program_stage_source(&ex,-1) && !program_stage_source(&ex,6));
     CHECK(!nvn_program_stage_source(NULL,0));
+    // Two programs that share a place of the stage memo both stay: a crowded battle has over a thousand programs, and
+    // one that lost its place had its whole code hashed again at every bind.
+    uint64_t one=1000001,other=one+1;
+    while(other*0x9E3779B97F4A7C15ull>>52!=one*0x9E3779B97F4A7C15ull>>52) other++;
+    a.serial=one;b.serial=other;
+    unsigned lowered_a=lowered[0][0],lowered_b=lowered[1][0];
+    for(unsigned i=0;i<100;i++) {bind(&ex,i&1?&b:&a,1);get(&ex,0,i&1);}
+    CHECK(lowered[0][0]==lowered_a+1 && lowered[1][0]==lowered_b+1);
     // Standalone direct-program probes retain the uncached-serial-zero seam.
     prog_t direct=program(3,1,0);VkExec direct_ex={.prog=&direct};
     unsigned before=translated[3][0];

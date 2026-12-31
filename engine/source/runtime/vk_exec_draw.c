@@ -156,7 +156,7 @@ static struct { uint32_t n[2], pn[2]; uint8_t sig[2][DS_SIG_BYTES], psig[2][DS_S
 // TOTK_BIND_STATS counters (bind_stats).
 static struct {
     int on;
-    uint64_t draws, bind[2], desc[2], push, push_skip, set_new, set_reuse, ac_miss, same_prog, same_all, bind_skip;
+    uint64_t draws, bind[2], desc[2], push, push_skip, set_new, set_reuse, ac_miss, same_prog, same_all, bind_skip, fm_miss, td_miss;
 } BS = {-1};
 
 // The inputs of the last graphics bind_resources (bind_sig) and what its build counted for the traffic census, which a
@@ -1162,18 +1162,24 @@ static int find_stage_scan(const prog_t *p, int nvn_stage, const uint8_t **ctl, 
 // Which shader of a program serves each NVN stage, and its code length, per program serial (new at every
 // nvnProgramSetShaders): the scan reads two words of every stage's control block, cold guest cache lines, and runs
 // several times a draw. Direct-mapped; a collision scans again and, for an NVN 2 stage, hashes its whole code again
-// (nvn2_lower): with 512 entries that was 4 % of the submission thread in a battle.
+// (nvn2_lower): with 512 entries that was 4 % of the submission thread in a battle, with 4096 still 1.5 %, two
+// programs taking turns in one place. So each place holds two, and the one used longer ago makes room.
 #define STAGEM_N 4096
-static struct {
+typedef struct {
     uint64_t serial;
     int8_t idx[6];
     uint32_t len[6];
     const uint8_t *control[6], *code[6];
-} stagem[STAGEM_N];
+} StageEnt;
+static StageEnt stagem[STAGEM_N][2];
+static uint8_t stagem_last[STAGEM_N];    // the entry used last
 
 static int find_stage(const prog_t *p, int nvn_stage, const uint8_t **ctl, const uint8_t **code, uint32_t *len) {
     if (!p->serial || (unsigned)nvn_stage >= 6) return find_stage_scan(p, nvn_stage, ctl, code, len);
-    typeof(stagem[0]) *m = &stagem[p->serial * 0x9E3779B97F4A7C15ull >> 52];
+    uint32_t at = (uint32_t)(p->serial * 0x9E3779B97F4A7C15ull >> 52);
+    int way = stagem_last[at];
+    if (stagem[at][way].serial != p->serial) stagem_last[at] = (uint8_t)(way ^= 1);
+    StageEnt *m = &stagem[at][way];
     if (m->serial != p->serial) {
         memset(m, 0, sizeof *m);
         m->serial = p->serial;
@@ -1213,28 +1219,35 @@ static int bound_stage(const VkExec *ex, int stage, const uint8_t **ctl, const u
     return p && find_stage(p, stage, ctl, code, len);
 }
 
-// Texture and image types of a stage's first 32 slots, each kept with the handle and the generation and slot token it
-// was looked up under: a slot is looked up again, a hash probe, only when the handle changed or its slot may resolve
-// otherwise (slot_still).
-static struct { uint64_t context, tex[32], img[32], ttok[32], itok[32]; uint32_t tgen[32], igen[32]; uint8_t tt[32], it[32]; } AC[6];
 static uint64_t descriptor_serial = 1;
-
-// vk_texture_slot_token of the slot a texture or image handle names; an empty handle always resolves to nothing.
-static uint64_t token_of(const VkExec *ex, uint64_t h) {
-    return h ? vk_texture_slot_token(&ex->tex_pool, (int)(h & 0xfffff)) : 1;
-}
-
 static void descriptor_state(VkExec *ex);
 
-// Whether what handle h resolved to under the global generation *egen and its slot token etok (both read before that
-// lookup) still holds at global generation gen: nothing at all changed since, or not its slot (the token, read only when
-// the global generation moved, about every 16 draws). A token hit moves *egen to gen.
-static int slot_still(const VkExec *ex, uint32_t *egen, uint64_t etok, uint64_t h, uint32_t gen) {
-    if (*egen == gen) return 1;
-    uint64_t t = token_of(ex, h);
-    if (!t || t != etok) return 0;
-    *egen = gen;
-    return 1;
+// What the slot of texture or image handle h names: the token of its texture and view (vk_texture_slot_token), 0 when it
+// names none. Everything the replay keeps of a texture is kept under this token, read before the lookup, and never under the
+// handle: the game registers each texture a draw binds in the next slot of a ring, so nearly every draw has new
+// handles for the textures of the draws before it (about 1.4 changed slots a draw in a battle).
+static uint64_t token_of(const VkExec *ex, uint64_t h) {
+    return h ? vk_texture_slot_token(&ex->tex_pool, (int)(h & 0xfffff)) : 0;
+}
+
+// The image and the levels [l0, l1) and layers [a0, a1) a texture's view covers.
+typedef struct { VkImage image; uint32_t l0, l1, a0, a1; } SubRange;
+
+// Per token: the type a shader is translated for (answers_for) and the subresource it samples (feedback_scan).
+// Direct-mapped.
+#define TT_N 4096
+typedef struct { uint64_t context, tok; SubRange r; uint8_t has_r, has_type, type; } TokenEnt;
+static TokenEnt TT[TT_N];
+
+static uint32_t token_hash(uint64_t tok, uint64_t more) {   // 32 bits; tok's low half (the address's generation) stays out
+    return (uint32_t)(((tok >> 32 | more << 32) * 0x9E3779B97F4A7C15ull) >> 32);
+}
+
+static TokenEnt *token_ent(uint64_t tok) {   // emptied when it held another token's; NULL for no token
+    if (!tok) return NULL;
+    TokenEnt *e = &TT[token_hash(tok, 0) >> 20];
+    if (e->tok != tok || e->context != descriptor_serial) *e = (TokenEnt){.context = descriptor_serial, .tok = tok};
+    return e;
 }
 static int shader_memo_on(void);
 
@@ -1283,6 +1296,19 @@ static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {   // texture lock 
     return img ? (uint8_t)gfx_type_of(img, &v, hv) : buffer_type(&ex->tex_pool, h);
 }
 
+// type_of_handle, kept per token. *locked: this call or one before it took the texture lock, which the caller gives back.
+static uint8_t type_kept(const VkExec *ex, uint64_t h, int *locked) {
+    if (!h) return 0;
+    TokenEnt *e = token_ent(token_of(ex, h));
+    if (e && e->has_type && shader_memo_on() != 2) return e->type;
+    if (!*locked) vk_texture_lock(), *locked = 1, BS.ac_miss++;
+    uint8_t t = type_of_handle(ex, h);
+    if (e && e->has_type && e->type != t && token_of(ex, h) == e->tok)   // TOTK_SHADER_MEMO=check
+        rt_fatal("vk_exec: the kept texture type of handle %#llx differs from a lookup", (unsigned long long)h);
+    if (e) e->type = t, e->has_type = 1;
+    return t;
+}
+
 void vk_exec_handle_types(const dpool_ref *pool, const uint64_t h[32], uint8_t type[32]) {
     memset(type, 0, 32);
     if (!pool->addr) return;
@@ -1308,28 +1334,13 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, G
             memcpy(&l, ctl + 0x748 + 4 * k, 4);
             a->local[k] = (uint16_t)(l ? l : 1);
         }
-    typeof(AC[0]) *c = &AC[st];
-    if (c->context != descriptor_serial) {
-        memset(c, 0, sizeof *c);
-        c->context = descriptor_serial;
-    }
-    // The generation and tokens are read before the lookups (one that creates an entry changes them) and unlocked: a
-    // registration racing with them is ordered after this draw, and a slot stored under older ones is only looked up
-    // again.
-    uint32_t gen = vk_texture_slots_gen();
-    int locked = 0, check = shader_memo_on() == 2;
+    // The tokens are read before the lookups (one that creates an entry changes them) and unlocked: a registration racing
+    // with them is ordered after this draw, and what is kept under an older one is only looked up again.
+    int locked = 0;
     for (uint32_t m = mask; m; m &= m - 1) {
         int slot = __builtin_ctz(m);
-        uint64_t h = ex->tex[st][slot], hi = ex->img[st][slot];
-        int tmiss = c->tex[slot] != h || !c->ttok[slot] || !slot_still(ex, &c->tgen[slot], c->ttok[slot], h, gen);
-        int imiss = c->img[slot] != hi || !c->itok[slot] || !slot_still(ex, &c->igen[slot], c->itok[slot], hi, gen);
-        uint64_t tt = tmiss ? token_of(ex, h) : 0, it = imiss ? token_of(ex, hi) : 0;
-        if ((tmiss || imiss || check) && !locked) vk_texture_lock(), locked = 1, BS.ac_miss++;
-        if (tmiss) c->tt[slot] = type_of_handle(ex, h), c->tex[slot] = h, c->ttok[slot] = tt, c->tgen[slot] = gen;
-        if (imiss) c->it[slot] = type_of_handle(ex, hi), c->img[slot] = hi, c->itok[slot] = it, c->igen[slot] = gen;
-        if (check && (type_of_handle(ex, h) != c->tt[slot] || type_of_handle(ex, hi) != c->it[slot]))   // TOTK_SHADER_MEMO=check
-            rt_fatal("vk_exec: kept texture types of stage %d slot %d differ from a lookup", st, slot);
-        a->tex_type[slot] = c->tt[slot], a->img_type[slot] = c->it[slot];
+        a->tex_type[slot] = type_kept(ex, ex->tex[st][slot], &locked);
+        a->img_type[slot] = type_kept(ex, ex->img[st][slot], &locked);
     }
     if (locked) vk_texture_unlock();
 }
@@ -2027,9 +2038,6 @@ static int in_fbl(const VkExec *ex, VkImage img) {
     return 0;
 }
 
-// The image and the levels [l0, l1) and layers [a0, a1) a texture's view covers.
-typedef struct { VkImage image; uint32_t l0, l1, a0, a1; } SubRange;
-
 static SubRange sub_of(const VkTexImage *img, const view_t *v, int hv) {
     SubRange r = {img->image, 0, img->levels, 0, img->layers};
     if (hv && v->set_levels) r.l0 = v->base_level, r.l1 = v->base_level + (v->nlevels ? v->nlevels : img->levels);
@@ -2061,12 +2069,6 @@ static int td_mode(void) {
     return on;
 }
 
-// The subresource a texture handle samples, per handle, kept while its slot resolves the same (slot_still): a draw's
-// texture bindings change the whole-scan memo below, but the handles they bind were mostly looked up before, in this
-// pass or an earlier one. Direct-mapped.
-#define FM_N 8192
-static struct { uint64_t context, h, tok; uint32_t gen; SubRange r; } FM[FM_N];
-
 static SubRange sampled_sub(const VkExec *ex, uint64_t h) {   // texture lock held
     view_t v;
     int hv;
@@ -2083,30 +2085,29 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     int n = gfx_shader_resources(fs, GFX_RES_TEX, &res);
     int st = nvn_stage_of(gfx_shader_stage(fs));
     if (st < 0) return 0;
-    uint32_t m = 0, gen = vk_texture_slots_gen();   // before any lookup
+    uint32_t m = 0;
     int memo = td_mode(), locked = 0;
     for (int r = 0; r < n; r++)
         for (int k = 0; k < (res[r].count ? res[r].count : 1); k++) {
             int slot = res[r].slot + k;
             uint64_t h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
             if (!h) continue;
-            typeof(FM[0]) *f = &FM[(h * 0x9E3779B97F4A7C15ull) >> 51];
-            if (memo && f->context == descriptor_serial && f->h == h && slot_still(ex, &f->gen, f->tok, h, gen)) {
+            TokenEnt *f = token_ent(token_of(ex, h));   // before the lookup
+            if (memo && f && f->has_r) {
                 if (memo == 2) {
                     if (!locked) vk_texture_lock(), locked = 1;
                     SubRange c = sampled_sub(ex, h);
-                    if (memcmp(&c, &f->r, sizeof c))
+                    if (memcmp(&c, &f->r, sizeof c) && token_of(ex, h) == f->tok)
                         rt_fatal("vk_exec: feedback memo of handle %#llx differs from a lookup", (unsigned long long)h);
                 }
                 m |= attached_as(ex, &f->r);
                 continue;
             }
-            uint64_t tok = token_of(ex, h);   // before the lookup
+            BS.fm_miss++;
             if (!locked) vk_texture_lock(), locked = 1;
             SubRange sr = sampled_sub(ex, h);
             m |= attached_as(ex, &sr);
-            if (tok) *f = (typeof(*f)){.context = descriptor_serial, .h = h, .tok = tok, .gen = gen, .r = sr};
-            else f->h = 0;
+            if (f) f->r = sr, f->has_r = 1;
         }
     if (locked) vk_texture_unlock();
     ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = m;
@@ -2237,24 +2238,26 @@ static void image_binding_diag(const VkExec *ex, const GfxShaderRes *r, uint64_t
            (unsigned long long)(uintptr_t)out->imageView, (unsigned long long)(uintptr_t)out->sampler);
 }
 
-// Sampled-texture descriptors per (handle, resource type, separate), kept while nothing they derive from changed: the
-// slot's resolution and texture entry (slot_still) and the samplers (vk_sampler_gen); the layout is set again on every
-// hit from the images in the feedback layout (in_fbl of the image kept with it). The first binding of a slot in a submission (vk_texture_epoch) still makes the slot lookup
-// for its storage check; a re-upload writes the same image, so the descriptor stays. Draws bind the same textures
-// thousands of times a frame (15,000 lookups a frame in the monsters fight); a hit skips the slot lookup, the view key
+// Sampled-texture descriptors per (token, sampler, resource type, separate), kept while nothing they derive from changed:
+// the texture's resolution and entry (its token) and the samplers (vk_sampler_gen); the layout is set again on every hit from
+// the images in the feedback layout (in_fbl of the image kept with it). The first binding of a texture in a submission
+// (vk_texture_epoch) still makes the slot lookup for its storage check; a re-upload writes the same image, so the descriptor
+// stays. Draws bind the same textures thousands of times a frame (15,000 lookups a frame in the monsters fight); a hit skips
+// the slot lookup, the view key
 // with its hash probe and the sampler lookup. Storage images, which note their binding per submission, are
 // not kept. Direct-mapped; texture lock held. TOTK_TEX_MEMO=0 turns it off; =check computes every hit again and stops
 // on a difference.
 #define TD_N 8192
-static struct {
-    uint64_t context, h, tok;
-    uint32_t gen, epoch, sgen;
+typedef struct {
+    uint64_t context, tok;
+    uint32_t samp, epoch, sgen;     // samp: the handle's sampler
     uint16_t type;
     uint8_t separate, valid;
     float lod;                      // the upscaled scene's bias it was made with (samples_with_bias), 0: none
     VkImage image;
     VkDescriptorImageInfo out;
-} TD[TD_N];
+} TexDescEnt;
+static TexDescEnt TD[TD_N];
 
 // Age of Decomp: with DLSS or FSR below the output size the graphics card picks each texture's level for the small
 // picture, and the upscaler never got the detail the output could show. The scene's draws add vk_temporal_lod_bias to
@@ -2273,6 +2276,42 @@ float vk_exec_lod_bias(const GfxShaderRes *r, int stage, const samp_par *s) {
     return samples_with_bias(r) && vk_sampler_takes_bias(s) ? vk_temporal_lod_bias() : 0;
 }
 
+// The storage check of handle h's slot in this submission (vk_texture_by_id_locked); 1 while what was kept of the slot under
+// its token tok still holds after it.
+static int slot_checked(const VkExec *ex, uint64_t h, uint64_t tok, uint32_t gen) {
+    vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), NULL, NULL);
+    return vk_texture_slots_gen() == gen || token_of(ex, h) == tok;
+}
+
+static TexDescEnt *td_place(uint64_t tok, uint32_t samp, const GfxShaderRes *r, int separate, float lod) {
+    return &TD[token_hash(tok, samp ^ (uint32_t)r->type << 12 ^ (uint32_t)separate << 28) >> 19 ^ (lod ? TD_N / 2 : 0)];
+}
+
+static int td_holds(const TexDescEnt *m, uint64_t tok, uint32_t samp, const GfxShaderRes *r, int separate, float lod) {
+    return tok && m->valid && m->context == descriptor_serial && m->tok == tok && m->samp == samp && m->type == r->type &&
+           m->separate == separate && m->lod == lod;
+}
+
+static VkImageLayout td_layout(const VkExec *ex, const TexDescEnt *m) {
+    return m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL;
+}
+
+// tex_info for a texture whose descriptor is kept and whose storage was checked in this submission, as nearly every one is:
+// what it reads is the replay's own, so without the texture lock, which the game's registrations take thousands of times a
+// frame meanwhile. 0: ask tex_info, with the lock.
+static int tex_info_kept(VkExec *ex, const GfxShaderRes *r, uint64_t h, int separate, VkDescriptorImageInfo *out) {
+    if (!h || td_mode() != 1 || (!separate && (r->type & 0x400))) return 0;   // tex_info looks at a compare sampler's image
+    descriptor_state(ex);
+    uint32_t samp = (uint32_t)(h >> 20), sg = vk_sampler_gen();
+    float lod = samples_with_bias(r) ? vk_temporal_lod_bias() : 0;
+    uint64_t tok = token_of(ex, h);
+    const TexDescEnt *m = td_place(tok, samp, r, separate, lod);
+    if (!td_holds(m, tok, samp, r, separate, lod) || m->sgen != sg || m->epoch != vk_texture_epoch()) return 0;
+    *out = m->out;
+    out->imageLayout = td_layout(ex, m);
+    return 1;
+}
+
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
                             VkDescriptorImageInfo *out) {
     descriptor_state(ex);
@@ -2281,17 +2320,14 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     if (!h || storage || !td_on) return tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
     float lod = samples_with_bias(r) ? vk_temporal_lod_bias() : 0;   // a slot of its own: shadows and scene alternate
-    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51 ^ (lod ? TD_N / 2 : 0)];
-    if (m->valid && m->context == descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->lod == lod &&
-        m->sgen == sg &&
-        slot_still(ex, &m->gen, m->tok, h, gen)) {
-        if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
-            vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), NULL, NULL);
-            m->epoch = ep;
-        }
+    uint64_t tok = token_of(ex, h);
+    uint32_t samp = (uint32_t)(h >> 20);
+    TexDescEnt *m = td_place(tok, samp, r, separate, lod);
+    if (td_holds(m, tok, samp, r, separate, lod) && m->sgen == sg &&
+        (m->epoch == ep || slot_checked(ex, h, tok, gen))) {   // its first binding in this submission: only the storage
+        m->epoch = ep;                                         // check is due
         *out = m->out;
-        out->imageLayout = m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-                                                                          : VK_IMAGE_LAYOUT_GENERAL;
+        out->imageLayout = td_layout(ex, m);
         if (td_on == 2) {
             VkDescriptorImageInfo full;
             tex_info_full(ex, r, h, storage, separate, &full, &image);
@@ -2301,10 +2337,10 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
         }
         return;
     }
-    uint64_t tok = token_of(ex, h);   // before the lookup
+    BS.td_miss++;
     tex_info_full(ex, r, h, storage, separate, out, &image);
-    *m = (typeof(*m)){.context = descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .lod = lod, .image = image, .out = *out};
+    if (tok) *m = (typeof(*m)){.context = descriptor_serial, .tok = tok, .samp = samp, .epoch = ep, .sgen = sg, .type = r->type,
+                               .separate = (uint8_t)separate, .valid = 1, .lod = lod, .image = image, .out = *out};
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
@@ -2614,6 +2650,13 @@ static void bind_stats(const VkPipeInfo *info) {
                "same program and state as the draw before %.3f, also same buffers %.3f; descriptor builds skipped %.3f",
                BS.push / d, BS.push_skip / d, BS.set_new / d, BS.set_reuse / d, BS.ac_miss / d, BS.same_prog / d,
                BS.same_all / d, BS.bind_skip / d);
+        static uint64_t serial0, gen0, frame0, fm0, td0;
+        uint64_t gen = vk_texture_slots_gen(), frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        rt_log("vk_exec: the last 20000 draws: %llu frames, descriptor memories emptied %llu times, slots changed %llu times, "
+               "attachment lookups %llu, texture descriptors built %llu", (unsigned long long)(frame - frame0),
+               (unsigned long long)(descriptor_serial - serial0), (unsigned long long)(uint32_t)(gen - gen0),
+               (unsigned long long)(BS.fm_miss - fm0), (unsigned long long)(BS.td_miss - td0));
+        serial0 = descriptor_serial, gen0 = gen, frame0 = frame, fm0 = BS.fm_miss, td0 = BS.td_miss;
     }
 }
 
@@ -2904,16 +2947,19 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
             } else {
                 kind = 1;
                 lod_stage = st == NVN_STAGE_FS;
-                vk_texture_lock();   // tex_info looks up with the texture lock held
+                int locked = 0;
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
                     uint64_t h = 0;
                     if (img) h = slot >= 0 && slot < 32 ? ex->img[st][slot] : 0;
                     else h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
-                    tex_info(ex, r, h, img, r->separate, &o[k].image);
+                    if (img || !tex_info_kept(ex, r, h, r->separate, &o[k].image)) {
+                        if (!locked) vk_texture_lock(), locked = 1;   // tex_info looks up with the texture lock held
+                        tex_info(ex, r, h, img, r->separate, &o[k].image);
+                    }
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                 }
-                vk_texture_unlock();
+                if (locked) vk_texture_unlock();
             }
         } else {
             rt_fatal("vk: binding %u has an unknown kind %d", (unsigned)b->binding, (int)b->kind);
@@ -3049,8 +3095,12 @@ static int film_draw(const VkExec *ex, const VkPipeInfo *info, uint32_t count) {
         if (handle || b->count > 1 || nvn_stage_of(b->stage) != NVN_STAGE_FS || b->res->slot < 0 || b->res->slot >= 128) return 0;
         handle = ex->tex[NVN_STAGE_FS][b->res->slot];
     }
-    const VkTexImage *img = handle ? vk_texture_by_id_locked(&ex->tex_pool, (int)(handle & 0xfffff), NULL, NULL) : NULL;
-    if (!img || (int)img->width != pw || (int)img->height != ph || !film_fit(w, h, pw, ph, &g_film_x, &g_film_w)) return 0;
+    if (!handle) return 0;
+    vk_texture_lock();
+    const VkTexImage *img = vk_texture_by_id_locked(&ex->tex_pool, (int)(handle & 0xfffff), NULL, NULL);
+    int film = img && (int)img->width == pw && (int)img->height == ph;
+    vk_texture_unlock();
+    if (!film || !film_fit(w, h, pw, ph, &g_film_x, &g_film_w)) return 0;
     static int told;
     if (!told++) rt_log("vk_exec: a film's %dx%d picture stays in its shape in the middle of %dx%d", pw, ph, w, h);
     return 1;
@@ -3139,7 +3189,7 @@ static void bind_vertex_buffers(VkExec *ex) {
     ex->recorded++;
     for (int b = 0; b < 17; b++)
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
-    if (rt_trace & RT_TRACE_PERF)
+    if (rt_trace & RT_TRACE_MEM)   // as VK_MEM_USE: who reads the notes needs that trace
         for (int b = 0; b < 17; b++)
             if (vpool[b]) vk_mem_bound_note(vpool[b], vo[b], vsz[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
@@ -3226,15 +3276,18 @@ static struct { int on, valid, has_fs, has_gs; MemoKey k; const GfxShader *vs, *
 // Numeric handles are relative to the active descriptor tables. Keep the per-handle memos only while those tables
 // and their address mappings stay unchanged. A sampler table switch also changes combined image descriptors.
 static void descriptor_state(VkExec *ex) {
-    static struct { const VkExec *ex; dpool_ref tex, samp; uint64_t mem_gen; uint32_t slots_gen; } last;
-    uint64_t mg = vk_mem_gen();
+    // A descriptor's bytes are found through the pools' map alone. vk_mem_gen also counts every submission's start (the
+    // buffers' mirrors), and with it these memories, made to last from one submission to the next, were empty six times
+    // a frame.
+    static struct { const VkExec *ex; dpool_ref tex, samp; uint64_t map_gen; uint32_t slots_gen; } last;
+    uint64_t mg = vk_mem_pool_gen();
     uint32_t sg = vk_texture_slots_gen();
     if (last.ex != ex || last.tex.addr != ex->tex_pool.addr || last.tex.count != ex->tex_pool.count ||
-        last.samp.addr != ex->samp_pool.addr || last.samp.count != ex->samp_pool.count || last.mem_gen != mg) {
+        last.samp.addr != ex->samp_pool.addr || last.samp.count != ex->samp_pool.count || last.map_gen != mg) {
         if (!++descriptor_serial) rt_fatal("vk_exec: descriptor context serial exhausted");
         SM.valid = 0;
         ex->fb_fs = NULL;
-        last.ex = ex, last.tex = ex->tex_pool, last.samp = ex->samp_pool, last.mem_gen = mg;
+        last.ex = ex, last.tex = ex->tex_pool, last.samp = ex->samp_pool, last.map_gen = mg;
     }
     if (last.slots_gen != sg) ex->fb_fs = NULL;
     last.slots_gen = sg;

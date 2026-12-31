@@ -1,4 +1,4 @@
-2e3a39c6c3f32e6cd1f21a74a0d6e4828c3a2a30
+d2c9f9d65a3acfac4fd6412dd8961c21e029bffe
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-24) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-25). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -93,5 +93,10 @@
 # built by a CI from the repo (#1911): ours are; a {data} folder that ends with a slash is made before the start (#2083):
 # not needed, ours makes its own; keeps_copy (#1999, #2008): not used, the game reads the player's .nup. Not ours:
 # player_games, packed-twice zips, {game} and {game_id}.
+# Read since 2e3a39c (GitHub #190; main on 2026-12-31, d2c9f9d): an INI key may be written more than once in `new` (#2074):
+# not used, the engine writes hwaoi.ini; the game's own achievement list and leaderboards can be in recomplauncher.json
+# (#2022): nothing to change until the game reports unlocks (GitHub #196: `rl_ach_event`, numbers that never change, one
+# wrong entry drops the whole list); a save file over 64 MB is not backed up and the player is told (#2109): the game's are
+# far smaller. Not ours: player_games (#2094, #2106, #2114), programs of plugins (#2118).
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.

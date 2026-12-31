@@ -320,6 +320,9 @@ void vk_vertex_cache_written(void);       // potential GPU buffer writes invalid
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
+typedef struct VkUsnap VkUsnap;                   // the asynchronous replay: the copy is taken at the submit call
+VkUsnap *vk_usnap_take(const uint64_t *handles, int n);
+void vk_usnap_given(VkUsnap *s);                  // for the submission recorded next
 void vk_usnap_end(uint64_t fence);
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out);
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory

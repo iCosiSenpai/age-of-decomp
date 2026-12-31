@@ -24,7 +24,10 @@ static int film_w, film_h;
 int movie_picture_size(int *w, int *h) { return *w = film_w, *h = film_h, film_w != 0; }
 static int nvn_stage_of(uint32_t s) { return s == VK_SHADER_STAGE_VERTEX_BIT ? NVN_STAGE_VS : NVN_STAGE_FS; }
 static VkTexImage film = {.width = 1920, .height = 1080}, other = {.width = 960, .height = 540};
-const VkTexImage *vk_texture_by_id_locked(const dpool_ref *p, int id, view_t *v, int *hv) { (void)p, (void)v, (void)hv; return id == 7 ? &film : id == 8 ? &other : NULL; }
+static int locked;
+void vk_texture_lock(void) { locked++; }
+void vk_texture_unlock(void) { locked--; }
+const VkTexImage *vk_texture_by_id_locked(const dpool_ref *p, int id, view_t *v, int *hv) { (void)p, (void)v, (void)hv; if (locked != 1) abort(); return id == 7 ? &film : id == 8 ? &other : NULL; }
 static int g_film_x, g_film_w;
 @CODE@
 static VkExec ex;
