@@ -172,7 +172,7 @@ int main(int argc,char **argv) {
     before=creates;
     CHECK(vk_exec_target_view(&img,srgb.vk,VK_IMAGE_VIEW_TYPE_2D_ARRAY,VK_IMAGE_ASPECT_COLOR_BIT,2,3,2,0));
     CHECK(creates==before);
-    puts("sRGB views check passed");return 0;
+    CHECK(!view_failed);puts("sRGB views check passed");return 0;
 }
 '''
     return (preamble + key + nodes + function(tex, "static VkFormatFeatureFlags features_of(") +

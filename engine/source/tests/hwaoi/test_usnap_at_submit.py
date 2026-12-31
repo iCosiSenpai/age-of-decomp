@@ -93,10 +93,14 @@ int main(void) {
     game_writes(0x1000, 0x400, 2), game_writes(0x20000, 0x10000, 2);
     vk_usnap_given(sa), vk_usnap_begin(&ra, 1, 10);
     CHECK(seen(0x1000) == 1 && seen(0x8000) == 1 && seen(0x20000) == -1);
+    // What the replay reads itself (the camera for DLSS and FSR) is of the same moment as what the draws read.
+    uint8_t cam[64];
+    CHECK(vk_usnap_read((uintptr_t)guest + 0x1010, cam, sizeof cam) && cam[0] == 1 && cam[63] == 1 && guest[0x1010] == 2);
+    CHECK(!vk_usnap_read((uintptr_t)guest + 0x13f0, cam, sizeof cam) && !vk_usnap_read((uintptr_t)guest + 0x20000, cam, 8));
     // Its replay makes the GPU write a block the second one binds: that copy is older than the write, though the write is done by
     // the time the second one's turn comes.
     vk_usnap_drop((uintptr_t)guest + 0x8000, 0x100);
-    CHECK(seen(0x8000) == -1 && seen(0x1000) == 1);
+    CHECK(seen(0x8000) == -1 && seen(0x1000) == 1 && !vk_usnap_read((uintptr_t)guest + 0x8000, cam, 8));
     vk_usnap_end(10);
     CHECK(seen(0x1000) == -1);
     gpu_finished(10);
@@ -111,8 +115,9 @@ int main(void) {
     CHECK(seen(0x8000) == 3);
     vk_usnap_end(12), gpu_finished(12);
     // Replayed by the submitting thread: the copy is made at the replay's start, by the recorder.
+    copied_by_recorder = 0;
     vk_usnap_begin(&rb, 1, 13);
-    CHECK(seen(0x8000) == 4 && copied_by_recorder == 2);
+    CHECK(seen(0x8000) == 4 && copied_by_recorder == 2 && !vk_usnap_read((uintptr_t)guest + 0x8000, cam, 8));   // live memory is as of the submit
     vk_usnap_end(13), gpu_finished(13);
     // One submission after another uses the memory and the lists of those before.
     int before = nmade;

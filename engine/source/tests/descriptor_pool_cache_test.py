@@ -53,6 +53,7 @@ static const dpool_ref table_a={UINT64_C(0x10000000),259,0};
 static const dpool_ref table_b={UINT64_C(0x20000000),259,0};
 static const dpool_ref sampler_a={UINT64_C(0x30000000),259,0};
 static const dpool_ref sampler_b={UINT64_C(0x40000000),259,0};
+static int view_failed, refuse_view;   // the driver has no memory for a view: a stand-in is bound
 static int renamed;                 // the handles' slot is another one with the same texture and view
 static const VkTexImage images[]={
     {.image=(VkImage)(uintptr_t)101,.view_type=VK_IMAGE_VIEW_TYPE_1D,.levels=1,.layers=1,.samples=1},
@@ -114,6 +115,7 @@ static void tex_info_full(VkExec *ex,const GfxShaderRes *r,uint64_t h,int storag
     const VkTexImage *img=vk_texture_by_id_locked(&ex->tex_pool,(int)(h&0xfffff),NULL,NULL);
     *image=img?img->image:VK_NULL_HANDLE;
     *out=(VkDescriptorImageInfo){sample_token(&ex->samp_pool),(VkImageView)*image,VK_IMAGE_LAYOUT_GENERAL};
+    if (refuse_view) refuse_view=0, view_failed=1, out->imageView=(VkImageView)(uintptr_t)999;
     full_count++;
 }
 static void support_in(const VkExec *ex,float in[3]) { (void)ex; (void)in; abort(); }
@@ -284,6 +286,13 @@ int main(void) {
     lookups=lookup_count; builds=full_count;
     expect(&ex,GFX_TEX_2D,202,505,2);
     CHECK(lookup_count==lookups && full_count==builds,"the same texture in a new slot needs no lookup");
+    // A view the driver refused is asked for again at the next draw: the stand-in is not kept.
+    map_generation++; refuse_view=1;
+    for (int i=0;i<2;i++) {
+        VkDescriptorImageInfo got; vk_texture_lock();
+        tex_info_lookup(&ex,&resource,handle_now(),0,0,&got); vk_texture_unlock();
+        CHECK((uintptr_t)got.imageView==(i?202u:999u),"a refused view's stand-in lasts one draw");
+    }
     CHECK(!locked,"texture lock balanced");
     printf("descriptor pool caches: %u checks, %u failures\n",checks,failures);
     return failures!=0;

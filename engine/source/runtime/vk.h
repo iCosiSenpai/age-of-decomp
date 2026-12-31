@@ -325,6 +325,7 @@ VkUsnap *vk_usnap_take(const uint64_t *handles, int n);
 void vk_usnap_given(VkUsnap *s);                  // for the submission recorded next
 void vk_usnap_end(uint64_t fence);
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out);
+int vk_usnap_read(uint64_t addr, void *out, uint64_t n);   // the replay itself reads a block: 1 from the copy taken at the submit call
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 uint64_t vk_usnap_gen(void);                      // changes whenever a binding may resolve differently
 void vk_usnap_shutdown(void);                     // vk_exec_draw_shutdown: frees the arenas

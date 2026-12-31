@@ -109,7 +109,7 @@ int main(int argc,char **argv) {
     CHECK(!memcmp(&c,&expected_cpu,sizeof c));
     CHECK(calls==1 && away==1 && back==1 && !locked);
     CHECK(received.addr==(uintptr_t)bytes+32 && received.count==7 && received_id==(int32_t)c.x[1]);
-    CHECK(stored.kind==DESC_TEXTURE && stored.serial==1 && stored.u.tex->s.used && !stored.u.tex->s.ce);
+    CHECK(stored.kind==DESC_TEXTURE && stored.names>>32==1 && stored.u.tex->s.used && !stored.u.tex->s.ce);
     CHECK(!memcmp(&stored.u.tex->s.t,&expected_tex,sizeof tex));
     if(c.x[3])CHECK(stored.u.tex->s.has_view && !memcmp(&stored.u.tex->s.v,&expected_view,sizeof view));
     else {view_t empty={0};CHECK(!stored.u.tex->s.has_view && !memcmp(&stored.u.tex->s.v,&empty,sizeof empty));}
@@ -120,7 +120,7 @@ int main(int argc,char **argv) {
     // Re-registering through another wrapper of the same backing replaces the old view and serial.
     dpool_t alias=pool;tex=expected_tex;tex.serial=20;c.x[0]=(uintptr_t)&alias;c.x[3]=0;
     nvnp_nvnTexturePoolRegisterImage(&c);
-    CHECK(calls==2 && away==2 && back==2 && stored.serial==2 && slots_gen==2 && !samp_gen);
+    CHECK(calls==2 && away==2 && back==2 && stored.names>>32==2 && slots_gen==2 && !samp_gen);
     CHECK(stored.u.tex->s.t.serial==20 && !stored.u.tex->s.has_view);
     view_t empty={0};CHECK(!memcmp(&stored.u.tex->s.v,&empty,sizeof empty));
     puts("image registration check passed");return 0;
@@ -130,7 +130,7 @@ int main(int argc,char **argv) {
             "static nvn_hmap names = {.klen = sizeof(NameKey)};\nstatic TexName *spare_names;\n#define AGEN_N 4096\n" +
             "".join(line + "\n" for line in vk.splitlines() if line.startswith(("static uint32_t agen_idx(", "static void slots_gen_bump("))) +
             "".join(function(vk, name) for name in ("static uint32_t new_serial(", "static TexName *name_of(", "static void name_drop(",
-                "static void descriptor_opened(", "static void descriptor_registered(", "void vk_texture_register(")) + bridge +
+                "static void descriptor_registered(", "void vk_texture_register(")) + bridge +
             function(obj, "NVN_API(nvnTexturePoolRegisterImage)") + main)
 
 

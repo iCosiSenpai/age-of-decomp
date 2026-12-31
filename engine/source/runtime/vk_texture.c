@@ -93,9 +93,9 @@ typedef struct TexName {
     struct TexName *spare;
 } TexName;
 typedef struct DescSlot {
-    uint32_t kind, serial;               // serial: the TexName's, or the sampler registration's; 0 while the slot is written and
-    uint32_t aidx;                       // once it is retired. aidx: a texture's agen_idx. vk_texture_slot_token reads these
-    union { TexName *tex; SampSlot sampler; struct DescSlot *spare; } u;   // three without the lock
+    uint64_t names;                      // the TexName's serial << 32 | agen_idx of its storage; 0: no texture. One word, which
+    uint32_t kind;                       // vk_texture_slot_token reads without the lock
+    union { TexName *tex; SampSlot sampler; struct DescSlot *spare; } u;
 } DescSlot;
 
 static PlatRMutex tex_lock;
@@ -1146,7 +1146,7 @@ typedef struct { uint64_t addr, map_gen; uint32_t count, retired, ctx, cap; Near
 static NearPool near_pool[2];         // textures, samplers. Texture lock held
 static NearPool token_pool;              // vk_texture_slot_token's own, the replay's: read without the lock
 static uint32_t slots_retired;           // vk_texture_descriptors_retire
-static DescSlot *spare_slots;            // retired slots. Never freed: token_pool may still name one, whose serial tells
+static DescSlot *spare_slots;            // retired slots. Never freed: token_pool may still point to one
 
 static DescSlot *near_find(const NearPool *n, const dpool_ref *pool, int id, uint64_t map_gen, uint32_t retired) {
     if (!n->ctx || n->addr != pool->addr || n->count != pool->count || n->map_gen != map_gen || n->retired != retired ||
@@ -1217,21 +1217,16 @@ static void name_drop(TexName *n) {
     n->spare = spare_names, spare_names = n;
 }
 
-// Texture lock held: a registration writes slot d between these two. Its serial is 0 meanwhile, so that who reads it
-// without the lock asks again with it.
-static void descriptor_opened(DescSlot *d) {
-    __atomic_store_n(&d->serial, 0, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+// Texture lock held: slot d holds texture n from now on, or no texture (NULL: what it holds instead is the caller's to write).
+static void descriptor_registered(DescSlot *d, uint32_t kind, TexName *n) {
     if (d->kind == DESC_SAMPLER) samp_gen++;   // a registration can replace bytes previously used by either kind
+    if (n) n->refs++;                          // before the slot lets the name it had go
     if (d->kind == DESC_TEXTURE) name_drop(d->u.tex);
-    __atomic_store_n(&d->kind, 0, __ATOMIC_RELAXED);
     memset(&d->u, 0, sizeof d->u);
-    slots_gen_bump();
-}
-static void descriptor_registered(DescSlot *d, uint32_t kind, uint32_t serial, uint32_t aidx) {
-    __atomic_store_n(&d->aidx, aidx, __ATOMIC_RELAXED);
-    __atomic_store_n(&d->kind, kind, __ATOMIC_RELAXED);
-    __atomic_store_n(&d->serial, serial, __ATOMIC_RELEASE);
+    d->kind = kind;
+    if (n) d->u.tex = n;
+    __atomic_store_n(&d->names, n ? (uint64_t)n->serial << 32 | agen_idx((uintptr_t)n->s.t.mem) : 0, __ATOMIC_RELEASE);
+    slots_gen_bump();                          // after it: who sees the new number sees the new name
 }
 
 void vk_texture_register(const dpool_ref *pool, int id, const tex_t *t, const view_t *v) {
@@ -1245,12 +1240,7 @@ void vk_texture_register(const dpool_ref *pool, int id, const tex_t *t, const vi
         return;
     }
     TexName *n = name_of(t, v);
-    if (d->kind != DESC_TEXTURE || d->u.tex != n) {   // else the slot holds it already
-        n->refs++;                       // before the slot lets the name it had go
-        descriptor_opened(d);
-        d->u.tex = n;
-        descriptor_registered(d, DESC_TEXTURE, n->serial, agen_idx((uintptr_t)n->s.t.mem));
-    }
+    if (d->kind != DESC_TEXTURE || d->u.tex != n) descriptor_registered(d, DESC_TEXTURE, n);   // else it holds it already
     unlock();
 }
 
@@ -1319,27 +1309,20 @@ void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
 uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }
 
-// The replay's (one thread at a time: the submit lock), several times a texture binding once anything changed: no lock
-// while the slot was found before and nobody is writing it. A slot retired and used again meanwhile has another serial,
-// which no kept token has.
+// The replay's (one thread at a time: the submit lock), several times a texture binding: no lock while the slot was found
+// before and names a texture. Other slots with that texture have the same token, so what a lookup gives is kept under
+// it only while the slot, asked again with the lock held, still answers it: a registration may come between the two.
 uint64_t vk_texture_slot_token(const dpool_ref *pool, int id) {
     if (!pool || id < 0) return 0;
     uint64_t map_gen = vk_mem_pool_gen();
     uint32_t retired = __atomic_load_n(&slots_retired, __ATOMIC_ACQUIRE);
     DescSlot *d = near_find(&token_pool, pool, id, map_gen, retired);
-    if (d) {
-        uint32_t serial = __atomic_load_n(&d->serial, __ATOMIC_ACQUIRE);
-        uint32_t kind = __atomic_load_n(&d->kind, __ATOMIC_RELAXED), a = __atomic_load_n(&d->aidx, __ATOMIC_RELAXED);
-        uint32_t g = __atomic_load_n(&agen[a % AGEN_N], __ATOMIC_ACQUIRE);
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (serial && serial == __atomic_load_n(&d->serial, __ATOMIC_RELAXED))
-            return kind == DESC_TEXTURE ? (uint64_t)serial << 32 | g : 0;
-    }
+    uint64_t names_ = d ? __atomic_load_n(&d->names, __ATOMIC_ACQUIRE) : 0;
+    if (names_) return (names_ & 0xffffffff00000000ull) | __atomic_load_n(&agen[(uint32_t)names_ % AGEN_N], __ATOMIC_ACQUIRE);
     // tex_lock is recursive: callers may already hold it, or may be checking a cache before acquiring it.
     lock();
     d = descriptor_slot(pool, id, 1u << 20, 0);
-    uint64_t token = d && d->kind == DESC_TEXTURE ? (uint64_t)d->serial << 32 |
-        __atomic_load_n(&agen[d->aidx], __ATOMIC_ACQUIRE) : 0;
+    uint64_t token = d && d->names ? (d->names & 0xffffffff00000000ull) | agen[(uint32_t)d->names % AGEN_N] : 0;
     if (d) near_keep(&token_pool, pool, id, map_gen, retired, d);
     unlock();
     return token;
@@ -2010,11 +1993,10 @@ void vk_sampler_register(const dpool_ref *pool, int id, const samp_par *s) {
         unlock();
         return;
     }
-    descriptor_opened(d);
+    descriptor_registered(d, DESC_SAMPLER, NULL);
     d->u.sampler.p = *s;
     d->u.sampler.used = 1;
     samp_gen++;
-    descriptor_registered(d, DESC_SAMPLER, new_serial(), 0);
     unlock();
 }
 
@@ -2129,7 +2111,7 @@ void vk_texture_descriptors_retire(uint64_t addr, uint64_t size, uint64_t storag
     }
     for (uint32_t i = 0; i < n; i++) {
         DescSlot *d = nvn_hm_del(&descriptors, &gone[i]);
-        __atomic_store_n(&d->serial, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&d->names, 0, __ATOMIC_RELEASE);
         if (d->kind == DESC_TEXTURE) name_drop(d->u.tex);
         d->kind = 0, d->u.spare = spare_slots, spare_slots = d;
     }

@@ -168,7 +168,7 @@ int main(void) {
     CHECK(unmap(&alias));
     vk_texture_descriptors_retire(alias.lo, alias.size, 0);
     CHECK(!lookup(&refs[0], id) && !vk_texture_slot_token(&refs[0], id));
-    CHECK(spare_slots && !spare_slots->serial);
+    CHECK(spare_slots && !spare_slots->names);
     // The retired slot serves the next one that is made; what was kept of the first never answers for it.
     DescSlot *reused = spare_slots; vk_texture_register(&refs[1], id - 1, &textures[1], NULL);
     CHECK(reused != spare_slots && lookup(&refs[1], id - 1)->addr == resident[1].pub.addr);
@@ -273,7 +273,7 @@ static int make_fresh_snap(Tex *t) { (void)t; dependencies++; rt_fatal("unexpect
             (memory, ('int vk_mem_descriptor_key(', 'uint64_t vk_mem_pool_gen(')),
             (tex, ('static int descriptor_key(', 'static DescSlot *near_find(', 'static void near_keep(', 'static DescSlot *descriptor_slot(',
                 'static void slots_gen_bump(', 'static uint32_t new_serial(', 'static TexName *name_of(',
-                'static void name_drop(', 'static void descriptor_opened(', 'static void descriptor_registered(',
+                'static void name_drop(', 'static void descriptor_registered(',
                 'void vk_texture_register(', 'static VkFormat slot_view_format(', 'static int can_follow(', 'static Tex *slot_resolve(', 'uint64_t vk_texture_slot_token(',
                 'const VkTexImage *vk_texture_by_id_locked(', 'void vk_sampler_register(', 'int vk_sampler_params_locked(', 'int vk_sampler_params(',
                 'void vk_texture_descriptors_retire('))):

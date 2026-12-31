@@ -40,6 +40,9 @@ typedef struct Arena {
     uint8_t *map;
     uint64_t size;
     int coherent;
+    uint8_t *cpu;               // the copy taken at the submit call, in ordinary memory: the replay reads some blocks
+    uint64_t cpu_size;          // itself (the camera), and the map may be video memory
+    int from_cpu;
 } Arena;
 
 typedef struct { uint64_t lo, hi; } Rng;
@@ -97,7 +100,7 @@ static Arena *arena_get(uint64_t need) {
             break;
         }
     plat_mutex_unlock(&free_lock);
-    if (a) return a;
+    if (a) return a->from_cpu = 0, a;
     a = calloc(1, sizeof *a);
     if (!a) rt_fatal("vk_usnap: out of memory");
     a->size = need < ARENA_MIN ? ARENA_MIN : (need + (1u << 20) - 1) & ~(uint64_t)((1u << 20) - 1);
@@ -287,9 +290,15 @@ VkUsnap *vk_usnap_take(const uint64_t *handles, int n) {
     s->done = vk_sync_fence_done();   // before the copy
     s->bytes = gather(&g, handles, n, &s->reg, &s->nreg, &s->creg, &s->refused);
     if (s->nreg && !(s->arena = arena_get(s->bytes))) s->nreg = 0;
+    Arena *a = s->arena;
+    if (a && a->cpu_size < s->bytes) {
+        free(a->cpu);
+        a->cpu_size = a->size;
+        if (!(a->cpu = malloc(a->cpu_size))) rt_fatal("vk_usnap: out of memory");
+    }
     for (int i = 0; i < s->nreg; i++)
-        memcpy(s->arena->map + s->reg[i].off, (const void *)(uintptr_t)s->reg[i].lo, s->reg[i].hi - s->reg[i].lo);
-    if (s->nreg) vmaFlushAllocation(vk_ctx()->vma, s->arena->alloc, 0, s->bytes);   // a no-op on coherent memory
+        memcpy(a->cpu + s->reg[i].off, (const void *)(uintptr_t)s->reg[i].lo, s->reg[i].hi - s->reg[i].lo);
+    if (a) a->from_cpu = 1;
     s->ns = kern_now_ns() - t0;
     return s;
 }
@@ -345,20 +354,18 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         if (wr_hits(U.reg[i].lo, U.reg[i].hi)) U.reg[i].dropped = 1, U.inflight++;
         else left++;
     if (!left) return;
-    if (!given) {
-        if (!(U.arena = arena_get(total))) return;
-        // By the recorder (vk_rec.c), which has nothing to do yet: it starts at once, and ends before the part that reads
-        // the copy is submitted. Here it was a tenth of the replay in a crowded battle (3 to 4 MiB a submission). Memory
-        // that wants a flush after the copy is copied at once.
-        for (int i = 0; i < U.nreg; i++) {
-            void *to = U.arena->map + U.reg[i].off;
-            const void *from = (const void *)(uintptr_t)U.reg[i].lo;
-            if (U.reg[i].dropped) continue;
-            if (U.arena->coherent) rec_copy(to, from, U.reg[i].hi - U.reg[i].lo);
-            else memcpy(to, from, U.reg[i].hi - U.reg[i].lo);
-        }
-        if (!U.arena->coherent) vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);
+    if (!given && !(U.arena = arena_get(total))) return;
+    // By the recorder (vk_rec.c), which has nothing to do yet: it starts at once, and ends before the part that reads the
+    // copy is submitted. Here it was a tenth of the replay in a crowded battle (3 to 4 MiB a submission). Memory that wants a
+    // flush after the copy is copied at once. The copy of the submit call stays with the arena until the GPU is done.
+    for (int i = 0; i < U.nreg; i++) {
+        void *to = U.arena->map + U.reg[i].off;
+        const void *from = given ? U.arena->cpu + U.reg[i].off : (const void *)(uintptr_t)U.reg[i].lo;
+        if (U.reg[i].dropped) continue;
+        if (U.arena->coherent) rec_copy(to, from, U.reg[i].hi - U.reg[i].lo);
+        else memcpy(to, from, U.reg[i].hi - U.reg[i].lo);
     }
+    if (!U.arena->coherent) vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);
     U.on = 1;
     U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += total, U.copy_ns += kern_now_ns() - t0;
 }
@@ -392,6 +399,17 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     return 1;
 }
 
+// Without the asynchronous replay live memory is as of the submit call: the game waits in it.
+int vk_usnap_read(uint64_t addr, void *out, uint64_t n) {
+    if (!U.on || !n || !U.arena->from_cpu) return 0;
+    int i = first_above(addr);
+    if (i >= U.nreg) return 0;
+    const Reg *r = &U.reg[i];
+    if (r->dropped || addr < r->lo || addr + n > r->hi) return 0;
+    memcpy(out, U.arena->cpu + r->off + (addr - r->lo), n);
+    return 1;
+}
+
 void vk_usnap_drop(uint64_t addr, uint64_t n) {
     if (!U.mode || !n) return;
     if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
@@ -406,7 +424,7 @@ uint64_t vk_usnap_gen(void) { return U.gen; }
 // The arenas back on the free list (vk_exec_draw_shutdown: the device is idle, every completion ran).
 void vk_usnap_shutdown(void) {
     plat_mutex_lock(&free_lock);
-    for (Arena *a = free_arenas, *next; a; a = next) next = a->next, vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a);
+    for (Arena *a = free_arenas, *next; a; a = next) next = a->next, vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a->cpu), free(a);
     free_arenas = NULL;
     for (VkUsnap *p = free_snaps, *next; p; p = next) next = p->next, free(p->reg), free(p);
     free_snaps = NULL;

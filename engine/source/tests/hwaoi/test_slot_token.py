@@ -4,7 +4,8 @@
 The replay keeps what a texture handle resolved to under its slot's token and asks for the token again whenever anything
 changed. It reads the token without the lock, so the shipped code runs here against a thread that registers, retires and
 changes slots under the lock: once a registration has returned, no token read afterwards may be one from before it, and a
-token never names another slot. The same with the counters the replay compares first (vk_texture_slots_gen): who saw the new
+token never names another texture. Slots that hold the same texture share its token: what a lookup of one slot gave
+is kept for all of them, and must be about that texture also when the slot got another one during the lookup. The same with the counters the replay compares first (vk_texture_slots_gen): who saw the new
 counter must not get the old token. The functions are taken from the runtime's sources as they are.
 """
 import os
@@ -80,7 +81,7 @@ static void retire(int id) {   // vk_texture_descriptors_retire for one slot
     VkDescKey key = {0, pool.addr + 32u * (unsigned)id};
     DescSlot *d = nvn_hm_del(&descriptors, &key);
     ver[id]++;
-    __atomic_store_n(&d->serial, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&d->names, 0, __ATOMIC_RELEASE);
     name_drop(d->u.tex);
     d->kind = 0, d->u.spare = spare_slots, spare_slots = d;
     __atomic_store_n(&slots_retired, slots_retired + 1, __ATOMIC_RELEASE), slots_gen_bump(), samp_gen++;
@@ -102,6 +103,53 @@ static void *writer(void *arg) {
         for (volatile int k = (int)(r & 255); k > 0; k--) ;
     }
     return NULL;
+}
+// The second part: eight textures in 64 slots, and the shipped type_kept (vk_exec_draw.c), whose "type" is here the number of the
+// texture that the slot holds during the lookup. truth: the texture each name's serial stands for.
+static uint8_t truth[1 << 20];
+static void hold(int id, int texture) {
+    tex_t t = {mem_of(texture), (uint64_t)texture + 1};
+    lock();
+    vk_texture_register(&pool, id, &t, NULL);
+    DescSlot *d = descriptor_slot(&pool, id, 1u << 20, 0);
+    __atomic_store_n(&truth[(d->names >> 32) % sizeof truth], (uint8_t)(texture + 1), __ATOMIC_RELEASE);
+    unlock();
+}
+static void *shuffler(void *arg) {
+    (void)arg;
+    uint32_t r = 3;
+    while (!stop) {
+        r = r * 1664525u + 1013904223u;
+        hold((int)(r >> 16) % SLOTS, (int)(r >> 24) % 8);
+        for (volatile int k = (int)(r & 31); k > 0; k--) ;
+    }
+    return NULL;
+}
+void vk_texture_lock(void) { for (volatile int k = 0; k < 60; k++) ; lock(); }   // room for a registration between token and lookup
+void vk_texture_unlock(void) { unlock(); }
+static uint8_t type_of_handle(const VkExec *ex, uint64_t h) {
+    DescSlot *d = descriptor_slot(&ex->tex_pool, (int)(h & 0xfffff), 1u << 20, 0);
+    return (uint8_t)(d->u.tex->s.t.serial);
+}
+static int kept_types(void) {
+    VkExec ex = {pool};
+    stop = 0;
+    for (int i = 0; i < SLOTS; i++) hold(i, i % 8);
+    pthread_t w; pthread_create(&w, NULL, shuffler, NULL);
+    uint64_t asked = 0, bad = 0;
+    uint32_t r = 11;
+    for (; asked < READS / 4; asked++) {
+        r = r * 1664525u + 1013904223u;
+        int id = (int)(r >> 16) % SLOTS, locked = 0;
+        if (asked % 64 == 0) memset(TT, 0, sizeof TT);       // evicted now and then, as in a battle
+        (void)type_kept(&ex, (uint64_t)id | 1u << 20, &locked);
+        if (locked) vk_texture_unlock();
+        if (asked % 64 == 63) for (int k = 0; k < TT_N; k++)
+            if (TT[k].tok && TT[k].has_type && TT[k].type != truth[(TT[k].tok >> 32) % sizeof truth]) bad++;
+    }
+    stop = 1; pthread_join(w, NULL);
+    printf("%llu types asked for, %llu kept for another texture\n", (unsigned long long)asked, (unsigned long long)bad);
+    return bad != 0;
 }
 int main(void) {
     pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
@@ -132,7 +180,7 @@ int main(void) {
     }
     stop = 1; pthread_join(w, NULL);
     printf("%llu kept lookups used again, %llu of them wrong\n", (unsigned long long)good, (unsigned long long)bad);
-    return bad != 0;
+    return bad != 0 || kept_types();
 }
 """
 
@@ -150,10 +198,19 @@ def source() -> str:
     parts += [function(text, name) for name in (
         "static void tex_gen_bump(", "static int descriptor_key(", "static DescSlot *near_find(", "static void near_keep(",
         "static DescSlot *descriptor_slot(", "static uint32_t new_serial(",
-        "static TexName *name_of(", "static void name_drop(", "static void descriptor_opened(",
+        "static TexName *name_of(", "static void name_drop(", 
         "static void descriptor_registered(")]
     parts.append("uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }")
     parts.append(function(text, "uint64_t vk_texture_slot_token("))
+    draw = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
+    begin = draw.index("#define TT_N ")
+    end = "static TokenEnt TT[TT_N];\n"
+    parts += ["typedef struct { dpool_ref tex_pool; } VkExec;\ntypedef struct { int none; } SubRange;",
+              "static struct { unsigned ac_miss; } BS;\nstatic uint64_t descriptor_serial = 1;",
+              "static int shader_memo_on(void) { return 1; }\nvoid vk_texture_lock(void);\nvoid vk_texture_unlock(void);",
+              "static uint8_t type_of_handle(const VkExec *ex, uint64_t h);",
+              function(draw, "static uint64_t token_of("), draw[begin:draw.index(end, begin) + len(end)]]
+    parts += [function(draw, name) for name in ("static uint32_t token_hash(", "static TokenEnt *token_ent(", "static uint8_t type_kept(")]
     return "\n".join(parts) + MAIN + function(text, "void vk_texture_register(")
 
 
@@ -171,6 +228,7 @@ class SlotToken(unittest.TestCase):
             ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertRegex(ran.stdout, r"[1-9]\d* kept lookups used again, 0 of them wrong")
+            self.assertRegex(ran.stdout, r"[1-9]\d* types asked for, 0 kept for another texture")
 
 
 if __name__ == "__main__":

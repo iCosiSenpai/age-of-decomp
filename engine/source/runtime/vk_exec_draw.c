@@ -653,6 +653,7 @@ VkImageAspectFlags vk_exec_view_aspect(const VkTexImage *img, const view_t *v, i
 typedef struct ViewNode { struct ViewNode *next; ViewKey k; VkImageView view; } ViewNode;
 static nvn_hmap view_of;                 // ViewKey -> VkImageView
 static nvn_hmap views_by_image;          // VkImage -> its first ViewNode
+static int view_failed;                  // get_view: the driver refused a view (no memory); it is asked again at the next draw
 
 // An image view of a registered texture for a shader resource of type `rtype` (GfxShaderRes.type); VK_NULL_HANDLE when
 // the image cannot serve it (the caller binds a stand-in). Texture lock held. A sampled view may reinterpret the
@@ -763,6 +764,7 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
     VkImageView view;
     if (vkCreateImageView(vk_ctx()->device, &ci, NULL, &view) != VK_SUCCESS) {
         if (storage || format != img->format) rt_fatal("vk: explicit view format %d could not be created", (int)format);
+        view_failed = 1;
         return VK_NULL_HANDLE;
     }
     ViewNode *n = malloc(sizeof *n);
@@ -1305,7 +1307,7 @@ static uint8_t type_kept(const VkExec *ex, uint64_t h, int *locked) {
     uint8_t t = type_of_handle(ex, h);
     if (e && e->has_type && e->type != t && token_of(ex, h) == e->tok)   // TOTK_SHADER_MEMO=check
         rt_fatal("vk_exec: the kept texture type of handle %#llx differs from a lookup", (unsigned long long)h);
-    if (e) e->type = t, e->has_type = 1;
+    if (e && token_of(ex, h) == e->tok) e->type = t, e->has_type = 1;   // the slot may have got another texture since
     return t;
 }
 
@@ -1334,8 +1336,8 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, G
             memcpy(&l, ctl + 0x748 + 4 * k, 4);
             a->local[k] = (uint16_t)(l ? l : 1);
         }
-    // The tokens are read before the lookups (one that creates an entry changes them) and unlocked: a registration racing
-    // with them is ordered after this draw, and what is kept under an older one is only looked up again.
+    // The tokens are read before the lookups (one that creates an entry changes them) and unlocked; type_kept keeps nothing
+    // when a registration came between the two.
     int locked = 0;
     for (uint32_t m = mask; m; m &= m - 1) {
         int slot = __builtin_ctz(m);
@@ -1853,7 +1855,7 @@ int vk_exec_ubo_read(const VkExec *ex, int stage, int slot, uint64_t off, void *
     const p_bind_buf *u = &ex->ubo[stage][slot];
     VkMemSpan sp;
     if (!u->addr || u->size < off + n) return 0;
-    if (upd_read(ex, u->addr + off, out, n)) return 1;
+    if (upd_read(ex, u->addr + off, out, n) || vk_usnap_read(u->addr + off, out, n)) return 1;
     if (!vk_mem_resolve(u->addr + off, n, &sp)) return 0;
     memcpy(out, (const void *)(uintptr_t)(u->addr + off), n);
     return 1;
@@ -1865,7 +1867,7 @@ static uint64_t ubo_ptr(const VkExec *ex, int st, const GfxShaderRes *r) {
     const p_bind_buf *u = &ex->ubo[st][r->cbuf_slot - 3];
     uint64_t off = (uint64_t)r->handle * 4, a = 0;
     VkMemSpan sp;
-    if (!u->addr || u->size < off + 8 || upd_read(ex, u->addr + off, &a, 8)) return a;
+    if (!u->addr || u->size < off + 8 || upd_read(ex, u->addr + off, &a, 8) || vk_usnap_read(u->addr + off, &a, 8)) return a;
     if (vk_mem_resolve(u->addr + off, 8, &sp)) memcpy(&a, (const void *)(uintptr_t)(u->addr + off), 8);
     return a;
 }
@@ -2107,7 +2109,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
             if (!locked) vk_texture_lock(), locked = 1;
             SubRange sr = sampled_sub(ex, h);
             m |= attached_as(ex, &sr);
-            if (f) f->r = sr, f->has_r = 1;
+            if (f && token_of(ex, h) == f->tok) f->r = sr, f->has_r = 1;   // as type_kept
         }
     if (locked) vk_texture_unlock();
     ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = m;
@@ -2338,8 +2340,9 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
         return;
     }
     BS.td_miss++;
+    view_failed = 0;
     tex_info_full(ex, r, h, storage, separate, out, &image);
-    if (tok) *m = (typeof(*m)){.context = descriptor_serial, .tok = tok, .samp = samp, .epoch = ep, .sgen = sg, .type = r->type,
+    if (tok && !view_failed) *m = (typeof(*m)){.context = descriptor_serial, .tok = tok, .samp = samp, .epoch = ep, .sgen = sg, .type = r->type,
                                .separate = (uint8_t)separate, .valid = 1, .lod = lod, .image = image, .out = *out};
 }
 
