@@ -888,7 +888,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
         "рисуют 3D-сцену в 67, 59 и 50 % каждой стороны и увеличивают её: быстрее, чуть мягче.",
     [UI_MENU_DLSS_Q_NATIVE] = "DLAA",
     [UI_MENU_NEEDS_UPSCALING] = "Сначала выберите AMD FSR или NVIDIA DLSS в пункте «Апскейлинг».",
-    [UI_MENU_NEEDS_NATIVE_3D] = "Не действует, пока в лаунчере для «3D rendering» выбрано «As on the console».",
+    [UI_MENU_NEEDS_NATIVE_3D] = "Не действует, пока в лаунчере для «3D-изображение» выбрано «Как на консоли».",
     [UI_MENU_FRAME_GEN] = "Генерация кадров",
     [UI_MENU_FRAME_GEN_DESC] = "NVIDIA DLSS дорисовывает кадры между кадрами игры: 4x превращает 60 кадров в секунду в 240. "
         "Сама игра не ускоряется, управление отзывается чуть позже. Нужна GeForce RTX 40 или 50. "

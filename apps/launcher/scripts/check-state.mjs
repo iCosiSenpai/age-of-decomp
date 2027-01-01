@@ -11,7 +11,7 @@ globalThis.location = { search: '?nolink' };   // demo.ts: a system that opens n
 const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' });
 try {
   const { app, catalog } = await vite.ssrLoadModule('/src/lib/state.svelte.ts');
-  const { said, setLocale } = await vite.ssrLoadModule('/src/lib/i18n.svelte.ts');
+  const { resolveLocale, said, setLocale } = await vite.ssrLoadModule('/src/lib/i18n.svelte.ts');
 
   const row = (key) => catalog.settings.find((s) => s.key === key);
   const marked = (...keys) => keys.filter((key) => app.waits(row(key), (settings) => settings[key] ?? row(key).default));
@@ -45,6 +45,12 @@ try {
   assert.equal(said('Access is denied. (os error 5)'), 'Access is denied. (os error 5)', "the system's own words stay");
   setLocale('zh');
   assert.equal(said('The game crashed.'), '游戏崩溃了。');
+  setLocale('ru');
+  assert.equal(said(error), 'Не удаётся прочитать файл игры (это не файл NUP (неверный заголовок)): D:\\Games\\game (1).nup. Верните его на место или выполните подготовку заново.');
+  for (const [setting, language, country, want] of [['auto', 'ru', 'RU', 'ru'], ['auto', 'ru', 'KZ', 'ru'], ['auto', 'en', 'RU', 'en'], ['ru', 'en', 'US', 'ru'],
+    ['en', 'ru', 'RU', 'en'], ['auto', 'de', 'IT', 'it'], ['auto', 'zh', 'CN', 'zh'], ['auto', 'zh', 'TW', 'en'], ['toString', 'de', 'DE', 'en']]) {
+    assert.equal(resolveLocale(setting, { language, country }), want, `${setting}, a ${language}-${country} desktop`);
+  }
   setLocale('en');
 
   // ── the state, read again ──

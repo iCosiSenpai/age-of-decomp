@@ -229,7 +229,7 @@ and hash ExeFS → **3** RomFS resource cache (~8.5 GB, raw members stay in the 
   `RECOMPLAUNCHER_MODE=bigpicture` → fullscreen. A Play that fails writes `<dir>/logs/launch-*.log` (RecompLauncher
   sends the newest .log under the install folder with a report); a game that ends with an error gets its log's end on
   stderr. Runtime codes: 70 = rt_fatal, 71 = crash handler, 72 = the graphics driver stopped (`rt_fatal_code`), 73 =
-  another copy of the game has the save folder, 75 = Restart. Each needs a sentence in `game.rs`, `it.ts`, `zh.ts` and
+  another copy of the game has the save folder, 75 = Restart. Each needs a sentence in `game.rs`, `it.ts`, `ru.ts`, `zh.ts` and
   `release.py` (`exit_codes`).
 - Paths: data = `AOD_DATA_DIR` > `RECOMPLAUNCHER_DATA` (RecompLauncher's `{data}`) > `data/` next to the exe if
   `portable.txt` > `%LOCALAPPDATA%\AgeOfDecomp`; engine bundle = `AOD_ENGINE_DIR` > `<exe dir>/engine` > repo
@@ -331,8 +331,9 @@ launcher UI is navigable with any of them. Details and button-prompt rules: `doc
 `#3fc6ff` = focus/selected, gold `#e7b75a` = primary action, green `#4fd18b` = valid/ready, amber `#ffb547` = needs
 attention, red `#ff5a4f` = error. Colours are state, not decoration. Typeface: Cinzel (OFL) for display, Inter (OFL)
 for text. Everything reachable with a controller (D-pad/A/B/LB/RB/Start) and the keyboard. Languages: English
-(source), Italian and Simplified Chinese (`tr('English')`, tables in `src/lib/i18n/it.ts` and `zh.ts` with the same
-keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--font-cjk`).
+(source), Italian, Russian and Simplified Chinese (`tr('English')`, tables in `src/lib/i18n/it.ts`, `ru.ts` and `zh.ts` with
+the same keys; `pnpm check` needs all three; Chinese is drawn with the system's CJK font, `--font-cjk`, and Russian titles
+with the serif after Cinzel in `--font-display`).
 
 ## Helpers available on this PC
 
@@ -350,7 +351,7 @@ keys; `pnpm check` needs both; Chinese is drawn with the system's CJK font, `--f
 
 - `cargo test` / `cargo clippy --all-targets -- -D warnings` in `crates/aod-nup` and `apps/launcher/src-tauri`;
   `pnpm check` in `apps/launcher` (svelte-check; i18n: every `tr()` literal, every catalogue text and every message of
-  the Rust sources and `compiler/backend.py` that starts with a capital letter needs Italian and Chinese; the state
+  the Rust sources and `compiler/backend.py` that starts with a capital letter needs Italian, Russian and Chinese; the state
   modules' own checks). `src-tauri/tests/setup.rs` runs a whole setup with a stand-in engine.
 - The engine's tests: `.cache/toolchain/windows/python/python.exe tools/engine_tests.py` on Windows (the toolchain's
   compiler, deps and Python packages; `engine/source/tests/hwaoi/aod_toolchain.py` says where each is looked for,
