@@ -175,17 +175,21 @@ static void slow_disk(void) {
     disk_ms = 0;
     gfx_shader_drop_memory();
     CHECK(gfx_shader_get(GFX_STAGE_FS, control, code, LEN, NULL, &a) && n_order == asked);
-    // The process ends on a disk that is too slow: the rest is written without waiting for it.
-    disk_ms = 100;
+    // The process ends on a disk that is too slow: the rest is written without waiting for it. Only the one the thread has
+    // begun may still be missing: one shader's eight waits take longer here than both of the flush's limits together, so
+    // that this does not hang on how fast the PC's own disk is (on 2027-01-01 CI's needed more than the 1.2 s left to it).
+    disk_ms = 400;
     for (int i = 0; i < 4; i++) {
         program(code, GFX_STAGE_FS, 10 + i, 3, 0);
         CHECK(gfx_shader_get(GFX_STAGE_FS, control, code, LEN, NULL, &a) != NULL);
     }
     t0 = plat_now_ms();
     gfx_shader_files_flush(1200);
-    CHECK(plat_now_ms() - t0 < 2800);                      // all of them flushed: 3.2 s
-    CHECK(count_files("", ".spv") == 5 && count_files("", ".use") == 5 && count_files("/in", ".in") == 5);
+    CHECK(plat_now_ms() - t0 < 8000);                      // all of them flushed: 12.8 s
+    CHECK(count_files("", ".spv") >= 4 && count_files("", ".use") >= 4 && count_files("/in", ".in") >= 4);
     disk_ms = 0;
+    gfx_shader_files_flush(30000);
+    CHECK(count_files("", ".spv") == 5 && count_files("", ".use") == 5 && count_files("/in", ".in") == 5);
     asked = n_order;
     gfx_shader_drop_memory();
     for (int i = 0; i < 4; i++) {
