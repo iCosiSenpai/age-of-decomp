@@ -385,7 +385,7 @@ export const zh: Record<string, string> = {
   "Setup steps": "安装步骤",
   "Sharpness": "锐度",
   "Show {n} advanced options": "显示 {n} 个高级选项",
-  "Sound output.": "声音输出。",
+  "Where the sound plays and how loud it is.": "声音从哪里播放，以及音量大小。",
   "Start": "开始",
   "Starting…": "正在启动…",
   "Steam Deck": "Steam Deck",

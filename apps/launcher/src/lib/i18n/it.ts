@@ -384,7 +384,7 @@ export const it: Record<string, string> = {
   "Setup steps": "Passaggi della preparazione",
   "Sharpness": "Nitidezza",
   "Show {n} advanced options": "Mostra {n} opzioni avanzate",
-  "Sound output.": "Uscita audio.",
+  "Where the sound plays and how loud it is.": "Dove si sente l'audio e a che volume.",
   "Start": "Inizia",
   "Starting…": "Avvio…",
   "Steam Deck": "Steam Deck",

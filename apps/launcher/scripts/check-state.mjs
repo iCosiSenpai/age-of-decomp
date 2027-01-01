@@ -112,6 +112,18 @@ try {
   assert.doesNotMatch(text(Home), /Rebuild the game/, 'here too');
   app.launcher = structuredClone(start);
 
+  // The sound output by its name: a headset that is switched off stays chosen and says so, once the outputs are known.
+  const soundRow = () => text(SettingRow, { s: row('audio_device') });
+  assert.match(soundRow(), /Automatic/);
+  app.settings = { ...app.settings, audio_device: 'Headset' };
+  assert.match(soundRow(), /Headset(?! \(not)/);
+  app.outputs = ['Speakers'];
+  assert.match(soundRow(), /Headset \(not connected\)/);
+  app.outputs = ['Speakers', 'Headset'];
+  assert.match(soundRow(), /Headset(?! \(not)/);
+  delete app.settings.audio_device;
+  app.outputs = null;
+
   // A newer version where the launcher does not install it (Linux), and under RecompLauncher, which does.
   const newer = { current: '0.4.8', latest: 'v0.4.9', newer: true, available: false };
   app.update.info = newer;
