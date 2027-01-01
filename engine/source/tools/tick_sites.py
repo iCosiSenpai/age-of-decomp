@@ -21,7 +21,8 @@ Every reader falls in one of these kinds:
   requested  a comparison with 2, a division by the word, 60 / interval, a counter's first value (others test it for
              0): they read the requested interval (REQUESTED), which is never 0
   by hand    a few integer loads that only convert, and sequences the loads above cannot describe: `site` lines in
-             recomp/patches-hwaoi196608-rate.txt; the loads among them are listed here (BITS) so that the list is whole
+             recomp/patches-hwaoi196608-rate.txt; the loads among them are listed here (BITS) so that the list is whole.
+             Three whole loads (1248590, 12bc9b8, 12bcdb4) only give a length, which their site lines take from the fraction
 
 The tool follows the word's address through each function that forms it (ADRP + ADD, or the GOT slot that holds it, also
 through switch tables) and stops when a float reader has not exactly one conversion, when anything else can reach that
@@ -47,8 +48,9 @@ from spin_waits import Search, norm  # noqa: E402
 WORD, REQUESTED, LATCH = 0x2896720, 0x28966a8, 0x1af5b1c
 SET = 'hwaoi_ticks'
 
-# Float readers whose result an update cuts to an integer (fcvtzs / fcvtzu before anything is stored)
-TO_INTEGER = (0x1176f00, 0x1179bc4, 0x1179c4c, 0x1238788, 0x1420df8, 0x1420e0c, 0x165e824, 0x1e02be0, 0x1e32924)
+# Float readers whose result an update cuts to an integer (fcvtzs / fcvtzu) and adds to what the updates before it left. Not
+# 1238788: it is cut too, but only to compare a distance with the way a unit goes in this update, so it takes the fraction
+TO_INTEGER = (0x1176f00, 0x1179bc4, 0x1179c4c, 0x1420df8, 0x1420e0c, 0x165e824, 0x1e02be0, 0x1e32924)
 # The scheduler's own inputs: its step (interval / 60) and rate (60 / interval), which hwaoi_rate and hwaoi_step handle
 SCHEDULER = (0x1af60e8, 0x1af6264)
 # Comparisons with 2 (the values of the 30 fps mode), divisions by the word, a counter's per-update bound, first values

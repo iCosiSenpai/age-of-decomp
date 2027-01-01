@@ -151,6 +151,10 @@ def rate_profile(exefs):
                       0x124e4b8: ("hwaoi_ticks", 0x1b097d09, 11), 0x1213340: ("hwaoi_ticks", 0x1b09cd89, 11),
                       # a blocked unit: the whole ticks of its test, and the length they give
                       0x1248fa4: ("hwaoi_ticks", 0x1e390008, 9), 0x1248fc4: ("hwaoi_ticks", 0x1e200800, 9),
+                      # the way a unit goes in one update: its step on a way, and what counts as arrived
+                      0x12bceac: ("hwaoi_ticks", 0x1e230261, 8), 0x12bcb2c: ("hwaoi_ticks", 0x1e230281, 8),
+                      0x1248644: ("hwaoi_ticks", 0x1e2302a1, 8), 0x124b74c: ("hwaoi_ticks", 0x531f7901, 6),
+                      0x124b758: ("hwaoi_ticks", 0x1e204001, 8),
                       # the camera's follow: the length factors, the look-at's shares, the eye distance's (tools/camera_sites.py)
                       0x1eb0c34: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0d34: ("hwaoi_ticks", 0x1e210921, 11),
                       0x1eb0da8: ("hwaoi_ticks", 0x1e210921, 11), 0x1eb0e44: ("hwaoi_ticks", 0x4f809020, 24),
@@ -173,7 +177,7 @@ def rate_profile(exefs):
 
 
 # tools/tick_sites.py's table: (line kind, bytes) -> addresses. The generator checks each instruction's form.
-TICK_LINES = {("reload", "4"): 299, ("isfloat", None): 297, ("reload", "-120"): 31}
+TICK_LINES = {("reload", "4"): 300, ("isfloat", None): 298, ("reload", "-120"): 31}
 
 
 def ticks_profile(exefs):

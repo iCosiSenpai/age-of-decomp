@@ -84,6 +84,21 @@ site hwaoi_ticks main 01213340 1b09cd89 1b09cd89 @page:x12 b941158c 5ac0118c 530
 # length is multiplied by the ticks afterwards (main+2896724: 1 at 60, where both give what the game computes)
 site hwaoi_ticks main 01248fa4 1e390008 d000b269 bd472530 1e301800 1e390008
 site hwaoi_ticks main 01248fc4 1e200800 d000b269 bd472522 1e220800 1e200800
+# The way a unit goes in one update, "two ticks of its speed" (2 * ticks * speed). Four places make it from the whole ticks, so in an update
+# without one it was 0 (1 of 3 updates at 90, every other one at 120: the likely reason of GitHub #200, where characters walk in jerks):
+# - 12bcd8c, the step of one that walks a way for the game's scripts and orders: 12bbcb8 puts its next point that far ahead of it and turns it
+#   there; with 0 the point is where it stands and the direction "none" (0x40c90fdb), so it stood and went in turns. 12bc55c and 12bcc00 take
+#   three steps for "is it there?"
+# - 12bc960, the same question against one step
+# - 1246ee0 (1248668 and 124b76c): how near the way's next corner has to be for 1dadc50 to go on to the one after it; with 0 never
+# Each conversion gives 2 * the fraction now (main+2896724: 1 at 60, 2 at 30: what the game computes); x9 is free at all of them. In the last one
+# the number is handed to 1246954 as an integer: 2 always, and the length it gives is multiplied by the fraction afterwards. Not changed:
+# 124e6dc, which asks the same once a second and only in an update with a whole tick (124e4b8): a second's way against two ticks', at any rate.
+site hwaoi_ticks main 012bceac 1e230261 d000aec9 bd472521 1e212821
+site hwaoi_ticks main 012bcb2c 1e230281 d000aec9 bd472521 1e212821
+site hwaoi_ticks main 01248644 1e2302a1 d000b269 bd472521 1e212821
+site hwaoi_ticks main 0124b74c 531f7901 52800041
+site hwaoi_ticks main 0124b758 1e204001 f000b249 bd472521 1e210801
 # fraction / duration and its inverse, from integers: s1 = the fraction (x28 = the word); s1 = 1 / s1
 site hwaoi_ticks main 00eafaa8 1e230141 bd400781
 site hwaoi_ticks main 00eafab8 1e230101 1e2e1002 1e211841
