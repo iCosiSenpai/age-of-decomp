@@ -362,6 +362,9 @@
     align-items: flex-start;
     gap: 20px;
   }
+  header .btn {
+    flex: none;
+  }
   header p {
     margin-top: 6px;
     max-width: 80ch;

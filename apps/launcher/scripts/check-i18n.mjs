@@ -1,15 +1,14 @@
-// Checks the Italian and Simplified Chinese dictionaries against the UI: every literal tr('...') in src, every English
+// Checks the Italian, Russian and Simplified Chinese dictionaries against the UI: every literal tr('...') in src, every English
 // label/help/tip in src/lib/settings/catalog.json and every error of the backend's written for a player must have a
-// translation in both, an English key must not get two different translations, the two dictionaries hold the same keys,
+// translation in each, an English key must not get two different translations, the dictionaries hold the same keys,
 // every {placeholder} of a key is in its translations, and what said() translates is still what the backend says.
 // Run by `pnpm check`. Adapted from the maintainer's Deluxe8 launcher.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const src = join(root, 'src');
-const dictFile = join(src, 'lib', 'i18n', 'it.ts');
-const zhFile = join(src, 'lib', 'i18n', 'zh.ts');
+const words = join(src, 'lib', 'i18n');
 
 function walk(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -32,12 +31,15 @@ function dictionary(file, name) {
   }
   return map;
 }
-const italian = dictionary(dictFile, 'Italian');
-const chinese = dictionary(zhFile, 'Chinese');
+const italian = dictionary(join(words, 'it.ts'), 'Italian');   // the one the others are compared with
+const languages = [['Italian', italian], ['Russian', dictionary(join(words, 'ru.ts'), 'Russian')], ['Chinese', dictionary(join(words, 'zh.ts'), 'Chinese')]];
+const needs = (en, where) => {
+  for (const [name, map] of languages) if (!map.has(en)) problems.push(`${where}: no ${name} for "${en}"`);
+};
 const placeholders = (t) => [...t.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
-for (const [name, map, other] of [['Chinese', chinese, italian], ['Italian', italian, chinese]]) {
+for (const [name, map] of languages) {
   for (const [en, tl] of map) {
-    if (!other.has(en)) problems.push(`${name} has "${en}", the other dictionary does not`);
+    for (const [other, theirs] of languages) if (!theirs.has(en)) problems.push(`${name} has "${en}", ${other} does not`);
     if (placeholders(en) !== placeholders(tl)) problems.push(`${name}: "${en}" and "${tl}" have different {placeholders}`);
   }
 }
@@ -45,7 +47,7 @@ for (const [name, map, other] of [['Chinese', chinese, italian], ['Italian', ita
 const call = /\btr\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|(`))/g;
 let used = 0;
 const usedTexts = new Set();   // every English string the UI shows, for --unused
-for (const file of walk(src).filter((f) => /\.(svelte|ts)$/.test(f) && f !== dictFile)) {
+for (const file of walk(src).filter((f) => /\.(svelte|ts)$/.test(f) && !f.startsWith(words + sep))) {
   const text = readFileSync(file, 'utf8');
   for (const m of text.matchAll(call)) {
     const where = `${relative(root, file)}:${text.slice(0, m.index).split('\n').length}`;
@@ -56,8 +58,7 @@ for (const file of walk(src).filter((f) => /\.(svelte|ts)$/.test(f) && f !== dic
     const en = (m[1] ?? m[2]).replace(/\\(['"\\])/g, '$1');
     used++;
     usedTexts.add(en);
-    if (!italian.has(en)) problems.push(`${where}: no Italian for "${en}"`);
-    if (!chinese.has(en)) problems.push(`${where}: no Chinese for "${en}"`);
+    needs(en, where);
   }
 }
 
@@ -85,12 +86,11 @@ const native = new Set(['Italiano', 'Français', 'Français (Canada)', 'Deutsch'
 for (const t of texts) {
   used++;
   usedTexts.add(t);
-  if (!native.has(t) && !italian.has(t)) problems.push(`catalog: no Italian for "${t}"`);
-  if (!native.has(t) && !chinese.has(t)) problems.push(`catalog: no Chinese for "${t}"`);
+  if (!native.has(t)) needs(t, 'catalog');
 }
 
 // What the backend says goes through said(), with its values as {1}, {2}… in the dictionaries. An error in the Rust
-// sources that starts with a capital letter is a sentence for the player and needs both languages; one in lower case is a
+// sources that starts with a capital letter is a sentence for the player and needs every language; one in lower case is a
 // detail inside such a sentence, or answers a call the window never makes.
 const repo = join(root, '..', '..');
 const plain = (literal) => literal.replace(/\\\r?\n\s*/g, '').replace(/\\(["\\])/g, '$1').replace(/\{[^{}]*\}/g, '{}');
@@ -105,8 +105,7 @@ for (const file of [join(root, 'src-tauri', 'src'), join(repo, 'crates', 'aod-nu
     const en = plain(m[1]).replace(/\{\}/g, () => `{${++n}}`);
     used++;
     usedTexts.add(en);
-    if (!italian.has(en)) problems.push(`${relative(repo, file)}: no Italian for "${en}"`);
-    if (!chinese.has(en)) problems.push(`${relative(repo, file)}: no Chinese for "${en}"`);
+    needs(en, relative(repo, file));
   }
 }
 for (const file of ['compiler/backend.py', 'compiler/cache.py', 'tools/hwaoi_romfs.py']) {
@@ -130,4 +129,4 @@ if (problems.length) {
   console.error(`\ni18n: ${problems.length} problem(s)`);
   process.exit(1);
 }
-console.log(`i18n: ${used} strings in the UI, ${italian.size} Italian and ${chinese.size} Chinese translations, all covered`);
+console.log(`i18n: ${used} strings in the UI, ${languages.map(([name, map]) => `${map.size} ${name}`).join(', ')} translations, all covered`);

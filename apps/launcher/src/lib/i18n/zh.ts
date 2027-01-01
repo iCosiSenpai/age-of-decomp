@@ -477,7 +477,7 @@ export const zh: Record<string, string> = {
   "not found": "未找到",
   "pads|None": "无",
   "restart": "需重启",
-  "threads": "个线程",
+  "{n} threads": "{n} 个线程",
   "vsync|Off": "关闭",
   "{a} and {b} together": "{a} 与 {b} 同时按",
   "{card} (cannot run the game)": "{card}（无法运行游戏）",

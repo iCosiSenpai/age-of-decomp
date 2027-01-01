@@ -476,7 +476,7 @@ export const it: Record<string, string> = {
   "not found": "non trovato",
   "pads|None": "Nessuno",
   "restart": "riavvio",
-  "threads": "thread",
+  "{n} threads": "{n} thread",
   "vsync|Off": "Disattivato",
   "{a} and {b} together": "{a} e {b} insieme",
   "{card} (cannot run the game)": "{card} (non può eseguire il gioco)",

@@ -37,7 +37,7 @@
   let reqs = $derived(
     sys
       ? [
-          { ok: sys.avx2, label: tr('Processor with AVX2'), detail: `${sys.cpu} · ${sys.threads} ${tr('threads')}` },
+          { ok: sys.avx2, label: tr('Processor with AVX2'), detail: `${sys.cpu} · ${tr('{n} threads', { n: sys.threads })}` },
           // A card must have Vulkan 1.3 and what the game needs of it (src-tauri/src/system.rs missing): a Vulkan loader
           // alone, or a card that stops at 1.2, does not pass.
           { ok: gpu !== null, label: tr('Vulkan 1.3 graphics'), detail: gpu?.label ?? (short ? tr('{card}: its driver lacks {what}', { card: short.label, what: short.missing ?? '' }) : tr('No GPU found')) },

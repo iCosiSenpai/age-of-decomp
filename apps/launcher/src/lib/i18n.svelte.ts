@@ -1,15 +1,17 @@
 // Interface language. English is the source text: every string in the UI is written in English and passed through `tr`,
-// which returns the translation for the current language (Italian in ./i18n/it.ts, Simplified Chinese in ./i18n/zh.ts).
-// `scripts/check-i18n.mjs` (part of `pnpm check`) fails when an English string has no Italian or Chinese translation.
+// which returns the translation for the current language (Italian in ./i18n/it.ts, Russian in ./i18n/ru.ts, Simplified Chinese
+// in ./i18n/zh.ts).
+// `scripts/check-i18n.mjs` (part of `pnpm check`) fails when an English string has no translation in one of them.
 // Pattern from the maintainer's Deluxe8 launcher.
 
 import { it } from './i18n/it';
+import { ru } from './i18n/ru';
 import { zh } from './i18n/zh';
 import type { UiLanguage } from './types';
 
-export type Locale = 'en' | 'it' | 'zh';
+export type Locale = 'en' | 'it' | 'ru' | 'zh';
 
-const dictionaries: Record<Locale, Record<string, string> | null> = { en: null, it, zh };
+const dictionaries: Record<Locale, Record<string, string> | null> = { en: null, it, ru, zh };
 
 let current = $state<Locale>('en');
 
@@ -64,12 +66,13 @@ export function setLocale(l: Locale) {
 }
 
 /**
- * "auto" means Italian for players in Italy (or San Marino, Vatican City) or with an Italian desktop, Simplified Chinese
- * with a Chinese desktop outside Taiwan, Hong Kong and Macau (as the game's own menu decides), English otherwise.
+ * "auto" means Italian for players in Italy (or San Marino, Vatican City) or with an Italian desktop, Russian with a
+ * Russian desktop, Simplified Chinese with a Chinese desktop outside Taiwan, Hong Kong and Macau (as the game's own menu decides), English otherwise.
  */
 export function resolveLocale(setting: UiLanguage, system: { language: string; country: string } | null | undefined): Locale {
-  if (setting === 'en' || setting === 'it' || setting === 'zh') return setting;
+  if (setting !== 'auto' && Object.hasOwn(dictionaries, setting)) return setting;
   if (!system) return 'en';
   if (system.language === 'zh') return ['TW', 'HK', 'MO'].includes(system.country) ? 'en' : 'zh';
+  if (system.language === 'ru') return 'ru';
   return system.language === 'it' || ['IT', 'SM', 'VA'].includes(system.country) ? 'it' : 'en';
 }

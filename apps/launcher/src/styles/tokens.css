@@ -38,10 +38,11 @@
   --err: #ff5a4f;
   --err-soft: rgba(255, 90, 79, 0.14);
 
-  /* Inter and Cinzel have no Chinese: the system's CJK fonts draw it (Windows, macOS, Linux in that order). */
+  /* Inter and Cinzel have no Chinese: the system's CJK fonts draw it (Windows, macOS, Linux in that order). Cinzel has
+     no Cyrillic either: Georgia draws Russian titles, and on Linux one of the two serifs after it. */
   --font-cjk: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC',
     'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei';
-  --font-display: 'Cinzel', 'Trajan Pro', Georgia, var(--font-cjk), serif;
+  --font-display: 'Cinzel', 'Trajan Pro', Georgia, 'Noto Serif', 'DejaVu Serif', var(--font-cjk), serif;
   --font-text: 'Inter', 'Segoe UI', var(--font-cjk), system-ui, sans-serif;
 
   --radius-m: 10px;
