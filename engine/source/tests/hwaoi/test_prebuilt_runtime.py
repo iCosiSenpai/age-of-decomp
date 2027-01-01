@@ -67,7 +67,8 @@ class PrebuiltRuntimeTests(unittest.TestCase):
 
     def test_a_library_from_other_sources_is_not_linked(self):
         with tempfile.TemporaryDirectory() as tmp:
-            rt = self.runtime(Path(tmp) / "runtime", {"a.c": "int a;\n", "b.c": "int b;\n", "patches.c": '#include "patches.h"\n'})
+            rt = self.runtime(Path(tmp) / "runtime", {"a.c": "int a;\n", "b.c": "int b;\n", "cpu.h": "// Cpu\n",
+                                                          "patches.c": '#include "patches.h"\n'})
             lib = Path(tmp) / "lib" / build_game.LIB_NAME
             lib.parent.mkdir()
             lib.write_bytes(b"!<arch>\n")
@@ -75,7 +76,7 @@ class PrebuiltRuntimeTests(unittest.TestCase):
                  patch.object(build_game, "RT_FLAGS", ["--target=x86_64-linux-gnu", "--sysroot=/stage/llvm/sysroot", "-O2"]):
                 sources = build_game.runtime_sources()
                 record = build_game.library_record(sources, build_game.install_side(sources))
-                self.assertEqual(set(record["sources"]), {"a.c", "b.c"})
+                self.assertEqual((set(record["sources"]), set(record["headers"])), ({"a.c", "b.c"}, {"cpu.h"}))
                 self.assertIn("--sysroot", record["flags"])   # its place is not part of it
                 (lib.parent / build_game.LIB_RECORD).write_text(json.dumps(record))
                 self.assertEqual(build_game.library_mismatch(lib), "")
@@ -88,6 +89,13 @@ class PrebuiltRuntimeTests(unittest.TestCase):
                 (rt / "c.c").write_text("int c;\n")
                 self.assertIn("c.c", build_game.library_mismatch(lib))
                 (rt / "c.c").unlink()
+                # cpu.h lays out the Cpu that the library and the generated code, compiled here, share
+                (rt / "third_party").mkdir(); (rt / "third_party/x.h").write_text("int x;\n")
+                self.assertIn("other runtime headers (third_party/x.h)", build_game.library_mismatch(lib))
+                (rt / "third_party/x.h").unlink(); cpu = (rt / "cpu.h").read_text()
+                (rt / "cpu.h").write_text(cpu + "typedef struct { long long sp, x[32]; } Cpu;\n")
+                self.assertIn("other runtime headers (cpu.h)", build_game.library_mismatch(lib))
+                (rt / "cpu.h").write_text(cpu); self.assertEqual(build_game.library_mismatch(lib), "")
                 with patch.object(build_game, "_clang_version", return_value="clang 24"):
                     self.assertEqual(build_game.library_mismatch(lib), "another compiler made it")
                 with patch.object(build_game, "RT_FLAGS", ["-O1"]):

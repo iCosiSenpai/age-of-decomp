@@ -50,7 +50,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libvulkan-dev libzstd-dev libvulkan-memory-allocator-dev glslang-tools \
-            mesa-vulkan-drivers vulkan-validationlayers
+            ninja-build spirv-tools mesa-vulkan-drivers vulkan-validationlayers
+          # test_present_faults.py runs 0.3.9's own file too, from its tag: the checkout has no tags
+          git fetch --no-tags --depth=1 origin refs/tags/v0.3.9:refs/tags/v0.3.9
           python -m pip install --only-binary :all: --require-hashes -r tools/requirements-engine.txt
           python tools/engine_tests.py
       - name: Catalogue layout
@@ -77,7 +79,9 @@ jobs:
         shell: bash
         env:
           AOD_REQUIRE_XLATE: "1"
-        run: ./.cache/toolchain/windows/python/python.exe tools/engine_tests.py
+        run: |
+          git fetch --no-tags --depth=1 origin refs/tags/v0.3.9:refs/tags/v0.3.9
+          ./.cache/toolchain/windows/python/python.exe tools/engine_tests.py
 
   generated:
     runs-on: ubuntu-latest

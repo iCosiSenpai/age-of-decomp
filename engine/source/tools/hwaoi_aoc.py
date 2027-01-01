@@ -4,7 +4,7 @@ Layout of one installed add-on, <aoc root>/<index>/:
     manifest.tsv    HWAOI-AOC<TAB>1<TAB><add-on title id hex><TAB><NCM version>, then one
                     <sha256><TAB><size><TAB><path> row per file, sorted by UTF-8 path bytes
     romfs/<path>    the add-on's RomFS files
-    source.json     where the files came from (lets a rebuild skip an unchanged add-on)
+    source.json     where the files came from (a rebuild skips an add-on that came from there and is still whole)
 
 Two sources:
     from-nup  NUP AOC_ROOT                     addon (kind 2) + newest addon_update (kind 3) packages of HWAoI
@@ -14,6 +14,7 @@ Add-on title ids are application id + 0x1000 + index (index 1..2047). The origin
 Every file is hashed while it is written; the runtime hashes it again on first open.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -114,18 +115,54 @@ def copy_member(archive, member, target):
     require(digest.hexdigest() == member.sha256, f"add-on member SHA-256 mismatch: {member.name}")
 
 
+def file_sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def damage(folder, digest=file_sha256):
+    """What is wrong with an installed add-on, '' when every file is as its manifest says. The game ends at a file that
+    is missing or altered and asks for the DLC to be installed again, so a setup must not take such a folder as it is."""
+    try:
+        first, *rows = (folder / "manifest.tsv").read_text(encoding="utf-8").rstrip("\n").split("\n")
+        if not first.startswith(FORMAT + "\t") or not rows:
+            return "manifest.tsv cannot be read"
+        for row in rows:
+            sha, size, name = row.split("\t", 2)
+            path = safe_path(folder / "romfs", name)
+            if not path.is_file():
+                return f"{name} is missing"
+            if path.stat().st_size != int(size) or digest(path) != sha:
+                return f"{name} has changed"
+    except (OSError, ValueError) as error:   # also a manifest that a power cut left without its text
+        return str(error) or "manifest.tsv cannot be read"
+    return ""
+
+
 def install_from_nup(nup_path, aoc_root, application_id, log=print):
-    """Installs every HWAoI add-on in the NUP under aoc_root. Returns {index: file count}."""
+    """Installs every HWAoI add-on in the NUP under aoc_root. Returns {index: file count, None for a reused one}."""
+    return install_from_nups([nup_path], aoc_root, application_id, log)
+
+
+def install_from_nups(nup_paths, aoc_root, application_id, log=print, digest=file_sha256, patiently=lambda fn, *args: fn(*args)):
+    """Installs the HWAoI add-ons of all these NUPs under aoc_root, each once: the newest version of one that several
+    hold, the later NUP's of two equal ones. `digest` hashes an installed file, `patiently` runs a rename or a removal
+    that Windows may refuse for a moment. Returns {index: file count, None for a reused one}."""
     aoc_root = Path(aoc_root)
-    installed = {}
-    with Nup(nup_path) as archive:
-        addons, skipped = select_addons(archive, application_id)
-        for item in skipped:
-            log(f"  DLC: skipped {item}")
-        if not addons:
+    installed, best = {}, {}
+    with contextlib.ExitStack() as opened:
+        for nup_path in nup_paths:
+            archive = opened.enter_context(Nup(nup_path))
+            addons, skipped = select_addons(archive, application_id)
+            for item in skipped:
+                log(f"  DLC: skipped {item}")
+            for index, (title_id, version, packages) in addons.items():
+                if index not in best or version >= best[index][2]:
+                    best[index] = (archive, title_id, version, packages)
+        if not best:
             log("  DLC: no add-on content in this NUP (place extracted DLC with tools/hwaoi_aoc.py from-dir)")
             return installed
-        for index, (title_id, version, packages) in addons.items():
+        for index, (archive, title_id, version, packages) in sorted(best.items()):
             source = {"format": 1, "nup_header_sha256": archive.header_sha256, "nup_toc_sha256": archive.toc_sha256,
                       "packages": [p.index for p in packages], "title_id": f"{title_id:016X}", "version": version}
             folder = aoc_root / str(index)
@@ -133,9 +170,12 @@ def install_from_nup(nup_path, aoc_root, application_id, log=print):
             if previous.is_file() and (folder / "manifest.tsv").is_file():
                 try:
                     if json.loads(previous.read_text(encoding="utf-8")) == source:
-                        log(f"  DLC {index}: reusing installed add-on {title_id:016X} v{version}")
-                        installed[index] = None
-                        continue
+                        wrong = damage(folder, digest)
+                        if not wrong:
+                            log(f"  DLC {index}: reusing installed add-on {title_id:016X} v{version}")
+                            installed[index] = None
+                            continue
+                        log(f"  DLC {index}: {wrong}; installing it again")
                 except ValueError:
                     pass
             files = addon_files(archive, packages)
@@ -154,8 +194,8 @@ def install_from_nup(nup_path, aoc_root, application_id, log=print):
             write_manifest(staging, title_id, version, rows)
             (staging / "source.json").write_text(json.dumps(source), encoding="utf-8")
             if folder.exists():
-                shutil.rmtree(folder)
-            os.replace(staging, folder)
+                patiently(shutil.rmtree, folder)
+            patiently(os.replace, staging, folder)
             installed[index] = len(rows)
             log(f"  DLC {index}: installed add-on {title_id:016X} v{version}, {len(rows)} files, {size / 2**30:.2f} GiB")
     return installed

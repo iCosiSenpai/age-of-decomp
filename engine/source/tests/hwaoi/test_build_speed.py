@@ -1,9 +1,11 @@
 """Memory-aware concurrency and real incremental compiler/dependency invalidation."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -19,6 +21,8 @@ import build_game
 sys.path.insert(0, str(ROOT / "recomp"))
 import layout
 import gen
+
+NINJA = aod_toolchain.NINJA if os.name == "nt" else Path(shutil.which("ninja") or "/usr/bin/ninja")
 
 
 class BuildSpeedTests(unittest.TestCase):
@@ -172,6 +176,76 @@ class BuildSpeedTests(unittest.TestCase):
             with contextlib.redirect_stdout(said):
                 build_game.verify_objects(out, objs, False, out, None, base, env)
             self.assertIn("objects verified: 3, recompiled because damaged: 0", said.getvalue())
+
+    def small_build(self, root, text):
+        """A build of a.c (which reads a.h, `text`), b.h and modules.c under root, as build_game.main sets it up."""
+        out = root / "out"; out.mkdir()
+        (root / "a.h").write_text(text); (root / "b.h").write_text("#define B 0\n")
+        (root / "a.c").write_text('#include "a.h"\n#include "b.h"\nint a(void){return A+B;}\n')
+        (out / "modules.c").write_text("int a(void);int main(void){return a();}\n")
+        values = {"CLANG": aod_toolchain.GPU_CC, "DEPS": aod_toolchain.DEPS, "ICON": None, "LINK_LIBS": [], "LLVM_LINK_LIBS": [],
+                  "LINK_FLAGS": []}
+        with patch.multiple(build_game, **values), patch.object(build_game, "runtime_sources", side_effect=lambda *args: []):
+            ninja, objs, exe = build_game.ninja_file(root, out, {"main": [root / "a.c"]}, 2)
+        (out / "build.ninja").write_text(ninja)
+        base, env = [str(NINJA), "-f", str(out / "build.ninja")], dict(os.environ)
+        objects = [o for v in objs.values() for o in v]
+        def setup():
+            """What main() does from the compile to the link, and the record hwaoi.py writes; Ninja's words."""
+            late = build_game.clock_went_back(out, objects + [exe], [root])
+            said = subprocess.run([*base, "objects"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60).stdout
+            self.assertEqual(build_game.link_program(out, exe, base, env)[0], 0)
+            (out / build_game.BUILD_RECORD).write_text(json.dumps({"sha256": build_game.file_sha256(exe)}))
+            return late, said
+        return out, exe, objects, setup, base
+
+    @unittest.skipUnless(aod_toolchain.GPU_CC.is_file() and NINJA.is_file(), "Clang and Ninja")
+    def test_a_program_that_lost_its_bytes_is_linked_again(self):
+        # The power went, or the PC hung, soon after the link: the program has its name, size and time but zeros for its
+        # bytes. Ninja had nothing to do, the setup said it was complete, and the game never started
+        with tempfile.TemporaryDirectory(prefix="hwaoi-lost program-") as tmp:
+            out, exe, _, setup, _ = self.small_build(Path(tmp), "#define A 5\n")
+            def runs():
+                return subprocess.run([str(exe)], timeout=5).returncode
+            setup(); self.assertEqual(runs(), 5)
+            st = exe.stat(); setup()   # whole: not linked again
+            self.assertEqual(exe.stat().st_mtime_ns, st.st_mtime_ns)
+            with exe.open("r+b") as f:
+                f.seek(st.st_size // 2); f.write(bytes(st.st_size - st.st_size // 2))
+            os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns))
+            setup(); self.assertEqual(runs(), 5)
+            for torn in (None, b"", bytes(90), b"[]"):   # the link finished, and nothing wrote or kept its record
+                record = out / build_game.BUILD_RECORD
+                record.unlink() if torn is None else record.write_bytes(torn)
+                exe.write_bytes(bytes(st.st_size)); setup(); self.assertEqual(runs(), 5, torn)
+
+    @unittest.skipUnless(aod_toolchain.GPU_CC.is_file() and NINJA.is_file(), "Clang and Ninja")
+    def test_a_build_made_while_the_clock_was_ahead_does_not_keep_old_code(self):
+        # A PC that also runs Linux shows its clock hours ahead in Windows until it is set. What an update changed was
+        # older than the objects made then: nothing was compiled or linked, and the setup said it was complete
+        with tempfile.TemporaryDirectory(prefix="hwaoi-clock ahead-") as tmp:
+            root = Path(tmp); out, exe, objects, setup, base = self.small_build(root, "#define A 5\n")
+            self.assertEqual(setup()[0], 0)
+            hours = 5 * 3600 * 10**9   # everything above happened five hours from now, in Ninja's two logs too
+            ticks = hours // (100 if os.name == "nt" else 1)
+            for p in (*root.glob("*.?"), out / "modules.c", *objects, exe):
+                st = p.stat(); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + hours))
+            log = out / ".ninja_log"; lines = [l.split("\t") for l in log.read_text().splitlines()]
+            log.write_text("\n".join("\t".join([*l[:2], str(int(l[2]) + ticks), *l[3:]] if len(l) > 4 else l)
+                                     for l in lines) + "\n")
+            deps = out / ".ninja_deps"; data = bytearray(deps.read_bytes()); at = data.index(b"\n") + 5
+            while at < len(data):   # a record's size, its top bit set for an object's: the object, its time, its inputs
+                size = struct.unpack_from("<I", data, at)[0]
+                if size >> 31:
+                    struct.pack_into("<Q", data, at + 8, struct.unpack_from("<Q", data, at + 8)[0] + ticks)
+                at += 4 + (size & 0x7FFFFFFF)
+            deps.write_bytes(data)
+            (root / "a.h").write_text("#define A 7\n")
+            self.assertIn("no work to do", subprocess.run(base, cwd=ROOT, capture_output=True, text=True, timeout=60).stdout)
+            self.assertEqual(setup()[0], 3)   # both objects and the program
+            self.assertEqual(subprocess.run([str(exe)], timeout=5).returncode, 7)
+            late, said = setup()   # b.h, unchanged and hours ahead too, does not keep the objects out of date
+            self.assertEqual(late, 0); self.assertIn("no work to do", said)
 
     @unittest.skipUnless(os.name == "nt" and aod_toolchain.CLANG.is_file(), "Windows Clang/Ninja")
     def test_ninja_noop_parallelism_and_compiler_stamp(self):

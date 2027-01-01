@@ -20,6 +20,7 @@ vulkan-validationlayers for the fixtures that count validation errors): CI's eng
 A GPU test whose fixture cannot create its Vulkan instance (no driver, no device, or no validation layer) skips and says
 so (skip_without_vulkan); any other failure stays a failure. tools/engine_tests.py runs every test with these.
 """
+import glob
 import os
 import shutil
 from pathlib import Path
@@ -57,6 +58,15 @@ def _tool(named: str, windows: Path, linux: str) -> Path:
 GPU_CC = CLANG if WINDOWS else _tool("HWAOI_TEST_CLANG", CLANG, "clang")
 GPU_CXX = GPU_CC.with_name("clang++.exe" if WINDOWS else "clang++")
 GPU_DEPS = DEPS if WINDOWS else Path(os.environ.get("HWAOI_TEST_DEPS") or "/usr")   # include/ (vulkan, vk_mem_alloc.h)
+def _spirv_val():
+    """spirv-val, or None: HWAOI_TEST_SPIRV_VAL, upstream's place, an installed Vulkan SDK's, the one on PATH (on Ubuntu
+    the package spirv-tools, which CI's engine-tests job installs)."""
+    places = [os.environ.get("HWAOI_TEST_SPIRV_VAL"), "F:/GCC/ucrt64/bin/spirv-val.exe",
+              *sorted(glob.glob("C:/VulkanSDK/*/Bin/spirv-val.exe"), reverse=True), shutil.which("spirv-val")]
+    return next((Path(p) for p in places if p and Path(p).is_file()), None)
+
+
+SPIRV_VAL = _spirv_val()
 GLSLANG = _tool("HWAOI_TEST_GLSLANG", Path("F:/GCC/ucrt64/bin/glslangValidator.exe"), "glslangValidator")
 VULKAN_LIBS = ["-lvulkan-1"] if WINDOWS else ["-lvulkan", "-lm", "-lpthread"]
 LIBM = [] if WINDOWS else ["-lm"]   # <math.h> functions are in libm on Linux, in the C runtime on Windows

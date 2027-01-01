@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from xlate_smoke import EXIT, SCHED, fragment_code, mov32i
 
-EXE = Path(os.environ.get("HWAOI_TEST_XLATE", str(ROOT / "work/build/hwaoi196608/xlate-managed-irbanks/totk_xlate.exe")))
-VAL = Path("F:/GCC/ucrt64/bin/spirv-val.exe")
+EXE = aod_toolchain.XLATE
+VAL = aod_toolchain.SPIRV_VAL
 CC = aod_toolchain.GPU_CC
 DEPS = aod_toolchain.GPU_DEPS / "include"
 
@@ -60,7 +60,8 @@ def validate(path):
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
 
 
-@unittest.skipUnless(os.name == "nt" and EXE.is_file() and VAL.is_file(), "local translator and SPIR-V validator required")
+@unittest.skipUnless(VAL, "spirv-val not found (HWAOI_TEST_SPIRV_VAL)")
+@unittest.skipUnless(EXE.is_file() or aod_toolchain.REQUIRE_XLATE, "the shader translator is not built (engine.py translator)")
 class StorageImageTranslatorTests(unittest.TestCase):
     def test_read_write_typed_and_unused_capabilities(self):
         with tempfile.TemporaryDirectory(prefix="image-capability-", dir=ROOT / "work/build") as tmp:

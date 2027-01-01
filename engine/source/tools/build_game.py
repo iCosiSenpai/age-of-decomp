@@ -55,6 +55,10 @@ Split build. --make-runtime-lib compiles only runtime/ into <out>/libtotkrt.a (w
 then compiles only the generated C and the install-time files (modules.c and INSTALL_SIDE, which bake the player's
 game hashes and version in) and links them with that library. The library holds no game-derived data.
 
+The program. Ninja knows it by its time alone, so before the next link one that is not as the last build recorded it
+(hwaoi-build.json) is deleted (link_program). And when the PC's clock was ahead at an earlier build, what
+changes now is older than that build's objects, which Ninja then keeps: clock_went_back() deletes those.
+
 Standard library only.
 """
 import argparse
@@ -340,11 +344,14 @@ def _portable_flags(flags):
 
 
 def library_record(sources, side):
-    """What the library is made of: the hashes of its sources (paths below runtime/), the runtime flags and the
-    compiler. A build that links against it compiles nothing of runtime/ but the install-side files only while all three
-    are the same as its own (library_mismatch)."""
+    """What the library is made of: the hashes of its sources and of every header of runtime/ (paths below runtime/),
+    the runtime flags and the compiler. A build that links against it compiles nothing of runtime/ but the install-side
+    files only while all four are the same as its own (library_mismatch). The headers: cpu.h lays out the Cpu that the
+    generated code, compiled here, and the library share."""
     return {'format': 1, 'compiler': _clang_version(), 'flags': _portable_flags(RT_FLAGS),
             'install_side': sorted(side),
+            'headers': {p.relative_to(RUNTIME).as_posix(): _file_sha(p) for pat in ('*.h', '*.hpp', '*.inc')
+                        for p in sorted(RUNTIME.rglob(pat))},
             'sources': {Path(p).relative_to(RUNTIME).as_posix(): _file_sha(p) for p in sources if Path(p).name not in side}}
 
 
@@ -362,10 +369,11 @@ def library_mismatch(lib, skip=()):
         return 'another compiler made it'
     if record.get('flags') != now['flags']:
         return 'other runtime flags'
-    if record.get('sources') != now['sources']:
-        changed = sorted(set(record.get('sources') or {}) ^ set(now['sources']) |
-                         {k for k, v in now['sources'].items() if (record.get('sources') or {}).get(k) not in (None, v)})
-        return 'other runtime sources (' + ', '.join(changed[:4]) + (', ...' if len(changed) > 4 else '') + ')'
+    for kind in ('sources', 'headers'):
+        was = record.get(kind) or {}
+        if was != now[kind]:
+            changed = sorted(set(was) ^ set(now[kind]) | {k for k, v in now[kind].items() if was.get(k) not in (None, v)})
+            return f'other runtime {kind} (' + ', '.join(changed[:4]) + (', ...' if len(changed) > 4 else '') + ')'
     return ''
 
 
@@ -622,6 +630,7 @@ def unlink_shared(out, mods):
 
 
 MANIFEST = 'objects.sha256'
+BUILD_RECORD = 'hwaoi-build.json'   # tools/hwaoi.py writes it when a build has finished: the program's SHA-256
 
 
 def file_sha256(path):
@@ -737,6 +746,51 @@ def verify_objects(out, objs, borrowed, main_out, pairs, base, env):
             print(f'build_game: warning: {len(unrecorded)} shared objects have no current hash in '
                   f'{flag_path(main_out / "obj" / MANIFEST)}; build {flag_path(main_out)} once to record them')
     print(f'objects verified: {verified}, recompiled because damaged: {recompiled} ({time.monotonic() - t0:.1f} s)')
+
+
+def link_program(out, exe, base, env):
+    """Link exe. A PC that lost its power or hung soon after a link can have zeros under the program's name, with the
+    size and time that Ninja's log knows as linked: every later setup then called it finished, and it never started. So
+    a program that is not the one tools/hwaoi.py recorded after the last link (hwaoi-build.json) is deleted first, and
+    linked again: seconds. Returns run_measured()'s result."""
+    if exe.is_file():
+        try:
+            linked = json.loads((out / BUILD_RECORD).read_text(encoding='utf-8')).get('sha256')
+        except (OSError, ValueError, AttributeError):
+            linked = None
+        if linked != file_sha256(exe):
+            exe.unlink()
+    result = run_measured(base + [flag_path(exe)], env)
+    if not result[0]:
+        try:
+            with open(exe, 'r+b') as stream:   # on the disk, not only in memory, before the setup says it is done
+                os.fsync(stream.fileno())
+        except OSError:
+            pass   # a virus scanner has the new program open: the next setup looks at it
+    return result
+
+
+def clock_went_back(out, outputs, inputs):
+    """Ninja compiles a file again when an input is newer than its last build. A PC that also runs Linux shows its clock
+    some hours ahead in Windows until it is set; after a build made then, everything an update changes is older than
+    that build, and nothing was compiled or linked while the setup said it had finished. Deletes the outputs with a time
+    still to come, so that they are made again, and gives such inputs (files and folders) the time it is now: a later
+    one would be newer than every object until the clock gets there. Returns how many outputs it deleted. The time is
+    the one the drive gives a file, which on a network drive is not this PC's."""
+    probe = out / '.now'
+    probe.write_bytes(b'')
+    now = probe.stat().st_mtime_ns
+    probe.unlink()
+    late = [o for o in outputs if o.is_file() and o.stat().st_mtime_ns > now + 2_000_000_000]
+    if not late:
+        return 0
+    for top in inputs:
+        for p in [top] if top.is_file() else top.rglob('*'):
+            if p.is_file() and p.stat().st_mtime_ns > now:
+                os.utime(p, ns=(now, now))
+    for o in late:
+        o.unlink()
+    return len(late)
 
 
 # ---- Windows job object: peak memory of a process tree
@@ -1035,6 +1089,12 @@ def main():
     nfiles = sum(len(v) for v in mods.values())
     print(f'build_game: {nfiles} generated files in {len(linked)} modules ({", ".join(linked)}), {jobs} jobs', flush=True)
 
+    late = clock_went_back(out, [o for v in objs.values() for o in v] + [exe],
+                           [p for p in (RUNTIME, gen, out / 'modules.c', out / 'romfs_config.h', out / 'game_icon.rc',
+                                        ICON, args.toolchain, args.deps, args.toolchain_stamp, args.compiler_stamp,
+                                        runtime_lib) if p])
+    if late:
+        print(f"build_game: {late} files were made while this PC's clock was ahead; they are made again", flush=True)
     code, dt, peak_one, peak_all = run_measured(base + ['objects'], env)
     print(f'compile: {dt:.1f} s, peak {mib(peak_one)} per process' + (f', {mib(peak_all)} all processes' if WIN else ''))
     if code:
@@ -1047,7 +1107,7 @@ def main():
         return
     if args.make_runtime_lib:
         exe.unlink(missing_ok=True)   # ar rcs would keep members of deleted sources
-    code, dt, peak_one, _ = run_measured(base + [flag_path(exe)], env)
+    code, dt, peak_one, _ = link_program(out, exe, base, env)
     print(f'link: {dt:.1f} s, peak {mib(peak_one)}')
     if code:
         print(f'build_game: link failed, {flag_path(exe)} is the old one (a running totk.exe from this dir locks it)',
