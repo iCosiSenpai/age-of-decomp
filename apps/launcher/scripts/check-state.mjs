@@ -83,7 +83,7 @@ try {
   // A game built by an older engine (GitHub #201): its new settings did nothing and said nothing, and Home's "Rebuild the
   // game" led to a page whose first choice was to go back.
   const first = () => /<button([^>]*data-autofocus[^>]*)>(.*?)<\/button>/s.exec(render(Setup, { props: {} }).body);
-  const choice = () => [/class="[^"]*\bprimary\b/.test(first()[1]), first()[2].replace(/<[^>]*>/g, '').trim()];
+  const choice = () => [/class="[^"]*\bprimary\b/.test(first()[1]), cut(cut(first()[2], '<svg', '</svg>'), '<', '>').trim()];
   const rebuildNote = /built by an earlier version/;
   assert.deepEqual(choice(), [true, 'Go to Play']);
   assert.doesNotMatch(text(SettingsPage, { group: 'game' }), rebuildNote);
