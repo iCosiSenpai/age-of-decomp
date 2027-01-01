@@ -85,6 +85,7 @@ try {
   const choices = (page) => [...render(page, { props: {} }).body.matchAll(/<button([^>]*data-autofocus[^>]*)>(.*?)<\/button>/gs)]
     .map((b) => [/class="[^"]*\bprimary\b/.test(b[1]), cut(cut(b[2], '<svg', '</svg>'), '<', '>').trim()]);
   const choice = () => choices(Setup)[0];
+  const usable = (page) => [...render(page, { props: {} }).body.matchAll(/<button([^>]*data-autofocus[^>]*)>/g)].map((b) => !/\bdisabled\b/.test(b[1]));
   const rebuildNote = /built by an earlier version/;
   assert.deepEqual(choice(), [true, 'Go to Play']);
   assert.deepEqual(choices(Home), [[true, 'Play']]);
@@ -92,6 +93,11 @@ try {
   Object.assign(app.launcher.game, { engine_changed: true, unknown_settings: ['cheat_exp', 'battle_a'] });
   assert.deepEqual(choice(), [true, 'Rebuild the game']);
   assert.deepEqual(choices(Home), [[true, 'Rebuild the game'], [false, 'Play']], 'the rebuild first, Play beside it');
+  assert.deepEqual(usable(Home), [true, true]);
+  app.move.running = true;   // the folder is being moved: neither can start, here or on Setup
+  assert.deepEqual(usable(Home), [false, false]);
+  assert.equal(usable(Setup)[0], false);
+  app.move.running = false;
   assert.match(text(SettingsPage, { group: 'game' }), rebuildNote);
   assert.match(text(SettingsPage, { group: 'game' }), /More experience\s+rebuild\n/);
   assert.doesNotMatch(text(SettingsPage, { group: 'audio' }), rebuildNote, 'that game has all of these');

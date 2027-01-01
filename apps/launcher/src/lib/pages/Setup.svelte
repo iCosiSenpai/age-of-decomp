@@ -367,7 +367,7 @@
         {/if}
         <div class="actions center">
           {#if rebuild}
-            <button class="btn primary" data-autofocus disabled={app.game.running} onclick={startBuild}><Icon name="refresh" size={18} /> {tr('Rebuild the game')}</button>
+            <button class="btn primary" data-autofocus disabled={app.game.running || app.move.running} onclick={startBuild}><Icon name="refresh" size={18} /> {tr('Rebuild the game')}</button>
           {/if}
           <button class="btn" class:primary={!rebuild} data-autofocus onclick={() => (app.page = 'home')}><Icon name="play" size={18} /> {tr('Go to Play')}</button>
           <button class="btn" onclick={() => (app.page = 'display')}>{tr('Settings')}</button>

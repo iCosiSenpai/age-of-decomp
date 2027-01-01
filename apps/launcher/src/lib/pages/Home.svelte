@@ -58,7 +58,7 @@
   <div class="play-row">
     {#if built}
       {#if rebuild}
-        <button class="btn primary play" data-autofocus disabled={app.game.running} onclick={() => (app.page = 'setup')}>
+        <button class="btn primary play" data-autofocus disabled={app.game.running || app.move.running} onclick={() => (app.page = 'setup')}>
           <Icon name="refresh" size={20} />
           {tr('Rebuild the game')}
         </button>
