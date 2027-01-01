@@ -256,7 +256,7 @@ class AppState {
 
   onPrepare(e: PrepareEvent) {
     const p = this.prepare;
-    if (e.kind === 'progress' || e.kind === 'stage') {
+    if (e.kind === 'progress') {
       p.running = true;
       if (e.stage) p.stage = e.stage;
       if (e.fraction !== undefined) p.fraction = e.fraction;
@@ -314,6 +314,11 @@ class AppState {
   waits(s: CatalogSetting, of: (settings: SettingValues) => string): boolean {
     const [now, started] = [of(this.settings), this.game.settings];
     return !!started && now !== of(started) && (!!s.restart || this.changedHere[s.key] === now);
+  }
+
+  /** The built game is of an engine that does not know this setting yet: it does nothing until the game is rebuilt. */
+  unknown(key: string): boolean {
+    return !!this.launcher?.game.unknown_settings.includes(key);
   }
 
   /** A setting greyed out because its `when` condition does not hold, or, for HDR output and its brightness values,
@@ -403,7 +408,7 @@ class AppState {
 
 export const app = new AppState();
 
-export const NAV: { id: PageId; label: string; icon: string; advanced?: boolean; needsBuild?: boolean }[] = [
+export const NAV: { id: PageId; label: string; icon: string; advanced?: boolean }[] = [
   { id: 'home', label: 'Play', icon: 'play' },
   { id: 'setup', label: 'Setup', icon: 'setup' },
   { id: 'display', label: 'Display', icon: 'display' },

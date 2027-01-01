@@ -153,6 +153,7 @@
   }
   let pct = $derived(Math.round(app.prepare.fraction * 100));
   let diskOk = $derived(!disk || disk.free_gb === null || disk.free_gb >= disk.need_gb);
+  let rebuild = $derived(engineChanged && !!nup && !!app.launcher?.game.nup_present);
 
   // The right game in a copy that is damaged or stopped before its end (aod-nup profile.rs, step "end").
   let badCopy = $derived(!!report && !report.ok && report.steps.every((s) => s.ok || s.id === 'end'));
@@ -288,6 +289,9 @@
             {#if !diskOk}· {need}{/if}
           </div>
         {/if}
+        {#if disk.taken}
+          <div class="diskline bad"><Icon name="warn" size={18} /> {tr('That folder is not empty. Choose an empty one, or make a new one.')}</div>
+        {/if}
       {/if}
       <h3 class="sec">{tr('Options')}</h3>
       <div class="opt">
@@ -301,7 +305,7 @@
       </div>
       <div class="actions">
         <button class="btn ghost" onclick={() => (step = 2)}><Icon name="back" size={18} /> {tr('Back')}</button>
-        <button class="btn primary" data-autofocus disabled={!diskOk || !output} onclick={startBuild}><Icon name="bolt" size={18} /> {tr('Build the game')}</button>
+        <button class="btn primary" data-autofocus disabled={!diskOk || !output || disk?.taken} onclick={startBuild}><Icon name="bolt" size={18} /> {tr('Build the game')}</button>
       </div>
     {:else if step === 4}
       <h2>{savesWait ? tr('Built') : tr('Building')}</h2>
@@ -362,10 +366,10 @@
           <div class="result warn"><Icon name="refresh" size={20} /> {tr('The engine was updated since your game was built. Rebuild to get its fixes: your game files, settings and saves are kept. The game you have still plays.')}</div>
         {/if}
         <div class="actions center">
-          {#if engineChanged && nup && app.launcher?.game.nup_present}
-            <button class="btn" disabled={app.game.running} onclick={startBuild}><Icon name="refresh" size={18} /> {tr('Rebuild the game')}</button>
+          {#if rebuild}
+            <button class="btn primary" data-autofocus disabled={app.game.running} onclick={startBuild}><Icon name="refresh" size={18} /> {tr('Rebuild the game')}</button>
           {/if}
-          <button class="btn primary" data-autofocus onclick={() => (app.page = 'home')}><Icon name="play" size={18} /> {tr('Go to Play')}</button>
+          <button class="btn" class:primary={!rebuild} data-autofocus onclick={() => (app.page = 'home')}><Icon name="play" size={18} /> {tr('Go to Play')}</button>
           <button class="btn" onclick={() => (app.page = 'display')}>{tr('Settings')}</button>
           <button class="btn ghost" onclick={() => (step = 1)}>{tr('Build again')}</button>
         </div>

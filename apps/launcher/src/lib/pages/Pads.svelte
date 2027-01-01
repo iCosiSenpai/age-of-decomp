@@ -8,7 +8,7 @@
   import Icon from '../components/Icon.svelte';
   import SettingRow from '../components/SettingRow.svelte';
   import { buttonImage, padFamily } from '../controller-glyphs';
-  import { actionLabel, bindings, gamePictures, keyLabel, owners, padButtonName, padKind, padLayout, padTitle, padValue, type Action, type PadButton } from '../controls';
+  import { ACTIONS, actionLabel, bindings, gamePictures, keyLabel, owners, padButtonName, padKind, padLayout, padTitle, padValue, type Action, type PadButton } from '../controls';
   import type { Pad, PadState } from '../types';
 
   // The device the panel shows: the keyboard and mouse, or a pad by its id. It opens on the device in use; when the
@@ -90,7 +90,9 @@
   let paddleBound = $derived([...binds.pad.values()].some((list) => list.some((b) => b.includes('paddle'))));
 
   function reset() {
-    return app.reset(controls.map((s) => s.key), tr('Defaults restored'));
+    // the buttons too: their lines are the game menu's, and this page shows them
+    const buttons = ACTIONS.flatMap((a) => [`bind_${a.toLowerCase()}`, `p2_bind_${a.toLowerCase()}`]);
+    return app.reset([...controls.map((s) => s.key), ...buttons], tr('Defaults restored'));
   }
 
   async function assign(n: 1 | 2) {
@@ -151,6 +153,10 @@
     <div class="note"><Icon name="info" size={18} /> {tr('These settings are saved now and used once the game is built.')}</div>
   {:else if app.game.running}
     <div class="note"><Icon name="info" size={18} /> {tr('What you change here waits for the next start of the game. The menu in the game (Esc) changes most settings at once.')}</div>
+  {/if}
+
+  {#if [...playerRows, ...optionRows].some((s) => app.unknown(s.key))}
+    <div class="note"><Icon name="info" size={18} /> {tr('Your game was built by an earlier version. The settings marked “rebuild” work once you rebuild it in Setup.')}</div>
   {/if}
 
   <div class="card">
@@ -369,6 +375,9 @@
     background: var(--focus-soft);
     color: var(--text);
   }
+  .note :global(svg) {
+    flex: none;
+  }
   .card h3 {
     margin-bottom: 4px;
   }
@@ -586,6 +595,12 @@
   }
   .more {
     align-self: flex-start;
+  }
+  /* At the window's smallest width eight of the longer names do not fit beside each other. */
+  @media (max-width: 1200px) {
+    .buttons {
+      grid-template-columns: repeat(4, 1fr);
+    }
   }
   @media (max-width: 1080px) {
     .layout {

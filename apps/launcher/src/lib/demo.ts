@@ -44,14 +44,15 @@ const demoState: LauncherState = {
     output: 'D:\\Games\\Age of Decomp',
     // `?built=0` not set up yet, `?built=stale` a rebuild is needed, `?built=part` the build was stopped.
     status: params.get('built') === 'stale' ? 'stale' : params.get('built') === 'part' ? 'incomplete' : demoBuilt ? 'complete' : 'none',
-    built_at: demoBuilt ? '2026-11-16T19:42:00Z' : null,
-    // `?nup=gone`: the game file is not where it was; `?engine=new`: the engine was updated since the build.
+    // `?nup=gone`: the game file is not where it was; `?engine=new`: the engine was updated since the build (0.4.5's).
     nup_present: params.get('nup') !== 'gone',
     engine_changed: demoBuilt && params.get('engine') === 'new',
+    unknown_settings: demoBuilt && params.get('engine') === 'new' ? ['exclusive_fullscreen', 'coop_60', 'coop_enemies', 'cheat_materials', 'cheat_exp', 'battle_a'] : [],
   },
   ui: { language: (params.get('lang') as UiLanguage | null) ?? 'auto', close_on_play: false, check_updates: true, jobs: 0 },
   system_locale: { language: 'it', country: 'IT' },
   recomplauncher: params.has('rl'),   // ?rl: opened by RecompLauncher
+  portable: params.get('portable') === 'on',
   steam_deck: params.has('deck'),   // ?deck: on a Steam Deck
   deck_defaults: { fullscreen: '1', window_size: '1280x800', output_res: '1280x720', render_scale: 'game', vk_present: 'fifo' },
   diagnostics_available: false,
@@ -125,20 +126,19 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
       return structuredClone(demoState);
     case 'system_info':
       return {
-        os: 'Windows 11 Pro 26300', cpu: 'Intel Core Ultra 7 265K', threads: 20, avx2: true, ram_gb: 63.3,
+        cpu: 'Intel Core Ultra 7 265K', threads: 20, avx2: true, ram_gb: 63.3,
         // ?gpu=weak: the chosen card cannot run the game; ?gpu=gone: it is not in the PC now; ?gpu=none: none can
         gpus: [
-          { index: 0, name: 'Intel(R) UHD Graphics', label: 'Intel(R) UHD Graphics', vendor: 'Intel', vram_gb: 15.8, discrete: false, rank: 2, missing: 'shaderStorageImageReadWithoutFormat' },
-          { index: 1, name: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', label: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', vendor: 'NVIDIA', vram_gb: 4, discrete: true, rank: 3, missing: null },
-          { index: 2, name: 'Intel(R) Arc(TM) A370M Graphics', label: 'Intel(R) Arc(TM) A370M Graphics', vendor: 'Intel', vram_gb: 4, discrete: true, rank: 3, missing: null },
+          { index: 0, name: 'Intel(R) UHD Graphics', label: 'Intel(R) UHD Graphics', vendor: 'Intel', rank: 2, missing: 'shaderStorageImageReadWithoutFormat' },
+          { index: 1, name: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', label: 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', vendor: 'NVIDIA', rank: 3, missing: null },
+          { index: 2, name: 'Intel(R) Arc(TM) A370M Graphics', label: 'Intel(R) Arc(TM) A370M Graphics', vendor: 'Intel', rank: 3, missing: null },
         ].slice(0, params.get('gpu') === 'none' ? 1 : 3),
-        vulkan: '1.4.363',
       } satisfies SystemInfo;
     case 'disk_info':
-      // ?free=10: that many GB; ?free=unknown: the system does not say
+      // ?free=10: that many GB; ?free=unknown: the system does not say; ?taken: other things are in the folder
       return {
         path: String(args?.path ?? ''), total_gb: params.get('free') === 'unknown' ? null : 239, need_gb: demoState.game.status === 'none' ? 20 : 2,
-        free_gb: params.get('free') === 'unknown' ? null : Number(params.get('free') ?? 106.2),
+        free_gb: params.get('free') === 'unknown' ? null : Number(params.get('free') ?? 106.2), taken: params.has('taken'),
       } satisfies DiskInfo;
     case 'find_nups':
       return ['D:\\Games\\Hyrule_Warriors_Age_of_Imprisonment.nup'];
@@ -184,7 +184,7 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
           right_shoulder: false, back: false, start: false, guide: false, left_stick: false, right_stick: false,
           dpad_up: false, dpad_down: false, dpad_left: false, dpad_right: false },
         axes: { leftx: Math.sin(t) * 0.7, lefty: Math.cos(t) * 0.7, rightx: 0, righty: 0, left_trigger: 0.2, right_trigger: 0.8 },
-        gyro: [Math.sin(t) * 0.5, 0, 0], accel: [0, -9.8, 0],
+        gyro: [Math.sin(t) * 0.5, 0, 0],
       } satisfies PadState;
     }
     case 'pad_rumble':
@@ -242,8 +242,8 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
 }
 
 let demoCancelled = false;
-// ?portable=no: the program's folder cannot be written to
-let demoPortable = false;
+// ?portable=on: switched on; ?portable=no: the program's folder cannot be written to
+let demoPortable = demoState.portable;
 function demoFolders(): Folders {
   const { output, status } = demoState.game;
   const built = status !== 'none';
@@ -262,8 +262,6 @@ const demoDlss: DlssStatus = {
   supported: params.get('dlss') !== 'linux',   // ?dlss=linux
   rtx: params.get('dlss') !== 'none',
   fg_card: params.get('dlss') !== 'none' && params.get('dlss') !== 'old',
-  version: '310.9.16',
-  license_url: 'https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt',
 };
 function demoPrepare() {
   demoCancelled = false;

@@ -48,14 +48,16 @@
     font-weight: 600;
   }
   .discord:hover,
-  .discord:focus-visible {
+  .discord:focus-visible,
+  :global([data-nav='pad']) .discord:focus {
     background: var(--discord-blurple-dark);
   }
   /* In the bar its border lights up on hover as the bar's other links do (HintBar .link); a .btn's border does not. */
   .discord.small:hover {
     border-color: var(--focus);
   }
-  .discord:focus-visible {
+  .discord:focus-visible,
+  :global([data-nav='pad']) .discord:focus {
     border-color: var(--focus);
     animation: none;   /* the ring is a box-shadow: while the button has the focus base.css's focus halo shows */
   }

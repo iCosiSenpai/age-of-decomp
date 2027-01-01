@@ -158,6 +158,17 @@ pub fn write(cfg: &Config, paths: &Paths, key: &str, value: &str) -> Result<(), 
     ini.save(&path).map_err(|e| e.to_string())
 }
 
+/// The buttons the game's menu can give another key or pad button (runtime/input_map.c, src/lib/controls.ts `ACTIONS`).
+/// Their lines, `bind_a` and player 2's `p2_bind_a`, have no row here, but "Restore defaults" on Controls takes them too.
+const BUTTONS: [&str; 25] = [
+    "a", "b", "x", "y", "lclick", "rclick", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
+    "lstick_left", "lstick_up", "lstick_right", "lstick_down", "rstick_left", "rstick_up", "rstick_right", "rstick_down", "menu",
+];
+
+fn is_binding(key: &str) -> bool {
+    key.strip_prefix("p2_").unwrap_or(key).strip_prefix("bind_").is_some_and(|button| BUTTONS.contains(&button))
+}
+
 pub fn reset(cfg: &Config, paths: &Paths, keys: &[String]) -> Result<(), String> {
     let _file = file_lock();
     let mut files = Vec::new();
@@ -167,7 +178,7 @@ pub fn reset(cfg: &Config, paths: &Paths, keys: &[String]) -> Result<(), String>
         }
         let Some(mut ini) = existing_ini(&path)? else { continue };
         for k in keys {
-            if catalog().iter().any(|s| &s.key == k) {
+            if catalog().iter().any(|s| &s.key == k) || is_binding(k) {
                 ini.remove(k);
                 if k == "gpu_name" {
                     ini.remove(OLD_GPU);
@@ -369,6 +380,21 @@ mod tests {
         let path = ini_path(&cfg, &paths);
         write(&cfg, &paths, "volume", "100").unwrap();
         assert_eq!(Ini::load(&path).unwrap().values().get("volume").map(String::as_str), Some("100"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// "Restore defaults" on Controls said so and left the remapped buttons as they were.
+    #[test]
+    fn a_reset_takes_the_remapped_buttons_too() {
+        let (root, cfg, paths) = setup("bindings");
+        let path = ini_path(&cfg, &paths);
+        std::fs::write(&path, "volume = 50\nbind_a = key:f\nP2_BIND_LSTICK_UP = key:i\nbind_skip = 0\n").unwrap();
+        let keys = ["bind_a", "p2_bind_lstick_up", "bind_skip"].map(str::to_string);
+        reset(&cfg, &paths, &keys).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "volume = 50\nbind_skip = 0\n", "the last one is no button");
+        let quoted = |text: &str| text.split('\'').skip(1).step_by(2).map(str::to_ascii_lowercase).collect::<Vec<_>>();
+        let page = include_str!("../../src/lib/controls.ts").split_once("export const ACTIONS = [").unwrap().1;
+        assert_eq!(quoted(page.split_once("] as const;").unwrap().0), BUTTONS);
         let _ = std::fs::remove_dir_all(root);
     }
 

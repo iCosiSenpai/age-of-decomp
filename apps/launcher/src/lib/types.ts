@@ -6,7 +6,6 @@ export type PageId =
   | 'game'
   | 'audio'
   | 'controls'
-  | 'pads'
   | 'performance'
   | 'diagnostics'
   | 'system';
@@ -39,20 +38,16 @@ export interface GpuInfo {
   name: string;
   label: string; // the name the settings keep (gpu_name): the second card of the same name is "name (2)"
   vendor: string;
-  vram_gb: number;
-  discrete: boolean;
   rank: number; // 3 a dedicated card, 2 an integrated one, 1 anything else
   missing: string | null; // what the game needs and the card's driver lacks; null when it can run the game
 }
 
 export interface SystemInfo {
-  os: string;
   cpu: string;
   threads: number;
   avx2: boolean;
   ram_gb: number;
   gpus: GpuInfo[];
-  vulkan: string | null; // loader version, null when no Vulkan loader was found
 }
 
 export interface DiskInfo {
@@ -60,6 +55,7 @@ export interface DiskInfo {
   free_gb: number | null; // null: the system does not say
   total_gb: number | null;
   need_gb: number; // what a setup in this folder needs: little where the game is built already
+  taken: boolean; // other things are in it: no game can be built there
 }
 
 export interface GameState {
@@ -68,10 +64,11 @@ export interface GameState {
   dlc_nup: string | null;
   output: string;
   status: BuildStatus;
-  built_at: string | null;
   nup_present: boolean;
   /** The engine in this launcher is not the one the game was built with: a rebuild is offered, the build still plays. */
   engine_changed: boolean;
+  /** With engine_changed: the settings that game does not know yet (config.rs unknown_settings). */
+  unknown_settings: string[];
 }
 
 export interface UiPrefs {
@@ -91,8 +88,6 @@ export interface DlssStatus {
   rtx: boolean;
   /** One of this PC's cards is of a series frame generation runs on (RTX 40 and later). */
   fg_card: boolean;
-  version: string;
-  license_url: string;
 }
 
 /** Which of NVIDIA's two files: DLSS itself, or frame generation. */
@@ -136,6 +131,8 @@ export interface LauncherState {
   ui: UiPrefs;
   system_locale: { language: string; country: string };
   recomplauncher: boolean;
+  /** The launcher's data is in the program's own folder (System, Portable). */
+  portable: boolean;
   /** This PC is a Steam Deck, and what the game takes there, or with Device profile on Steam Deck, for a setting that is
    *  not set (settings.rs DECK). */
   steam_deck: boolean;
@@ -152,7 +149,7 @@ export interface LauncherState {
   play: PlayState;
 }
 
-export type PrepareKind = 'stage' | 'progress' | 'log' | 'done' | 'error' | 'cancelled';
+export type PrepareKind = 'progress' | 'log' | 'done' | 'error' | 'cancelled';
 
 export interface PrepareEvent {
   kind: PrepareKind;
@@ -207,7 +204,6 @@ export interface PadState {
   buttons: Record<string, boolean>;
   axes: Record<string, number>;
   gyro: [number, number, number] | null;
-  accel: [number, number, number] | null;
 }
 
 /** The game now, and how it ended (lib.rs `Play`): the `game` event carries all of it each time something changes. */

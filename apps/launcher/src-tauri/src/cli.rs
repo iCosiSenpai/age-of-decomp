@@ -265,13 +265,14 @@ fn prepare_cmd(args: &[String]) -> i32 {
     match result {
         Ok(()) => {
             // Remember the build, so the Age of Decomp window shows it as ready too.
-            let mut cfg = Config::load(&paths);
-            cfg.nup = Some(game);
-            cfg.update_nup = update;
-            cfg.dlc_nup = dlc;
-            cfg.set_output(out);
+            let told = Config::load(&paths).change(&paths, |cfg| {
+                cfg.nup = Some(game);
+                cfg.update_nup = update;
+                cfg.dlc_nup = dlc;
+                cfg.set_output(out, &paths);
+            });
             // The build itself is done and plays: this is said and not counted as a failed setup.
-            if let Err(e) = cfg.save(&paths) {
+            if let Err(e) = told {
                 eprintln!("The game is built, but the Age of Decomp window could not be told where it is ({e}).");
             }
             0

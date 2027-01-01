@@ -31,7 +31,6 @@
   --focus-soft: rgba(63, 198, 255, 0.16);
   --gold: #e7b75a;
   --gold-strong: #f4cc77;
-  --gold-soft: rgba(231, 183, 90, 0.14);
   --ok: #4fd18b;
   --ok-soft: rgba(79, 209, 139, 0.14);
   --warn: #ffb547;
@@ -45,7 +44,6 @@
   --font-display: 'Cinzel', 'Trajan Pro', Georgia, var(--font-cjk), serif;
   --font-text: 'Inter', 'Segoe UI', var(--font-cjk), system-ui, sans-serif;
 
-  --radius-s: 6px;
   --radius-m: 10px;
   --radius-l: 16px;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);

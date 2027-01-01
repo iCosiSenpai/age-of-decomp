@@ -160,14 +160,18 @@ The compiler checks GitHub releases at startup. **System → Compiler updates** 
 when a newer Windows package is available, **Update and restart**. The updater verifies the GitHub asset's SHA-256,
 stages the package beside the installation, then replaces release-owned files after the compiler exits. It keeps
 an installation backup in `.aod-update-*/backup`; the game folder, settings and saves are preserved. Close the game
-and finish or cancel Setup before updating. The compiler asks you to rebuild only when an update changes the
-game build requirements. Setup reuses your existing build folder, settings, and saves.
+and finish or cancel Setup before updating. An update does not touch the game you built: it still plays, with the engine it
+was built with, and when the new version has another engine the *Play* page offers to rebuild it. The engine's fixes and new
+settings come with that rebuild, which reuses your build folder, settings and saves. Only when an update changes what the
+build itself needs must the game be rebuilt before it plays. The first line of each `game-*.log` says which version built the
+game.
 
 Diagnostics are optional and off until you opt in. See [what is collected](docs/DIAGNOSTICS.md).
 
 This repository and its release downloads are public. Update checks and downloads need no GitHub account, and the
 launcher neither looks for nor sends a GitHub login (`GH_TOKEN`, `GITHUB_TOKEN` or the GitHub CLI's). Linux automatic
-installation is not available yet.
+installation is not available yet: use the new download in place of the old one, and with *Portable* on first copy `data`
+and `portable.txt` from the old folder into the new one.
 
 ## Building from source
 

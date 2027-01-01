@@ -87,10 +87,6 @@ pub struct Meta {
     pub source_dump: Option<String>,
     /// NSO ModuleId of `exefs/main`, hex, when the producer stored it.
     pub build_id: Option<String>,
-    #[serde(skip)]
-    pub icon: Option<Vec<u8>>,
-    #[serde(skip)]
-    pub npdm: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -534,8 +530,6 @@ fn parse_meta(raw: &[u8]) -> Meta {
         let payload = &raw[pos + 8..end];
         let text = || Some(String::from_utf8_lossy(payload).into_owned());
         match kind {
-            0x0001 => m.npdm = Some(payload.to_vec()),
-            0x0003 => m.icon = Some(payload.to_vec()),
             0x0004 => m.display_version = text(),
             0x0005 => m.name = text(),
             0x0006 => m.publisher = text(),

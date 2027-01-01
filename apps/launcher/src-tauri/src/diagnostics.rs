@@ -66,11 +66,8 @@ pub fn enabled(paths: &Paths) -> bool {
 
 fn save_choice(paths: &Paths, enabled: bool) -> Result<(), String> {
     let _guard = SAVE_CHOICE.lock().map_err(|_| "Could not save diagnostics preference")?;
-    fs::create_dir_all(&paths.data).map_err(|e| e.to_string())?;
-    let part = paths.data.join(format!("diagnostics-consent.{}.part", std::process::id()));
     let value = if enabled { "enabled\n" } else { "disabled\n" };
-    fs::write(&part, value).and_then(|_| fs::rename(part, paths.data.join("diagnostics-consent")))
-        .map_err(|e| e.to_string())
+    crate::paths::write_whole(&paths.data.join("diagnostics-consent"), value.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn set_choice(paths: &Paths, enabled: bool) -> Result<(), String> {
@@ -177,11 +174,12 @@ pub fn failure_kind(code: i32, text: &str) -> &'static str {
     }
 }
 
-pub fn game_finished(paths: &Paths, code: i32, fps: Option<f64>, log: &Path) {
-    if !enabled(paths) { return; }
+/// `version`: the one that built the game, whose engine ran; one that is not known counts for none.
+pub fn game_finished(paths: &Paths, code: i32, fps: Option<f64>, log: &Path, version: Option<&str>) {
+    let Some(version) = version.filter(|_| enabled(paths)) else { return };
     match finished_report(code, fps) {
-        Some(("game_crash", _)) => write_report(paths, "game_crash", game_failure(code, log), None, VERSION),
-        Some((event, band)) => write_report(paths, event, "completed", band, VERSION),
+        Some(("game_crash", _)) => write_report(paths, "game_crash", game_failure(code, log), None, version),
+        Some((event, band)) => write_report(paths, event, "completed", band, version),
         None => {}
     }
     flush(paths);

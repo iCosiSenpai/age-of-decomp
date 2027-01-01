@@ -28,7 +28,38 @@ function candidates(): HTMLElement[] {
   );
 }
 
-/** Pick the nearest focusable element in `dir`, favouring alignment over raw distance. */
+/** What the nearest control is looked for by: the edges of a rectangle (a DOMRect has them). */
+export interface Box {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** The place of the nearest of `boxes` from `from` in `dir`, favouring alignment over raw distance; -1: none is there. The
+ *  first of equals. */
+export function nearest(from: Box, boxes: Box[], dir: Dir): number {
+  const across = dir === 'up' || dir === 'down';
+  const middle = (b: Box) => (across ? b.left + b.right : b.top + b.bottom) / 2;
+  let best = -1;
+  let bestScore = Infinity;
+  boxes.forEach((b, i) => {
+    const away = { up: from.top - b.bottom, down: b.top - from.bottom, left: from.left - b.right, right: b.left - from.right }[dir];
+    if (away < -2) return;
+    const score = Math.max(0, away) + Math.abs(middle(b) - middle(from)) * 2.2;
+    if (score < bestScore) [best, bestScore] = [i, score];
+  });
+  return best;
+}
+
+/** A page just opened with LB or RB: its first choice, or its item in the list of pages. Never the first control there is:
+ *  the next A would press it, and it was another page's item or Restore defaults. */
+export function focusPage() {
+  const all = candidates();
+  (all.find((el) => el.hasAttribute('data-autofocus')) ?? all.find((el) => el.getAttribute('aria-current') === 'page') ?? all[0])?.focus();
+}
+
+/** Moves the focus to the nearest control in `dir`. */
 export function moveFocus(dir: Dir): boolean {
   const all = candidates();
   const current = document.activeElement as HTMLElement | null;
@@ -38,46 +69,12 @@ export function moveFocus(dir: Dir): boolean {
     first?.focus();
     return !!first;
   }
-  const a = current.getBoundingClientRect();
-  const ax = a.left + a.width / 2;
-  const ay = a.top + a.height / 2;
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
-  for (const el of all) {
-    if (el === current) continue;
-    const b = el.getBoundingClientRect();
-    const dx = b.left + b.width / 2 - ax;
-    const dy = b.top + b.height / 2 - ay;
-    let main: number;
-    let cross: number;
-    switch (dir) {
-      case 'up':
-        if (b.bottom > a.top + 2) continue;
-        main = a.top - b.bottom;
-        cross = Math.abs(dx);
-        break;
-      case 'down':
-        if (b.top < a.bottom - 2) continue;
-        main = b.top - a.bottom;
-        cross = Math.abs(dx);
-        break;
-      case 'left':
-        if (b.right > a.left + 2) continue;
-        main = a.left - b.right;
-        cross = Math.abs(dy);
-        break;
-      case 'right':
-        if (b.left < a.right - 2) continue;
-        main = b.left - a.right;
-        cross = Math.abs(dy);
-        break;
-    }
-    const score = Math.max(0, main) + cross * 2.2;
-    if (score < bestScore) {
-      bestScore = score;
-      best = el;
-    }
-  }
+  // Up and down go from row to row, whatever is in them and how wide it is: by the controls' own places, a small switch
+  // between two wide controls was farther than the row after it, and never got the focus.
+  const row = dir === 'up' || dir === 'down' ? current.closest('.row') : null;
+  const box = (el: HTMLElement) => ((row && el.closest('.row')) || el).getBoundingClientRect();
+  const others = all.filter((el) => el !== current && !(row && row.contains(el)));
+  const best = others[nearest(box(current), others.map(box), dir)];
   if (best) {
     best.focus();
     best.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -105,6 +102,7 @@ export interface NavHandlers {
 }
 
 export function installKeyboardNav(h: NavHandlers) {
+  window.addEventListener('pointerdown', (e) => { if (e.isTrusted) byPad(false); }, { capture: true, passive: true });
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return;
     const el = document.activeElement;
@@ -133,6 +131,12 @@ export function installKeyboardNav(h: NavHandlers) {
   });
 }
 
+/** A controller moves the focus from here on, or a mouse or finger took over: base.css shows it accordingly. */
+function byPad(on: boolean) {
+  if (on) document.documentElement.dataset.nav = 'pad';
+  else delete document.documentElement.dataset.nav;
+}
+
 function fireKey(key: string) {
   const target = (document.activeElement as HTMLElement | null) ?? document.body;
   // A slider moves only on a real key press (a made-up event has no default action): the controller's left and right
@@ -153,6 +157,7 @@ function fireKey(key: string) {
 
 /** One logical button press from any controller source. */
 export function pressNav(b: NavButton, h: NavHandlers) {
+  byPad(true);
   switch (b) {
     case 'up':
       return fireKey('ArrowUp');
@@ -208,18 +213,12 @@ export class Repeater {
 }
 
 /** WebView Gamepad API (standard mapping) — used only when the backend's SDL input is not available. */
-export function installWebGamepadNav(h: NavHandlers, connected: (name: string | null) => void, enabled: () => boolean) {
+export function installWebGamepadNav(h: NavHandlers, enabled: () => boolean) {
   const rep = new Repeater(h);
-  let lastName: string | null = null;
   const loop = (now: number) => {
     if (enabled()) {
       const pads = navigator.getGamepads?.() ?? [];
       const pad = [...pads].find((p) => p && p.connected) ?? null;
-      const name = pad ? pad.id : null;
-      if (name !== lastName) {
-        lastName = name;
-        connected(name);
-      }
       if (pad && document.hasFocus()) {
         const b = (i: number) => !!pad.buttons[i]?.pressed;
         const ax = pad.axes[0] ?? 0;

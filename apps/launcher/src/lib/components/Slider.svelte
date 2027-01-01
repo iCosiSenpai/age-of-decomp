@@ -72,7 +72,8 @@
     background: var(--text);
     border: 3px solid var(--focus);
   }
-  input:focus-visible {
+  input:focus-visible,
+  :global([data-nav='pad']) input:focus {
     outline: 2px solid var(--focus);
     outline-offset: 6px;
   }

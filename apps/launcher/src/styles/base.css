@@ -100,8 +100,10 @@ button {
 :focus {
   outline: none;
 }
+/* data-nav: a controller moves the focus (nav.ts). Its steps are no key presses to the WebView, which shows no focus then
+   when the mouse was used last. */
 :focus-visible,
-.focus-ring:focus-visible {
+[data-nav='pad'] :focus {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   box-shadow: 0 0 0 6px var(--focus-soft);

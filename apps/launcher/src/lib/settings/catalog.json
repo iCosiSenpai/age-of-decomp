@@ -602,8 +602,8 @@
     },
     {
       "key": "mouse_sens", "section": "input", "group": "controls", "kind": "slider",
-      "label": "Mouse sensitivity", "default": "1", "min": 0.1, "max": 10, "step": 0.1, "format": "%.1f",
-      "help": "Camera speed with the mouse."
+      "label": "Mouse sensitivity", "default": "1", "min": 0, "max": 10, "step": 0.1, "format": "%.1f",
+      "help": "Camera speed with the mouse. At 0 the mouse doesn't turn the camera."
     },
     {
       "key": "pipe_prebuild", "section": "performance", "group": "performance", "kind": "toggle", "restart": true,
@@ -679,8 +679,8 @@
     },
     {
       "key": "tex_vram_pressure", "section": "performance", "group": "performance", "kind": "slider", "restart": true,
-      "label": "Video memory limit for kept textures", "default": "90", "min": 50, "max": 100, "step": 5, "format": "%.0f", "unit": "%",
-      "help": "Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse."
+      "label": "Video memory limit for kept textures", "default": "90", "min": 0, "max": 100, "step": 5, "format": "%.0f", "unit": "%",
+      "help": "Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse. 0 keeps them all."
     },
     {
       "key": "async_preempt", "section": "performance", "group": "performance", "kind": "choice", "restart": true, "advanced": true,
