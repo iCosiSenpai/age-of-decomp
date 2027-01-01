@@ -14,6 +14,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #include "platform/platform.h"
+#include "ui/menu.h"
 #include "ui_text.h"
 // host.h pulls in cpu.h, which is C only: the one function needed from it, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -210,6 +211,18 @@ static void set_note(int action, UiTextId fmt, const char *a, const char *b) {
     g_note_until = plat_now_ns() + 5000000000ull;
 }
 
+// The action the menus cannot do without that has lost its last controller button from `was` to `now`, or -1: confirm, back, and the two
+// buttons that open this menu together (unless one is bound to Open menu). Without them a player who has only a controller could not put them
+// back: a cell waits for its press after the confirm button. The menus read player 1's.
+static int needed_lost(const InputMap *was, const InputMap *now, int layout) {
+    uint8_t p[INPUT_PAD_BINDING_MAX];
+    auto pads = [&](const InputMap *m, int a) { return input_map_pads_of(m, a, layout, p, INPUT_PAD_BINDING_MAX); };
+    static const int needed[] = {B_A, B_B, B_PLUS, B_MINUS};
+    for (int a : needed)
+        if (!g_player && pads(was, a) && !pads(now, a) && !(a >= B_PLUS && pads(now, B_MENU))) return a;
+    return -1;
+}
+
 // cell 0, 1: a key (KEY_NONE clears it); 2: a gamepad button (PAD_NONE clears it).
 static void change(int action, int cell, int id) {
     InputMap m;
@@ -219,7 +232,9 @@ static void change(int action, int cell, int id) {
         int lost = input_map_set_key(&m, action, cell, id);
         if (lost >= 0) set_note(action, UI_BINDS_TAKEN, key_label(id, buf, sizeof buf), action_label(lost));
     } else {
+        InputMap was = m;
         int other = input_map_set_pad(&m, action, shown_layout(), id);
+        if (int lost = needed_lost(&was, &m, shown_layout()); lost >= 0) return set_note(action, UI_BINDS_NEEDED, action_label(lost), "");
         if (other >= 0) set_note(action, UI_BINDS_SWAPPED, action_label(action), action_label(other));
     }
     write_lines(&m);
@@ -315,7 +330,9 @@ static void capture_window(void) {
 }
 
 bool binds_modal(void) { return g_cap.action >= 0; }
-extern "C" int menu_binding_capture(void) { return g_cap.action >= 0; }
+void binds_cancel(void) { g_cap.action = -1, g_unbind_hot = false; }
+// Only while the menu is open: F1 and frames that cannot be drawn close it under a cell that waits.
+extern "C" int menu_binding_capture(void) { return g_cap.action >= 0 && menu_is_open(); }
 
 static bool g_reset_asked;   // the reset row was chosen this frame (acted on after the page)
 

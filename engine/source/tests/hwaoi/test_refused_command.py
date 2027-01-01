@@ -352,7 +352,8 @@ static void wb_cfg_init(void) {}
 static void own_add(Tex *e) {(void)e;}
 int cfg_bool(const char *k) {(void)k;return 0;}
 void rt_fatal(const char *fmt, ...) {(void)fmt;CHECK(0);abort();}
-""" + "\n".join((function(t, "static int make_fresh(Tex *e) {" if "static int make_fresh(Tex *e) {" in t else "static void make_fresh(Tex *e) {"),
+static void log_limited(volatile int32_t *n, const char *fmt, ...) {(void)n;(void)fmt;}
+""" + "\n".join((function(t, "static int gpu_keeps(Tex *e) {"), function(t, "static int make_fresh(Tex *e) {" if "static int make_fresh(Tex *e) {" in t else "static void make_fresh(Tex *e) {"),
                   function(t, "static int make_fresh_snap(Tex *e) {" if "static int make_fresh_snap(Tex *e) {" in t else "static void make_fresh_snap(Tex *e) {"),
                   function(t, "const VkTexImage *vk_texture_by_id_locked("), written)) + r"""
 static void fresh(void) {   // a new entry over storage the game wrote

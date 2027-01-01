@@ -224,7 +224,14 @@ static const CfgMeta metas[] = {
     {"REC_SPIN_US", "0", "0..1000", RESTART}, // recorder idle poll by the clock; 0: 4096 pauses
     {"VK_RECORDER", "auto", "auto|0|1", RESTART}, // auto: on, except on AMD's own driver (vk_rec.c rec_begin)
     // shaders and pipelines
-    {"PIPE_WAIT", "default", "default|draw", RESTART}, {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
+    {"PIPE_WAIT", "default", "default|draw", RESTART},
+#if RT_TARGET_HWAOI
+    // Only draws into passes the last picture drew too are left out while their pipeline is built: up to 0.4.9 the launcher and main.c set it in
+    // the environment, which locked the menu's row (the twelfth audit)
+    {"PIPE_SKIP", "strict", "strict|any|fullscreen", RESTART},
+#else
+    {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
+#endif
     {"PIPE_SCENE", "1", "0|1", RESTART},       // new-scene draws may wait for background shaders
     {"XLATE_PREFETCH", "1", "0|1", RESTART},   // shaders translate before their first use (vk_exec_draw.c, vk_ahead.c)
     {"LIB_PREBUILD", "1", "0|1", RESTART}, {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},

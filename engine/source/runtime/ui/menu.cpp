@@ -56,7 +56,7 @@ int vk_card_name(int i, char *out, size_t size, int *usable);
 int vk_card_used(void);
 int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
-int vk_ffx_fetch_state(void);
+int vk_ffx_fetch_state(void);   // 0 idle, 1 running, 2 done, 3 failed
 int vk_dlss_offered(void);      // vk_dlss.h
 int vk_temporal_upscales(void); // vk_temporal.h
 int vk_temporal_feeds_fg(void);
@@ -827,14 +827,15 @@ static void row_gpu(void) {
     }
 }
 
-// The game language: one entry per language TotK ships (a Switch code that names it), each under its own name. The
-// Switch's Portuguese is not among them.
+// The game language: one entry per Switch language code, each under its own name, as in the launcher.
 static void row_game_lang(void) {
     static const struct { const char *code; UiTextId name; } langs[] = {
-        {"en-US", UI_MENU_LANGNAME_EN}, {"ja", UI_MENU_LANGNAME_JA}, {"fr", UI_MENU_LANGNAME_FR},
-        {"de", UI_MENU_LANGNAME_DE}, {"it", UI_MENU_LANGNAME_IT}, {"es", UI_MENU_LANGNAME_ES},
-        {"nl", UI_MENU_LANGNAME_NL}, {"ru", UI_MENU_LANGNAME_RU},
-        {"zh-Hans", UI_MENU_LANGNAME_ZH_HANS}, {"zh-Hant", UI_MENU_LANGNAME_ZH_HANT}, {"ko", UI_MENU_LANGNAME_KO},
+        {"en-US", UI_MENU_LANGNAME_EN_US}, {"en-GB", UI_MENU_LANGNAME_EN_GB}, {"ja", UI_MENU_LANGNAME_JA},
+        {"fr", UI_MENU_LANGNAME_FR}, {"fr-CA", UI_MENU_LANGNAME_FR_CA}, {"de", UI_MENU_LANGNAME_DE},
+        {"it", UI_MENU_LANGNAME_IT}, {"es", UI_MENU_LANGNAME_ES}, {"es-419", UI_MENU_LANGNAME_ES_419},
+        {"nl", UI_MENU_LANGNAME_NL}, {"pt", UI_MENU_LANGNAME_PT}, {"pt-BR", UI_MENU_LANGNAME_PT_BR},
+        {"ru", UI_MENU_LANGNAME_RU}, {"zh-Hans", UI_MENU_LANGNAME_ZH_HANS}, {"zh-Hant", UI_MENU_LANGNAME_ZH_HANT},
+        {"ko", UI_MENU_LANGNAME_KO},
     };
     enum { N = sizeof langs / sizeof *langs + 1 };
     const char *vals[N], *names[N];
@@ -845,7 +846,7 @@ static void row_game_lang(void) {
     for (int i = 1; i < N; i++) {
         vals[i] = langs[i - 1].code;
         names[i] = menu_text(langs[i - 1].name);
-        if (*now && !strcmp(ui_text_lang(now), ui_text_lang(vals[i]))) cur = i;   // en-GB is English too
+        if (*now && (!strcmp(now, vals[i]) || (cur < 0 && !strcmp(ui_text_lang(now), vals[i])))) cur = i;   // zh-CN is zh-Hans
     }
     opt_choice_list("TOTK_LANG", UI_MENU_GAME_LANG, vals, names, N, UI_MENU_GAME_LANG_DESC, cur);
 }
@@ -853,8 +854,8 @@ static void row_game_lang(void) {
 // The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
 static void row_fps_limit() {
     if (RT_TARGET_HWAOI) {
-        // 90 and 120 exist in a game built with the rate sets, and start with it: from 30 or 60 they need a restart
-        // (frame_rate.c). Without the sets the game's fixed step would run the whole game faster.
+        // 90 and 120 exist in a game built with the rate sets, which are on in every game unless a developer turned them off
+        // (RATE_UNLOCK=0: then a restart, frame_rate.c). Without the sets the game's fixed step would run the whole game faster.
         static const char *const vals[] = {"30", "60", "90", "120"};
         const char *names[] = {menu_text(UI_MENU_FPS_30), menu_text(UI_MENU_FPS_60), menu_text(UI_MENU_FPS_90),
                                menu_text(UI_MENU_FPS_120)};
@@ -916,13 +917,23 @@ static void rows_color(void) {
             cfg_save();
         }
     }
-    bool moved = opt_slider("TOTK_COLOR_BRIGHTNESS", UI_MENU_COLOR_BRIGHTNESS, -30, 30, UI_MENU_COLOR_BRIGHTNESS_DESC, 1,
-                            "%+.0f %%");
-    moved |= opt_slider("TOTK_COLOR_CONTRAST", UI_MENU_COLOR_CONTRAST, 70, 150, UI_MENU_COLOR_CONTRAST_DESC, 5, "%.0f %%");
-    moved |= opt_slider("TOTK_COLOR_SATURATION", UI_MENU_COLOR_SATURATION, 50, 200, UI_MENU_COLOR_SATURATION_DESC, 5,
-                        "%.0f %%");
-    moved |= opt_slider("TOTK_COLOR_GAMMA", UI_MENU_COLOR_GAMMA, 0.8f, 1.2f, UI_MENU_COLOR_GAMMA_DESC, 0.02f, "%.2f");
-    if (moved && strcmp(cfg_value("TOTK_COLOR_PRESET"), "custom")) {
+    // A named profile's own values, which the launcher leaves out of hwaoi.ini: the sliders show what the picture uses, and the first one
+    // moved takes the other three along into Custom.
+    static const struct { const char *key; UiTextId label, desc; float lo, hi, step; const char *fmt, *ColorPreset::*value; } rows[] = {
+        {"TOTK_COLOR_BRIGHTNESS", UI_MENU_COLOR_BRIGHTNESS, UI_MENU_COLOR_BRIGHTNESS_DESC, -30, 30, 1, "%+.0f %%", &ColorPreset::brightness},
+        {"TOTK_COLOR_CONTRAST", UI_MENU_COLOR_CONTRAST, UI_MENU_COLOR_CONTRAST_DESC, 70, 150, 5, "%.0f %%", &ColorPreset::contrast},
+        {"TOTK_COLOR_SATURATION", UI_MENU_COLOR_SATURATION, UI_MENU_COLOR_SATURATION_DESC, 50, 200, 5, "%.0f %%", &ColorPreset::saturation},
+        {"TOTK_COLOR_GAMMA", UI_MENU_COLOR_GAMMA, UI_MENU_COLOR_GAMMA_DESC, 0.8f, 1.2f, 0.02f, "%.2f", &ColorPreset::gamma},
+    };
+    const ColorPreset *named = color_preset_find(cfg_value("TOTK_COLOR_PRESET"));
+    int moved = -1;
+    for (int i = 0; i < 4; i++) {
+        if (named) opt_value_next(named->*rows[i].value);
+        if (opt_slider(rows[i].key, rows[i].label, rows[i].lo, rows[i].hi, rows[i].desc, rows[i].step, rows[i].fmt)) moved = i;
+    }
+    if (moved >= 0 && named) {
+        for (int i = 0; i < 4; i++)
+            if (i != moved) cfg_set(rows[i].key, named->*rows[i].value);
         cfg_set("TOTK_COLOR_PRESET", "custom");
         cfg_save();
     }
@@ -950,7 +961,8 @@ static void rows_temporal(void) {
 #ifdef _WIN32
     // Windows: AMD's DLLs are downloaded from its SDK repository when FSR is picked (or at start, if it already is)
     bool fsr = true;
-    if (cur == 1 && !vk_ffx_lib_present()) note = menu_text(UI_MENU_FFX_DOWNLOAD);
+    if (cur == 1 && !vk_ffx_lib_present())
+        note = menu_text(vk_ffx_fetch_state() == 1 ? UI_MENU_FFX_RUNNING : vk_ffx_fetch_state() == 3 ? UI_MENU_FFX_FAILED : UI_MENU_FFX_DOWNLOAD);
 #else
     bool fsr = vk_ffx_lib_present() != 0;
     if (!fsr) note = menu_text(UI_MENU_FFX_MISSING);
@@ -1356,7 +1368,8 @@ static void tab_advanced(float scale) {
     row_threads("TOTK_LIB_PREBUILD_THREADS", UI_MENU_LIB_PREBUILD_THREADS, UI_MENU_LIB_PREBUILD_THREADS_DESC);
     opt_toggle("TOTK_PIPE_PREBUILD", UI_MENU_PIPE_PREBUILD, UI_MENU_PIPE_PREBUILD_DESC);
     row_threads("TOTK_PREWARM_XLATE", UI_MENU_PREWARM_XLATE, UI_MENU_PREWARM_XLATE_DESC);
-    opt_toggle("TOTK_GPL", UI_MENU_GPL, UI_MENU_GPL_DESC);
+    static const UiTextId dyn[] = {UI_MENU_AUTO, UI_MENU_OFF, UI_MENU_ON};   // unset (the driver decides), 0, 1
+    opt_choice("TOTK_GPL", UI_MENU_GPL, dyn, 3, UI_MENU_GPL_DESC);
 
     opt_group(UI_MENU_GROUP_TEXMEM);
     static const UiTextId astc[] = {UI_MENU_ASTC_AUTO, UI_MENU_ASTC_GPU, UI_MENU_ASTC_NATIVE, UI_MENU_ASTC_CPU};
@@ -1383,7 +1396,6 @@ static void tab_advanced(float scale) {
     opt_group(UI_MENU_GROUP_VULKAN);
     if (!validation_layer_present() && !cfg_bool("TOTK_VK_VALIDATION")) opt_disable_next(UI_MENU_VK_VALIDATION_MISSING);
     opt_toggle("TOTK_VK_VALIDATION", UI_MENU_VK_VALIDATION, UI_MENU_VK_VALIDATION_DESC);
-    static const UiTextId dyn[] = {UI_MENU_AUTO, UI_MENU_OFF, UI_MENU_ON};   // unset, 0, 1
     opt_choice("TOTK_VK_DYN_VERTEX", UI_MENU_VK_DYN_VERTEX, dyn, 3, UI_MENU_VK_DYN_VERTEX_DESC);
     opt_choice("TOTK_VK_DYN_A2C", UI_MENU_VK_DYN_A2C, dyn, 3, UI_MENU_VK_DYN_A2C_DESC);
     opt_toggle("TOTK_VK_SUBGROUP_PIN", UI_MENU_VK_SUBGROUP_PIN, UI_MENU_VK_SUBGROUP_PIN_DESC);
@@ -1773,7 +1785,7 @@ static int g_save_pending;   // a changed setting still waits for its write to t
 static unsigned g_perf_ver = ~0u;
 static int g_perf_mode;                  // 0 off, 1 fps, 2 full
 static std::atomic<int> g_perf_save;     // F10 changed the mode: totk.ini is written on the present thread
-static uint64_t g_perf_last_ns, g_perf_win_ns, g_perf_max_ns;
+static uint64_t g_perf_last_ns, g_perf_win_ns;
 static int g_perf_frames;
 static char g_perf_text[96];
 // The overlay's top edge at 1080p, times the menu scale: below the small label HWAoI keeps in the top right corner of
@@ -1829,18 +1841,17 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
     if (g_perf_mode != 1) return;
     uint64_t d = now - g_perf_last_ns;
     if (!g_perf_last_ns || d > 2000000000ull) {   // first frame, or a stall the window should not average in
-        g_perf_win_ns = g_perf_max_ns = 0;
+        g_perf_win_ns = 0;
         g_perf_frames = 0;
     } else {
         g_perf_win_ns += d;
         g_perf_frames++;
-        if (d > g_perf_max_ns) g_perf_max_ns = d;
         if (g_perf_win_ns >= 500000000ull) {
             // with frame generation: the frames shown, then the ones the game drew
             double fps = g_perf_frames * 1e9 / g_perf_win_ns, gen = vk_fg_rate();
             if (gen > 1.05) snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_GEN), fps * gen, fps);
             else snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS), fps);
-            g_perf_win_ns = g_perf_max_ns = 0;
+            g_perf_win_ns = 0;
             g_perf_frames = 0;
         }
     }
@@ -2220,6 +2231,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         g_focus_page = g_tab_request >= 0 ? g_tab_request : g_tab;   // opening: the first row has the cursor
         if (GImGui->OpenPopupStack.Size) ImGui::ClosePopupToLevel(0, false);   // a confirmation left open on closing
         g_modal = false;
+        binds_cancel();   // and a cell that waited for a press
     }
     io.DisplaySize = ImVec2((float)t->width, (float)t->height);
     io.FontGlobalScale = g_font_scale > 0 ? scale / g_font_scale : 1.0f;   // 1 unless an atlas of another size is kept

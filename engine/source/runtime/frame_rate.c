@@ -184,7 +184,8 @@ int frame_step_realtime(void) { return step_word != NULL; }
 int frame_step_native_rate(void) { return hwaoi_rate_word != NULL; }
 
 // HWAoI, for the menu: whether this game was built with the rate sets, and whether the limit set now (the menu changes
-// it while the game runs) needs them and the game was started without: they are not switched on under a running game.
+// it while the game runs) needs them and the game was started without (a developer's RATE_UNLOCK=0; they are on otherwise, patches.c): they
+// are not switched on under a running game.
 int frame_step_fast_rates(void) { return RT_TARGET_HWAOI && rt_patch_set("hwaoi_rate") >= 0; }
 int frame_step_restart_needed(void) {
     return frame_step_fast_rates() && !hwaoi_rate_word && hwaoi_rate_fast(cfg_value("TOTK_FPS_LIMIT"));
@@ -209,7 +210,7 @@ static int limit_parse(void) {
     if (RT_TARGET_HWAOI) {
         if (!strcmp(e, "30")) return 30;
         if (!strcmp(e, "60")) return 60;
-        // 90 and 120 need the rate sets, which the game starts with at such a limit (patches.c), or the developer's
+        // 90 and 120 need the rate sets, which the game starts with at any limit (patches.c), or the developer's
         // presentation-only EXPERIMENTAL_RATE=1. Without them, and for any other value, the game plays at 60.
         const char *experiment = cfg_get("TOTK_EXPERIMENTAL_RATE");
         if (!hwaoi_rate_fast(e))

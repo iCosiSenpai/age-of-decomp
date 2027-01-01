@@ -324,6 +324,22 @@ uint64_t input_map_pad_buttons_m(const InputMap *m, const uint8_t down[PAD_COUNT
         if (down[t[i].pad]) b |= 1ull << t[i].action;
     return b;
 }
+uint64_t input_map_menu_buttons(const InputMap *m, const uint8_t down[PAD_COUNT], int layout) {
+    uint64_t b = input_map_pad_buttons_m(m, down, layout);
+    for (int a = B_A; a <= B_B; a++) {
+        uint8_t own[INPUT_PAD_BINDING_MAX];
+        if (input_map_pads_of(m, a, layout, own, INPUT_PAD_BINDING_MAX)) continue;
+        for (int i = 0; i < defaults.npads[layout]; i++) {
+            const int pad = defaults.pads[layout][i].pad;
+            if (defaults.pads[layout][i].action != a || !down[pad]) continue;
+            for (int k = 0; k < m->npads[layout]; k++)   // what the button does in the game instead does not count here
+                if (m->pads[layout][k].pad == pad) b &= ~(1ull << m->pads[layout][k].action);
+            b |= 1ull << a;
+        }
+    }
+    return b;
+}
+
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     return input_map_pad_buttons_m(&input_map, down, layout);
 }

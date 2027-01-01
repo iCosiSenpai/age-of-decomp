@@ -1000,12 +1000,12 @@ static void pad_physical(const Pad *pp, uint8_t pd[PAD_COUNT]) {
 }
 
 // Under lock: one gamepad's buttons (Switch bits after TOTK_PAD_LAYOUT and the TOTK_BIND_* lines) ORed into *b, and its
-// sticks where they are deflected further than sl / sr; SDL's Y grows downwards, the Switch's upwards.
-static void pad_read(Pad *pp, const InputMap *map, uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+// sticks where they are deflected further than sl / sr; SDL's Y grows downwards, the Switch's upwards. menu: for the settings menu.
+static void pad_read(Pad *pp, const InputMap *map, int menu, uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     uint8_t pd[PAD_COUNT] = {0};
     int32_t l[2] = {0, 0}, r[2] = {0, 0};
     pad_physical(pp, pd);
-    *b |= input_map_pad_buttons_m(map, pd, pad_layout_get(pp));
+    *b |= (menu ? input_map_menu_buttons : input_map_pad_buttons_m)(map, pd, pad_layout_get(pp));
     if (pads_fresh()) {
         float dead = stick_dead_get();
         input_pad_stick(pp->axis[0], -pp->axis[1], dead, l);
@@ -1125,7 +1125,7 @@ static int poll_player(int p, uint64_t *buttons, int32_t *lx, int32_t *ly, int32
         binds_refresh();
         assign();
         for (int i = 0; i < npads; i++)
-            if (pad_owner[i] == p) connected = 1, pad_read(&pads[i], input_map_player(p), &b, sl, sr);
+            if (pad_owner[i] == p) connected = 1, pad_read(&pads[i], input_map_player(p), 0, &b, sl, sr);
         pad_used_note();
         shown_update();
         if (kb_owner == p) connected = 1;
@@ -1283,7 +1283,7 @@ int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     if (state > 0) binds_refresh();
     if (state == 1) {
         assign();
-        for (int i = 0; i < npads; i++) ok = 1, pad_read(&pads[i], &input_map, &b, sl, sr);
+        for (int i = 0; i < npads; i++) ok = 1, pad_read(&pads[i], &input_map, 1, &b, sl, sr);
         pad_used_note();
         shown_update();
     }
