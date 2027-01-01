@@ -63,8 +63,8 @@ try {
   // ── the pages ──
   const { render } = await vite.ssrLoadModule('svelte/server');
   const page = async (file) => (await vite.ssrLoadModule(`/src/lib/${file}.svelte`)).default;
-  const [Setup, Updates, SettingsPage, SettingRow, Folders] = await Promise.all(
-    ['pages/Setup', 'components/Updates', 'pages/SettingsPage', 'components/SettingRow', 'components/Folders'].map(page));
+  const [Setup, Updates, SettingsPage, SettingRow, Folders, Home] = await Promise.all(
+    ['pages/Setup', 'components/Updates', 'pages/SettingsPage', 'components/SettingRow', 'components/Folders', 'pages/Home'].map(page));
   const Pads = await page('pages/Pads');
   // What a reader sees of a page: its text, a line for each piece between two tags.
   const cut = (html, open, close, by = '') => html.split(open).map((part, i) => i ? part.slice(part.indexOf(close) + close.length) : part).join(by);
@@ -82,13 +82,16 @@ try {
 
   // A game built by an older engine (GitHub #201): its new settings did nothing and said nothing, and Home's "Rebuild the
   // game" led to a page whose first choice was to go back.
-  const first = () => /<button([^>]*data-autofocus[^>]*)>(.*?)<\/button>/s.exec(render(Setup, { props: {} }).body);
-  const choice = () => [/class="[^"]*\bprimary\b/.test(first()[1]), cut(cut(first()[2], '<svg', '</svg>'), '<', '>').trim()];
+  const choices = (page) => [...render(page, { props: {} }).body.matchAll(/<button([^>]*data-autofocus[^>]*)>(.*?)<\/button>/gs)]
+    .map((b) => [/class="[^"]*\bprimary\b/.test(b[1]), cut(cut(b[2], '<svg', '</svg>'), '<', '>').trim()]);
+  const choice = () => choices(Setup)[0];
   const rebuildNote = /built by an earlier version/;
   assert.deepEqual(choice(), [true, 'Go to Play']);
+  assert.deepEqual(choices(Home), [[true, 'Play']]);
   assert.doesNotMatch(text(SettingsPage, { group: 'game' }), rebuildNote);
   Object.assign(app.launcher.game, { engine_changed: true, unknown_settings: ['cheat_exp', 'battle_a'] });
   assert.deepEqual(choice(), [true, 'Rebuild the game']);
+  assert.deepEqual(choices(Home), [[true, 'Rebuild the game'], [false, 'Play']], 'the rebuild first, Play beside it');
   assert.match(text(SettingsPage, { group: 'game' }), rebuildNote);
   assert.match(text(SettingsPage, { group: 'game' }), /More experience\s+rebuild\n/);
   assert.doesNotMatch(text(SettingsPage, { group: 'audio' }), rebuildNote, 'that game has all of these');
@@ -100,6 +103,7 @@ try {
   app.showAdvanced = false;
   app.launcher.game.nup_present = false;
   assert.doesNotMatch(text(Setup), /Rebuild the game/, 'the game file comes first');
+  assert.doesNotMatch(text(Home), /Rebuild the game/, 'here too');
   app.launcher = structuredClone(start);
 
   // A newer version where the launcher does not install it (Linux), and under RecompLauncher, which does.

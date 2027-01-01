@@ -64,8 +64,9 @@ is in the game itself.
 
 ### Launcher
 - The game's log begins with the version that built the game, and settings that your built game doesn't know yet are marked
-  "rebuild". *Rebuild the game* on the Play page goes straight there. Thanks to n8vchr28zb-ops (#201), whose log came from
-  launcher 0.4.9 and a game built before 0.4.0, which nothing had said.
+  "rebuild". When your game was built by an older version, *Rebuild the game* is the first button on the Play page, with
+  *Play* beside it, and goes straight there. Thanks to n8vchr28zb-ops (#201), whose log came from launcher 0.4.9 and a game
+  built before 0.4.0, which nothing had said.
 - With a controller: the selected control stays visible after you used the mouse, up and down no longer skip *Fullscreen*,
   *Mute in the background* and *Motion controls*, and LB and RB stay on the page they open.
 - *Portable*: the game is found again after you move or rename Age of Decomp's folder, or when the drive gets another
