@@ -363,7 +363,10 @@ class FsrMovingThingsTests(unittest.TestCase):
     def test_the_masks_cover_the_figures_and_the_names_come_back(self):
         for sway in (0, 14):
             got = self.pictures(sway, 2)
-            self.assertEqual({k: v["composition"] for k, v in got.items()}, {"ground": 0, "grass": 0, "figures": 1, "name": 0})
+            composition = {k: v["composition"] for k, v in got.items()}
+            figures = composition.pop("figures")
+            self.assertEqual(composition, {"ground": 0, "grass": 0, "name": 0})
+            self.assertTrue(0.85 < figures <= 1 if sway else 0.35 < figures < 0.6, got)   # whole only on who moves
             self.assertEqual((got["ground"]["reactive"], got["grass"]["reactive"]), (0, 0), got)
             if sway:   # the last picture has them elsewhere
                 self.assertGreater(got["figures"]["reactive"], 0.6, got)
@@ -384,8 +387,9 @@ class FsrMovingThingsTests(unittest.TestCase):
         self.assertLess(now["grass"]["error"], 1.01 * before["grass"]["error"], (before, now))   # FSR widens its masks by a pixel
         for still in ("ground", "grass"):
             self.assertLess(now[still]["flicker"], before[still]["flicker"] + 0.02, (before, now))
-        self.assertLess(now["figures"]["flicker"], 0.5, now)   # of 255 steps
-        self.assertLess(now["figures"]["error"], 1.2 * before["figures"]["error"], (before, now))
+        # of 255 steps; the whole mask on a character who stands still made it 3.2 times as much (GitHub #199)
+        self.assertLess(now["figures"]["flicker"], 1.5 * before["figures"]["flicker"], (before, now))
+        self.assertLess(now["figures"]["error"], before["figures"]["error"], (before, now))
 
 
 if __name__ == "__main__":
