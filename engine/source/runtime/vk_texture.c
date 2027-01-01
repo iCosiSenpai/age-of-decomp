@@ -1295,6 +1295,8 @@ static int can_follow(const Tex *p, VkFormat want) {
 // Whether texture p at the storage of t shows what t would. A picture the processor wrote is in the storage for every
 // description of it: read in the shape of another texture, one the game never finalized or whose finalized entry came back
 // (slot_resolve), it is cut and scrambled. GitHub #200: after hours, portraits that are not the character's.
+// What the GPU wrote is followed whatever its shape, as ever: only its image has it, the storage still has what was there
+// before, so the slot's own texture would show an older picture (a target read with another number of levels, say).
 static int shows_the_same(const Tex *p, const tex_t *t) {
     static volatile int32_t n;
     if (!tex_mirrored(t) || (p->pub.gpu_owned && alias_has_gpu_content(p))) return 1;

@@ -120,6 +120,7 @@ int main(int argc, char **argv) {
         tex_t as = init(10 << 20, 256, 256, 1, NVN_FORMAT_RGBA8); show("before the render", 10, &as, 0); done(&as);
         vk_texture_gpu_written(&rt); ((Fake *)vk_texture_get(&rt)->image)->first = 51;
         show("the render through the other description", 10, &as, 51);
+        tex_t lv = init(10 << 20, 256, 256, 3, NVN_FORMAT_RGBA8); done(&lv); show("... and through one with more levels", 11, &lv, 51);
     } else return 2;
     return wrong ? 1 : puts("slot follow check passed"), wrong != 0;
 }
