@@ -25,6 +25,15 @@ void kern_fiber_current(Cpu *c);
 
 uint64_t kern_threads_created(void);
 
+// What a guest thread did since the last present (ns): on a virtual core (the game's code and the host calls that keep the
+// core), waiting for one, for other threads (mutexes, condition variables, addresses, events), in host calls that give the
+// core up, asleep. A stretch on a core also counts the time in which the system had taken the processor away.
+typedef struct { uint64_t run, core, others, host, sleep; } KernTimes;
+// present: the calling thread, which presents (zeros: no guest thread); game: the game's main thread; stop: the longest
+// time a thread was stopped for (kernel.c stop_begin).
+typedef struct { KernTimes present, game; uint64_t stop; } KernFrame;
+void kern_frame_take(KernFrame *f);   // perf_present, every present
+
 // The guest frame-pointer chain from c->x[29] to stderr.
 void kern_backtrace(const Cpu *c);
 

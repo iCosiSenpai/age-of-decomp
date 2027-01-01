@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { value, tone = 'focus', label }: { value: number; tone?: 'focus' | 'ok' | 'err' | 'gold' | 'warn'; label: string } = $props();
+  let { value, tone = 'focus', label }: { value: number; tone?: 'focus' | 'ok' | 'err' | 'warn'; label: string } = $props();
   let pct = $derived(Math.max(0, Math.min(100, value * 100)));
 </script>
 
@@ -47,9 +47,6 @@
   }
   .err {
     background: var(--err);
-  }
-  .gold {
-    background: linear-gradient(90deg, var(--gold), var(--gold-strong));
   }
   @keyframes sheen {
     from {

@@ -11,11 +11,13 @@
 
   // The build's state: none (not set up), incomplete (the build was stopped), stale (the engine was updated and the
   // game must be built again before it plays), complete. A complete build made by another engine than this
-  // version's still plays: a rebuild is offered.
+  // version's still plays: the rebuild is the first choice and Play stays beside it, as on the Setup page (GitHub #201:
+  // a game from before 0.4.0 under the 0.4.9 launcher). Without the game file that file comes first.
   let status = $derived(app.launcher?.game.status ?? 'none');
   let built = $derived(status === 'complete');
   let engineChanged = $derived(built && (app.launcher?.game.engine_changed ?? false));
   let nupOk = $derived(app.launcher?.game.nup_present ?? false);
+  let rebuild = $derived(engineChanged && nupOk);
   // The graphics card the game will use: the one chosen in Display when it can run the game, else the best that can.
   let gpu = $derived(gpuInUse(app.system?.gpus ?? [], app.settings));
   let size = $derived(app.valueIn(app.settings, 'output_res'));
@@ -55,14 +57,20 @@
 
   <div class="play-row">
     {#if built}
-      <button class="btn primary play" data-autofocus disabled={app.game.running || app.move.running || !nupOk} onclick={() => app.play()}>
+      {#if rebuild}
+        <button class="btn primary play" data-autofocus disabled={app.game.running || app.move.running} onclick={() => (app.page = 'setup')}>
+          <Icon name="refresh" size={20} />
+          {tr('Rebuild the game')}
+        </button>
+      {/if}
+      <button class="btn play" class:primary={!rebuild} data-autofocus disabled={app.game.running || app.move.running || !nupOk} onclick={() => app.play()}>
         <Icon name="play" size={22} />
         {!app.game.running ? tr('Play') : app.game.fetching !== null ? tr('Downloading AMD FSR… {percent}%', { percent: Math.round(app.game.fetching * 100) }) : app.game.opened ? tr('Playing…') : tr('Starting…')}
       </button>
       {#if app.game.running && !app.game.opened}
         <button class="btn danger" data-autofocus onclick={() => api.stopGame().catch((e) => app.toast(said(e), 'err'))}>{tr('Stop')}</button>
         {#if app.late}<span class="hint faint">{tr('The game has no window yet. The first start can take a few minutes on a slow PC.')}</span>{/if}
-      {:else}
+      {:else if !rebuild}<!-- with two buttons it would wrap under the rebuild; the hint bar says the same -->
         <span class="hint faint"><Glyph button="start" family={app.hintPad} /> {tr('from anywhere in the launcher')}</span>
       {/if}
     {:else if status === 'stale'}
@@ -103,9 +111,6 @@
     <div class="card notice">
       <span class="chip warn"><Icon name="refresh" size={15} /> {tr('Rebuild available')}</span>
       <p class="help">{tr('The engine was updated since your game was built. Rebuild to get its fixes: your game files, settings and saves are kept. The game you have still plays.')}</p>
-      <div class="actions">
-        <button class="btn" disabled={app.game.running} onclick={() => (app.page = 'setup')}><Icon name="refresh" size={16} /> {tr('Rebuild the game')}</button>
-      </div>
     </div>
   {/if}
 
@@ -224,6 +229,8 @@
     font-family: var(--font-display);
     letter-spacing: 0.1em;
     border-radius: 14px;
+  }
+  .play.primary {
     box-shadow: 0 10px 30px rgba(231, 183, 90, 0.22);
   }
   .hint {

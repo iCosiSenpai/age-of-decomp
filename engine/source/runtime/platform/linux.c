@@ -269,6 +269,8 @@ int plat_intr_resume(PlatIntr *t, uint64_t to) {
     return 1;
 }
 
+void plat_intr_settle(PlatIntr *t) { (void)t; }   // a stop is given up after INTR_WAIT_NS here: no priority is raised
+
 // ---- fibers: a stack switch of our own. glibc's swapcontext saves and restores the signal mask with a system call
 // on every switch, and the game switches fibers often. fiber_swap saves the callee-saved registers, the MXCSR and the
 // x87 control word on the current stack, stores the stack pointer in *save and loads the other one. A new fiber's

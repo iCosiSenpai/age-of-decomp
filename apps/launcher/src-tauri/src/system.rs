@@ -15,8 +15,6 @@ pub struct Gpu {
     /// card_label writes it.
     pub label: String,
     pub vendor: String,
-    pub vram_gb: f64,
-    pub discrete: bool,
     /// 3 a dedicated card, 2 an integrated one, 1 anything else: what Automatic takes first (runtime/vk_card.h).
     pub rank: u8,
     /// What the game needs and this card's driver lacks; `None`: the card can run the game.
@@ -25,13 +23,11 @@ pub struct Gpu {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SystemInfo {
-    pub os: String,
     pub cpu: String,
     pub threads: usize,
     pub avx2: bool,
     pub ram_gb: f64,
     pub gpus: Vec<Gpu>,
-    pub vulkan: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -42,6 +38,8 @@ pub struct DiskInfo {
     pub total_gb: Option<f64>,
     /// What a setup in this folder needs (`need_gb`).
     pub need_gb: f64,
+    /// Other things are in it: no game can be built there (prepare.rs).
+    pub taken: bool,
 }
 
 fn avx2() -> bool {
@@ -129,46 +127,27 @@ fn labels(names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The Vulkan loader's version and the graphics cards, read once a launcher run: a Vulkan instance loads every installed
-/// driver, the System page and each NVIDIA DLSS status asked for them again, and neither changes while the launcher runs.
-fn vulkan_once() -> &'static (Option<String>, Vec<Gpu>) {
-    static ONCE: std::sync::OnceLock<(Option<String>, Vec<Gpu>)> = std::sync::OnceLock::new();
-    ONCE.get_or_init(vulkan)
-}
-
-/// The graphics cards (`vulkan_once`), for what needs them without the rest of `system_info`.
+/// The graphics cards, read once a launcher run: a Vulkan instance loads every installed driver, the System page and each
+/// NVIDIA DLSS status asked for them again, and they do not change while the launcher runs.
 pub fn gpus() -> Vec<Gpu> {
-    vulkan_once().1.clone()
+    static ONCE: std::sync::OnceLock<Vec<Gpu>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(vulkan).clone()
 }
 
 /// The order of the cards is this program's own: Windows' Vulkan loader sorts them by the order DXGI gives the program
 /// that asks, and drivers add layers that may change it, so the game can have them the other way round (RecompLauncher
 /// report 183797). The settings name a card, never number it.
-fn vulkan() -> (Option<String>, Vec<Gpu>) {
+fn vulkan() -> Vec<Gpu> {
     // SAFETY: loading the system Vulkan loader; every call follows the Vulkan spec and the instance is destroyed.
     unsafe {
-        let Ok(entry) = ash::Entry::load() else { return (None, Vec::new()) };
-        let version = entry.try_enumerate_instance_version().ok().flatten().unwrap_or(ash::vk::API_VERSION_1_0);
-        let ver = format!(
-            "{}.{}.{}",
-            ash::vk::api_version_major(version),
-            ash::vk::api_version_minor(version),
-            ash::vk::api_version_patch(version)
-        );
+        let Ok(entry) = ash::Entry::load() else { return Vec::new() };
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);   // as the game: its features are asked for
         let info = vk::InstanceCreateInfo::default().application_info(&app);
-        let Ok(instance) = entry.create_instance(&info, None) else { return (Some(ver), Vec::new()) };
+        let Ok(instance) = entry.create_instance(&info, None) else { return Vec::new() };
         let mut gpus = Vec::new();
         if let Ok(devs) = instance.enumerate_physical_devices() {
             for (i, d) in devs.iter().enumerate() {
                 let props = instance.get_physical_device_properties(*d);
-                let mem = instance.get_physical_device_memory_properties(*d);
-                let vram: u64 = mem.memory_heaps[..mem.memory_heap_count as usize]
-                    .iter()
-                    .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-                    .map(|h| h.size)
-                    .max()
-                    .unwrap_or(0);
                 let name = props.device_name_as_c_str().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
                 let vendor = match props.vendor_id {
                     0x10de => "NVIDIA",
@@ -181,8 +160,6 @@ fn vulkan() -> (Option<String>, Vec<Gpu>) {
                     label: name.clone(),
                     name,
                     vendor: vendor.into(),
-                    vram_gb: vram as f64 / (1u64 << 30) as f64,
-                    discrete: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU,
                     rank: match props.device_type {
                         vk::PhysicalDeviceType::DISCRETE_GPU => 3,
                         vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
@@ -197,7 +174,7 @@ fn vulkan() -> (Option<String>, Vec<Gpu>) {
             g.label = label;
         }
         instance.destroy_instance(None);
-        (Some(ver), gpus)
+        gpus
     }
 }
 
@@ -212,21 +189,12 @@ pub fn system_info() -> SystemInfo {
         }
         Err(_) => (String::new(), 0),
     };
-    let (vulkan, gpus) = vulkan_once().clone();
     SystemInfo {
-        os: format!(
-            "{} {}",
-            sysinfo::System::name().unwrap_or_default(),
-            sysinfo::System::os_version().unwrap_or_default()
-        )
-        .trim()
-        .to_string(),
         cpu,
         threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         avx2: avx2(),
         ram_gb: ram as f64 / (1u64 << 30) as f64,
-        gpus,
-        vulkan,
+        gpus: gpus(),
     }
 }
 
@@ -304,6 +272,7 @@ pub fn disk_info(path: &Path) -> DiskInfo {
         free_gb: free.map(gb),
         total_gb: total.map(gb),
         need_gb: need_gb(path),
+        taken: crate::prepare::taken(path),
     }
 }
 

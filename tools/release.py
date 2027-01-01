@@ -485,6 +485,9 @@ def cmd_linux(a) -> None:
     if window.is_file():
         with tarfile.open(window) as t:
             t.extractall(out / "usr", filter="tar")
+        unlicensed = unlicensed_window_files(out / "usr")
+        if unlicensed:
+            sys.exit(f"no licence in usr/share/licenses for {', '.join(unlicensed[:8])}: see bundle-window.sh")
         print(f"window: {sum(1 for p in (out / 'usr').rglob('*') if p.is_file())} files of WebKitGTK and GTK in usr/")
     elif a.appimage:
         sys.exit(f"missing {window}: run packaging/linux/bundle-window.sh after build-launcher.sh (GitHub #51)")
@@ -628,6 +631,17 @@ def elf_info(path: Path) -> tuple[list[str], list[str], tuple[int, ...]]:
                for d in found.split(":") if d]
     newest = max((tuple(map(int, v.split("."))) for v in re.findall(r"GLIBC_(\d+(?:\.\d+)+)", ver)), default=(0,))
     return needed, runpath, newest
+
+
+def unlicensed_window_files(usr: Path) -> list[str]:
+    """The window's libraries and helpers in usr/lib whose package, or whose package's licence file, is not in
+    usr/share/licenses (packaging/linux/bundle-window.sh writes both). Up to 0.4.9 seven libraries had neither."""
+    licences = usr / "share" / "licenses"
+    table = licences / "libraries.txt"
+    owners = dict(line.rsplit(" ", 1) for line in table.read_text(encoding="utf-8").splitlines()) if table.is_file() else {}
+    return sorted(rel for p in (usr / "lib").rglob("*") if p.is_file() and p.name != "loaders.cache"
+                  for rel in [p.relative_to(usr).as_posix()]
+                  if rel not in owners or not (licences / f"{owners[rel]}.copyright").is_file())
 
 
 def check_linux_programs(out: Path) -> None:

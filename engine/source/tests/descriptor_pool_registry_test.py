@@ -265,6 +265,12 @@ def source():
 static Tex *entry_of(const tex_t *t) { (void)t; dependencies++; rt_fatal("unexpected image creation\n"); }
 int tex_vk_format(int format, TexVkFormat *out) { (void)format; (void)out; dependencies++; return 0; }
 static int make_fresh_snap(Tex *t) { (void)t; dependencies++; rt_fatal("unexpected upload\n"); }
+// whose entry it is and which one is followed: tests/hwaoi/test_slot_follow.py
+static int nreleased;
+static void rel_append(Tex *e) { (void)e; }
+int nvn_tex_live_at(const void *mem, tex_t *out) { (void)mem; (void)out; return 1; }
+static void take_over(Tex *e, const tex_t *t) { (void)e; (void)t; }
+static int shows_the_same(const Tex *p, const tex_t *t) { (void)p; (void)t; return 1; }
 ''']
     for text, starts in ((common, ('void plat_rmutex_lock(', 'void plat_rmutex_unlock(', 'void plat_once(')),
             (core, ('void nvn_called(',)),

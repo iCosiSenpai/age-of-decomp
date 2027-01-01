@@ -7,11 +7,8 @@ Windows compiler removed the guard that code holds; with derivatives in a later 
 killed pixels back into a loop whose exit it had rewritten for live pixels only (GitHub #55, the Radeon GPU hang).
 With "demote": true the translator must emit OpDemoteToHelperInvocation, keep translating after KIL, and the code
 after it must be reachable from the demote. Without the job field the old translation stays as it was."""
-import glob
 import json
-import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -27,17 +24,7 @@ import aod_toolchain  # noqa: E402
 EXE = aod_toolchain.XLATE
 
 
-def spirv_val():
-    named = os.environ.get("HWAOI_TEST_SPIRV_VAL")
-    places = [Path(named)] if named else []
-    places += [Path("F:/GCC/ucrt64/bin/spirv-val.exe")]
-    places += [Path(p) for p in sorted(glob.glob("C:/VulkanSDK/*/Bin/spirv-val.exe"), reverse=True)]
-    found = shutil.which("spirv-val")
-    places += [Path(found)] if found else []
-    return next((p for p in places if p.is_file()), None)
-
-
-VAL = spirv_val()
+VAL = aod_toolchain.SPIRV_VAL
 
 OP_LABEL, OP_BRANCH, OP_BRANCH_COND, OP_SWITCH, OP_RETURN, OP_KILL, OP_STORE = 248, 249, 250, 251, 253, 252, 62
 OP_UNREACHABLE, OP_TERMINATE, OP_VARIABLE, OP_LOAD, OP_DECORATE, OP_ACCESS_CHAIN = 255, 4416, 59, 61, 71, 65

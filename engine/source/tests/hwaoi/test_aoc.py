@@ -1,5 +1,6 @@
 """DLC (add-on content) installation from NUPs and folders, plus the native aoc.c mount/read path."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -77,6 +78,54 @@ class AocTests(unittest.TestCase):
             # A second run over the same NUP reuses the installed folders.
             again = hwaoi_aoc.install_from_nup(path, folder / "aoc", TITLE_ID, log=logs.append)
             self.assertEqual(again, {1: None, 3: None})
+
+    def test_an_installed_addon_that_lost_a_file_or_its_bytes_is_installed_again(self):
+        # The game ends at such a file and asks for the DLC to be installed again, which every setup answered with
+        # "reusing installed add-on": source.json was all it looked at
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp); aoc = folder / "aoc"
+            path = nup_with(folder, [self.game(), {"kind": 2, "title_id": AOC_BASE + 1, "version": 7,
+                                                   "files": [("a.bin", b"first file", 0), ("b.bin", b"b" * 5000, 1)]}])
+            def setup(**more):
+                logs = []
+                return hwaoi_aoc.install_from_nups([path], aoc, TITLE_ID, log=logs.append, **more), " ".join(logs)
+            def whole():
+                return [(aoc / "1/romfs" / n).read_bytes() for n in ("a.bin", "b.bin")] == [b"first file", b"b" * 5000]
+            setup()
+            read = []
+            def digest(path):
+                read.append(path.name)
+                return hwaoi_aoc.file_sha256(path)
+            self.assertEqual(setup(digest=digest)[0], {1: None})
+            self.assertEqual(read, ["a.bin", "b.bin"])   # through the setup's record of hashes: compiler/cache.py
+            (aoc / "1/romfs/a.bin").unlink()   # a virus scanner took it away
+            installed, log = setup()
+            self.assertEqual((installed, whole()), ({1: 2}, True))
+            self.assertIn("a.bin is missing", log)
+            b = aoc / "1/romfs/b.bin"; st = b.stat()   # a power cut left zeros, with the size and the time
+            b.write_bytes(bytes(st.st_size)); os.utime(b, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual((setup()[0], whole()), ({1: 2}, True))
+            for torn in (b"", bytes(200), b"HWAOI-AOC\t1\t0\t0\n"):
+                (aoc / "1/manifest.tsv").write_bytes(torn)
+                self.assertEqual((setup()[0], whole()), ({1: 2}, True), torn)
+            self.assertEqual(setup()[0], {1: None})
+
+    def test_of_an_addon_in_two_files_the_newest_is_installed_once(self):
+        # The DLC file picked beside a .nup that has the same add-on with its data patch: the older one replaced the
+        # newer, and every setup copied both again
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp); aoc = folder / "aoc"; (folder / "dlc").mkdir()
+            addon = {"kind": 2, "title_id": AOC_BASE + 1, "files": [("x.bin", b"old", 0)]}
+            game = nup_with(folder, [self.game(), addon, {"kind": 3, "title_id": AOC_BASE + 1, "version": 131072,
+                                                          "files": [("x.bin", b"v2!", 0)]}])
+            dlc = nup_with(folder / "dlc", [addon, {"kind": 2, "title_id": AOC_BASE + 2, "files": [("y.bin", b"two", 0)]}])
+            for order in ([game, dlc], [dlc, game]):
+                logs = []
+                hwaoi_aoc.install_from_nups(order, aoc, TITLE_ID, log=logs.append)
+                self.assertEqual((aoc / "1/romfs/x.bin").read_bytes(), b"v2!")
+                self.assertEqual((aoc / "2/romfs/y.bin").read_bytes(), b"two")
+                self.assertLessEqual(sum("installed add-on" in line and "DLC 1" in line for line in logs), 1)
+                self.assertEqual(hwaoi_aoc.install_from_nups(order, aoc, TITLE_ID, log=logs.append), {1: None, 2: None})
 
     def test_no_dlc_is_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as temp:

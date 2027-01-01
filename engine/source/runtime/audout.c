@@ -24,6 +24,12 @@
 // time: 1440 frames were taken from a lead of 1200, and 15 ms were left for the game to make the next ones, 5 ms at 2048
 // (GitHub #193: stutter on a PC with four cores, gone when the system's block was forced to 480). So the worker watches
 // how much goes at once and the lead is two of those plus a guest buffer.
+//
+// The pace: a lead alone did not help (GitHub #193, still with 0.4.9). The game's output thread (main+c82cc0) fills every
+// buffer it gets back at once, from a ring of two blocks of 10 ms that its mixer (main+c7ec90) has ready: four buffers.
+// One more before the next block is mixed, and it appends 5 ms of zeros. The console gives back one every 5 ms. With
+// SDL's buffers going three at a time six came back within microseconds, and the sound had holes that nothing here or in
+// pw-top showed: 12 a second at a block of 1024, 100 with 40 ms buffers. So they go back one by one, on a clock.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,10 +73,45 @@ typedef struct {
     OutBuffer pending[OUT_MAX_BUFFERS];
     uint64_t released[OUT_MAX_BUFFERS];
     unsigned npending, nreleased;
+    unsigned away;             // handed back ahead of the device and not filled again yet
+    uint64_t next_ns;          // when the next one may go back (out_tick)
+    unsigned quiet;            // buffers of nothing but zeros since the last one with sound (out_sum_quiet)
+    int sounded;               // there was one with sound
     // TRACE=audio: per-second appends, smallest/largest buffer, lowest SDL queue and ticks it ran dry.
     uint64_t tr_ns, tr_appends, tr_min, tr_max, tr_dry, tr_ticks;
     int tr_low;
 } AudioOut;
+
+// How the sound did since the last audout_summary (perf.c, with the frame times of the minute): the game's frames that
+// waited for the device at the least, how often and how long none did, and the most that was taken at once. A player's
+// log then says whether the game was late or the sound broke further on, in SDL or the system (GitHub #193: it stutters
+// on a wireless headset under PipeWire although enough is ready here).
+static volatile int64_t sum_ticks, sum_low = INT64_MAX, sum_dry, sum_dry_ns, sum_burst, sum_holes;
+static uint64_t sum_dry_since;   // the worker's and the game's calls, under o->lock
+
+static void out_sum(const AudioOut *o, uint64_t queued, uint64_t now) {
+    int64_t frames = (int64_t)(queued / (2 * o->channels)), burst = (int64_t)(o->burst_max / (2 * o->channels));
+    plat_inc64(&sum_ticks);
+    if (frames < __atomic_load_n(&sum_low, __ATOMIC_RELAXED)) __atomic_store_n(&sum_low, frames, __ATOMIC_RELAXED);
+    if (burst > __atomic_load_n(&sum_burst, __ATOMIC_RELAXED)) __atomic_store_n(&sum_burst, burst, __ATOMIC_RELAXED);
+    if (!queued && !sum_dry_since) plat_inc64(&sum_dry);
+    if (sum_dry_since) plat_add64(&sum_dry_ns, (int64_t)(now - sum_dry_since));
+    sum_dry_since = queued ? 0 : now;
+}
+// A hole: one to eight buffers (up to 40 ms) of nothing but zeros between two with sound. The game's own silence is longer.
+static void out_sum_quiet(AudioOut *o, const uint8_t *pcm, uint64_t bytes) {
+    int zero = bytes && !pcm[0] && !memcmp(pcm, pcm + 1, (size_t)bytes - 1);
+    if (zero) { o->quiet++; return; }
+    if (o->sounded && o->quiet && o->quiet <= 8) plat_inc64(&sum_holes);
+    o->quiet = 0, o->sounded = 1;
+}
+void audout_summary(const char *tag) {
+    int64_t ticks = plat_xchg64(&sum_ticks, 0), low = plat_xchg64(&sum_low, INT64_MAX), dry = plat_xchg64(&sum_dry, 0);
+    int64_t dry_ns = plat_xchg64(&sum_dry_ns, 0), burst = plat_xchg64(&sum_burst, 0), holes = plat_xchg64(&sum_holes, 0);
+    if (!ticks) return;
+    rt_log("audout: %s: %lld frames ready at the least, none %lld times (%.0f ms in all); up to %lld taken at once; "
+           "%lld holes in the game's own sound", tag, (long long)low, (long long)dry, dry_ns / 1e6, (long long)burst, (long long)holes);
+}
 
 static void out_need(int ok, const char *what) {
     if (!ok) { ipc_backtrace(); rt_fatal("audout: %s", what); }
@@ -262,6 +303,8 @@ static void out_tick(AudioOut *o, uint64_t now) {
         if (!o->state) out_watch(o, at - o->consumed, now, elapsed);
         o->played += (at - o->consumed) / (2 * o->channels);
         o->consumed = at;
+        if (!o->state) out_sum(o, (uint64_t)queued, now);
+        else sum_dry_since = 0;
         if (rt_trace & RT_TRACE_AUDIO) {
             o->tr_ticks++;
             if (!queued && !o->state) o->tr_dry++;
@@ -276,9 +319,19 @@ static void out_tick(AudioOut *o, uint64_t now) {
             }
         }
         if (o->state) return;
-        // Every pending buffer's bytes are already queued in SDL. Hand each back once the device position is within
-        // the lead of its end, so the guest refills while SDL still holds two periods.
-        while (o->npending && o->pending[0].end <= at + o->lead) out_release_head(o);
+        // Every pending buffer's bytes are already queued in SDL. Hand them back from the lead on, one at a time and only
+        // when the game has filled the one before (the top of the file): never faster than 5/4 of real time, or twice that
+        // while less than one of the system's blocks is queued. What has been played goes back without an answer too: a
+        // game that stops its sound waits for all of them.
+        while (o->npending && o->pending[0].end <= at + o->lead && now >= o->next_ns &&
+               (!o->away || o->pending[0].end <= at)) {
+            uint64_t ns = o->pending[0].bytes * 1000000000ull / (2ull * o->channels * o->rate);
+            ns = (uint64_t)queued < o->burst_max ? ns / 2 : ns * 4 / 5;
+            if (o->next_ns + ns < now) o->next_ns = now - ns;   // after a wait the next one follows at once, no more
+            o->next_ns += ns;
+            out_release_head(o);
+            o->away++;
+        }
         return;
     }
     if (o->state || !o->npending) { o->fraction = 0; return; }
@@ -358,6 +411,7 @@ static void out_append(AudioOut *o, const IpcRequest *rq) {
     uint8_t *copy = malloc(w.size ? (size_t)w.size : 1);
     out_need(copy != NULL, "sample allocation");
     memcpy(copy, source + w.offset, (size_t)w.size);
+    out_sum_quiet(o, copy, w.size);
     if (o->stream) out_put(o, copy, w.size);
     o->submitted += w.size;
     if (rt_trace & RT_TRACE_AUDIO) {
@@ -367,6 +421,7 @@ static void out_append(AudioOut *o, const IpcRequest *rq) {
         if (f > o->tr_max) o->tr_max = f;
     }
     o->pending[o->npending++] = (OutBuffer){tag, w.size, 0, o->submitted, copy};
+    if (o->away) o->away--;
 }
 static void out_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     AudioOut *o = s->state;

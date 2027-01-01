@@ -168,16 +168,14 @@ def extract_game_exefs(nup, output, update=None):
         return {"output": str(output), "files": sorted(exefs)}
 
 
-def install_game_dlc(nups, output):
-    """Installs the HWAoI add-ons of each given NUP (game, update, DLC; later ones win) as work/game/aoc/<index> for
-    runtime/aoc.c; unchanged installs are reused."""
-    installed = {}
-    for nup in ([nups] if isinstance(nups, (str, Path)) else nups):
-        if nup:
-            installed.update(hwaoi_aoc.install_from_nup(nup, Path(output) / "work/game/aoc",
-                                                        int(nup_profile()["title_id"], 16),
-                                                        log=lambda line: print(line, flush=True)))
-    return installed
+def install_game_dlc(nups, output, hashes=None):
+    """Installs the HWAoI add-ons of the given NUPs (game, update, DLC) as work/game/aoc/<index> for runtime/aoc.c: of an
+    add-on that several hold, the newest version, and of two equal ones the later NUP's. An installed one is reused while
+    each of its files is as its manifest says; with `hashes`, a file unchanged since a setup hashed it is not read."""
+    return hwaoi_aoc.install_from_nups(
+        [n for n in ([nups] if isinstance(nups, (str, Path)) else nups) if n], Path(output) / "work/game/aoc",
+        int(nup_profile()["title_id"], 16), log=lambda line: print(line, flush=True),
+        digest=lambda path: cache.file_digest(path, hashes), patiently=cache.patiently)
 
 
 def fresh_output(output, bundle, nup, allow_lock=False, extra_nups=()):
@@ -427,7 +425,7 @@ def build(bundle, nup, output, jobs=0, resolution="auto", update_nup=None, dlc_n
         save(marker, state)
         log_path = output / "compiler.log"   # each setup appends to it: past 8 MiB the newest run starts a new one
         if log_path.is_file() and log_path.stat().st_size > (8 << 20):
-            log_path.replace(output / "compiler.log.old")
+            cache.patiently(log_path.replace, output / "compiler.log.old")
         with log_path.open("a", encoding="utf-8") as log, contextlib.redirect_stdout(Tee(sys.stdout, log)):
             try:
                 return build_stages(bundle, nup, output, jobs, resolution, state, manifest, before, toolchain_stamp, started,
@@ -478,7 +476,7 @@ def build_stages(bundle, nup, output, jobs, resolution, state, manifest, before,
         done("resources", began)
         print("[3/6] Installing DLC (add-on content)...", flush=True)
         began = time.perf_counter()
-        installed = install_game_dlc([nup, state.get("update_nup"), state.get("dlc_nup")], output)
+        installed = install_game_dlc([nup, state.get("update_nup"), state.get("dlc_nup")], output, hashes)
         state["dlc"] = sorted(installed)
         done("dlc", began)
         print("[4/6] Translating ARM64 game code to C...", flush=True)

@@ -75,6 +75,23 @@ def file_digest(path, hashes=None):
     return hashes.digest(path) if hashes is not None else digest(path)
 
 
+HELD_S = 10.0
+
+
+def patiently(fn, *args):
+    """fn(*args), tried again for HELD_S seconds while Windows refuses it: a virus scanner, a backup or a sync program has
+    the file open for a moment, and that ended a setup that had run for ten minutes. Elsewhere a refusal is about rights,
+    and waiting changes nothing."""
+    until = time.monotonic() + (HELD_S if os.name == "nt" else 0)
+    while True:
+        try:
+            return fn(*args)
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+
+
 def write_synced(path, data):
     """The bytes reach the disk before the file takes its name: a PC that loses its power has the old file or the new
     one afterwards, not one of zeros."""
@@ -85,7 +102,7 @@ def write_synced(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        pending.replace(path)
+        patiently(pending.replace, path)
     except OSError:
         with suppress(OSError):
             pending.unlink()
@@ -167,7 +184,7 @@ def synchronize(bundle, output, files, destination, backup, previous=None, hashe
         shutil.copy2(source, pending)
         require(digest(pending) == expected, f"Copied file failed its hash check: {relative}")
         os.utime(pending, None)  # repaired/updated inputs must be newer than old objects
-        pending.replace(target)
+        patiently(pending.replace, target)
         changed += 1
     for relative in (previous or {}).keys() - files.keys():
         target = inside(output, destination(relative))
@@ -176,7 +193,7 @@ def synchronize(bundle, output, files, destination, backup, previous=None, hashe
             saved = inside(output, backup / target.relative_to(canonical_root(output)))
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, saved)
-            target.unlink()  # file only, resolved and checked inside this workspace
+            patiently(target.unlink)  # file only, resolved and checked inside this workspace
             changed += 1
     return changed
 
@@ -271,7 +288,7 @@ def drop_unverified(folder, recorded):
     for path in sorted(folder.glob("*/*")):
         name = path.relative_to(folder).as_posix()
         if path.is_file() and (digest(path) != recorded.get(name) if recorded else path.name == "chunk-cache.json"):
-            path.unlink()
+            patiently(path.unlink)
             dropped += 1
     return dropped
 
@@ -319,7 +336,7 @@ def quarantine(output, path):
             "Refusing to move a stage outside this workspace")
     target = path.with_name(path.name + f"-incomplete-{time.time_ns()}")
     require(target.resolve().is_relative_to(work) and not target.exists(), "Invalid stage backup path")
-    path.rename(target)
+    patiently(path.rename, target)
 
 
 def _size(path):

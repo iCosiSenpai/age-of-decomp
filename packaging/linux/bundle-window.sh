@@ -127,17 +127,37 @@ cp -a /usr/share/icons/Adwaita /usr/share/icons/hicolor "$out/share/icons/"
 rm -rf "$out/share/icons"/*/cursors "$out/share/icons"/*/512x512 "$out/share/icons"/*/256x256
 for d in "$out/share/icons"/*/; do gtk-update-icon-cache -q -f "$d" 2>/dev/null || true; done
 
-# The Debian copyright file of every package a copied file comes from (licences: LGPL, BSD, MIT, ...)
+# The package a file belongs to. dpkg knows a file by the path its package names, and for some of Ubuntu 22.04's that is
+# /lib/... although /lib is a link to /usr/lib: up to 0.4.9 those (libbz2, libcap2, libdbus, libkeyutils, liblzma,
+# libpcre3, libselinux) came without their licence files, and nothing said so. So both paths are asked for, of the name
+# the program loads and of the file behind it.
+owner() {
+    for p in "$1" "$(readlink -f "$1")"; do
+        for q in "$p" "${p#/usr}" "/usr$p"; do
+            o=$(dpkg -S "$q" 2>/dev/null | grep -v '^diversion ' | head -n 1 | cut -d: -f1 | cut -d, -f1)
+            [ -n "$o" ] && { echo "$o"; return 0; }
+        done
+    done
+    return 1
+}
+# The Debian copyright file of every package a copied file comes from (licences: LGPL, BSD, MIT, ...); a file without an
+# owner, or an owner without a licence file, stops the release. libraries.txt says which package each file is from
+# (tools/release.py reads it).
 mkdir -p "$out/share/licenses"
-find "$lib" -type f | while read -r f; do
+find "$lib" -type f ! -name loaders.cache | sort > "$out/files.txt"
+while read -r f; do
     name=$(basename "$f")
     path=$(find /usr/lib -name "$name" -print -quit 2>/dev/null)
-    [ -n "$path" ] || continue
-    dpkg -S "$path" 2>/dev/null | cut -d: -f1 | cut -d, -f1
-done | sort -u > "$out/share/licenses/packages.txt"
+    package=$([ -z "$path" ] || owner "$path") || package=
+    [ -n "$package" ] || { echo "no package owns $name (${path:-not found in /usr/lib}): its licence is unknown" >&2; exit 1; }
+    echo "${f#"$out/"} $package"
+done < "$out/files.txt" > "$out/share/licenses/libraries.txt"
+rm "$out/files.txt"
+cut -d' ' -f2 "$out/share/licenses/libraries.txt" | sort -u > "$out/share/licenses/packages.txt"
 for p in $(cat "$out/share/licenses/packages.txt") gsettings-desktop-schemas adwaita-icon-theme hicolor-icon-theme \
          libgtk-3-common shared-mime-info; do
-    [ -f "/usr/share/doc/$p/copyright" ] && cp "/usr/share/doc/$p/copyright" "$out/share/licenses/$p.copyright"
+    [ -f "/usr/share/doc/$p/copyright" ] || { echo "$p has no licence file in /usr/share/doc/$p" >&2; exit 1; }
+    cp "/usr/share/doc/$p/copyright" "$out/share/licenses/$p.copyright"
 done
 # Package, version, and the Ubuntu source package and version each was built from (its source, for the LGPL)
 dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' $(cat "$out/share/licenses/packages.txt") \
@@ -146,8 +166,8 @@ dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' $
 cat > "$out/share/licenses/README.txt" <<'EOF2'
 The launcher's window in this AppImage uses WebKitGTK 4.1, GTK 3 and the libraries they load, copied unmodified from
 Ubuntu 22.04's packages (only their library search path is set, and WebKitGTK's helper path made relative), so that it
-opens on a PC without them. Each <package>.copyright here is that package's licence file. packages.txt lists every
-package with its version and the Ubuntu source package and version it was built from: the source of each is at
+opens on a PC without them. Each <package>.copyright here is that package's licence file, and libraries.txt says which
+package each file is from. packages.txt lists every package with its version and the Ubuntu source package and version it was built from: the source of each is at
 https://launchpad.net/ubuntu/+source/<source package>/<source version>.
 EOF2
 patchelf --set-rpath '$ORIGIN/usr/lib' "$prog"

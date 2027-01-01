@@ -31,7 +31,7 @@ FIXTURE = r'''
 #include "platform/platform.h"
 void rt_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vprintf(fmt, a); va_end(a); printf("\n"); }
 int plat_exe_path(char *o, size_t c) { return GetModuleFileNameA(NULL, o, (DWORD)c) > 0; }
-int plat_thread_spawn(void (*fn)(void *), void *a, const char *n, size_t s) { (void)fn, (void)a, (void)n, (void)s; return 0; }
+int plat_thread_spawn(void (*fn)(void *), void *a, const char *n, size_t s) { (void)n, (void)s; fn(a); return 1; }   // the menu's: waited for here
 static int there(void) {
     char p[1100];
     for (int i = 0; i < 2; i++) {
@@ -49,6 +49,15 @@ static DWORD WINAPI caller(void *arg) {
 }
 int main(int argc, char **argv) {
     int a[2], b[2];
+    if (argc > 1 && !strcmp(argv[1], "menu")) {   // the download at the start fails; the player chooses FSR again, and once more
+        caller(a);
+        int was = vk_ffx_fetch_state();
+        vk_ffx_fetch_async();
+        b[0] = vk_ffx_fetch_state(), b[1] = there();
+        vk_ffx_fetch_async();
+        printf("MENU %d %d, %d %d, %d\n", a[0], was, b[0], b[1], vk_ffx_fetch_state());
+        return 0;
+    }
     HANDLE h = CreateThread(NULL, 0, caller, a, 0, NULL);
     Sleep((DWORD)atoi(argc > 1 ? argv[1] : "0"));
     caller(b);
@@ -73,6 +82,7 @@ class FetchRaceTests(unittest.TestCase):
             def do_GET(self):
                 cls.asked.append(self.path)
                 if cls.away:
+                    cls.away = cls.away == "always"   # else only this time
                     return self.send_error(404)
                 data = cls.files[self.path.lstrip("/")]
                 time.sleep(0.1)
@@ -131,7 +141,7 @@ class FetchRaceTests(unittest.TestCase):
         run.mkdir()
         shutil.copy(self.exe, run)
         self.asked.clear()
-        type(self).away = True
+        type(self).away = "always"
         try:
             out = subprocess.run([str(run / self.exe.name), "100"], capture_output=True, text=True, timeout=60).stdout
         finally:
@@ -139,6 +149,16 @@ class FetchRaceTests(unittest.TestCase):
         self.assertIn("RESULT 0 0 0 0", out)
         self.assertEqual(self.asked, ["/amd_fidelityfx_loader_vk.dll"], out)
         self.assertEqual([p.name for p in run.iterdir()], [self.exe.name])
+
+    def test_choosing_fsr_again_in_the_menu_tries_a_failed_download_again(self):
+        run = Path(self.tmp.name) / "again"
+        run.mkdir()
+        shutil.copy(self.exe, run)
+        self.asked.clear()
+        type(self).away = "once"
+        out = subprocess.run([str(run / self.exe.name), "menu"], capture_output=True, text=True, timeout=60).stdout
+        self.assertIn("MENU 0 3, 2 1, 2", out, "failed, then done with both files there, and not asked for a third time")
+        self.assertEqual(self.asked, ["/amd_fidelityfx_loader_vk.dll", "/amd_fidelityfx_loader_vk.dll", "/amd_fidelityfx_upscaler_vk.dll"], out)
 
 
 if __name__ == "__main__":

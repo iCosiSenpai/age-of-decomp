@@ -128,21 +128,36 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
 #define INTR_REQUEST 0x40000000u      // CONTEXT_EXCEPTION_REQUEST
 #define INTR_REPORTING 0x80000000u    // CONTEXT_EXCEPTION_REPORTING: the two flags below are told
 #define INTR_IN_KERNEL 0x18000000u    // CONTEXT_EXCEPTION_ACTIVE | CONTEXT_SERVICE_ACTIVE
+// SuspendThread returns at once, GetThreadContext only when the thread has run again and stands. One that is ready but has
+// no processor stands when its turn comes: with 4 processors and 8 busy threads beside it that took 98 to 133 ms at worst.
+// So it gets a better priority first, which puts it before them, until it stands or, when it is sent elsewhere, until it
+// is there (plat_intr_settle). The thread that stops it gets one too, until it has let it go: without a processor of its own
+// it left the other one standing as long, with a lock perhaps. Both together: 1.2 to 5.5 ms at worst in the same runs.
 struct PlatIntr {
     CONTEXT ctx;   // first: CONTEXT wants 16-byte alignment
     HANDLE h;
+    int raised, prio;         // RAISED_*; the thread's own priority is prio
+    int by_raised, by_prio;   // the same of the thread that stops it, for the time of the stop
 };
+enum { RAISED_NOT, RAISED_STOP, RAISED_SENT };   // for this stop; for the way to where it was sent
 
 PlatIntr *plat_intr_self(void) {
-    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
-                          FALSE, GetCurrentThreadId());
+    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION |
+                          THREAD_SET_INFORMATION, FALSE, GetCurrentThreadId());
     PlatIntr *t = h ? _aligned_malloc(sizeof *t, 16) : NULL;
     if (!t) {
         if (h) CloseHandle(h);
         return NULL;
     }
     t->h = h;
+    t->raised = RAISED_NOT;
     return t;
+}
+
+void plat_intr_settle(PlatIntr *t) {
+    if (!t || !t->raised) return;
+    t->raised = RAISED_NOT;
+    SetThreadPriority(t->h, t->prio);
 }
 
 void plat_intr_free(PlatIntr *t) {
@@ -151,13 +166,35 @@ void plat_intr_free(PlatIntr *t) {
     _aligned_free(t);
 }
 
+// The end of a stop that sends the thread nowhere. One that is still on its way from an earlier stop stays raised.
+static void intr_lower(PlatIntr *t) {
+    if (t->raised == RAISED_STOP) plat_intr_settle(t);
+}
+
+static int intr_raise(HANDLE h, int *prio) {
+    *prio = GetThreadPriority(h);
+    return *prio < THREAD_PRIORITY_HIGHEST && SetThreadPriority(h, THREAD_PRIORITY_HIGHEST);
+}
+
+static void intr_let_go(PlatIntr *t) {
+    ResumeThread(t->h);
+    if (t->by_raised) SetThreadPriority(GetCurrentThread(), t->by_prio);
+}
+
 int plat_intr_stop(PlatIntr *t, uint64_t *rip, uint64_t *rsp) {
-    if (SuspendThread(t->h) == (DWORD)-1) return 0;
+    t->by_raised = intr_raise(GetCurrentThread(), &t->by_prio);
+    if (!t->raised && intr_raise(t->h, &t->prio)) t->raised = RAISED_STOP;
+    if (SuspendThread(t->h) == (DWORD)-1) {
+        intr_lower(t);
+        if (t->by_raised) SetThreadPriority(GetCurrentThread(), t->by_prio);
+        return 0;
+    }
     memset(&t->ctx, 0, sizeof t->ctx);
     t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | INTR_REQUEST;   // whole: the kernel restores every GPR
     if (!GetThreadContext(t->h, &t->ctx) ||
         ((t->ctx.ContextFlags & INTR_REPORTING) && (t->ctx.ContextFlags & INTR_IN_KERNEL))) {
-        ResumeThread(t->h);
+        intr_lower(t);
+        intr_let_go(t);
         return 0;
     }
     t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
@@ -172,7 +209,9 @@ int plat_intr_resume(PlatIntr *t, uint64_t to) {
         t->ctx.Rip = to;
         ok = SetThreadContext(t->h, &t->ctx) != 0;
     }
-    ResumeThread(t->h);
+    if (!to || !ok) intr_lower(t);
+    else if (t->raised) t->raised = RAISED_SENT;
+    intr_let_go(t);
     return ok;
 }
 

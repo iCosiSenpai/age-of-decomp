@@ -60,6 +60,7 @@ static const char *g_label_text, *g_desc_text;
 static const char *g_desc_more;   // opt_describe_next: a line after the next row's description
 static bool g_tip_next;           // opt_tip_next: the next row has the text g_tip under its label
 static UiTextId g_tip;
+static const char *g_value_next;  // opt_value_next: the next slider's value
 
 // A setting read only at start has another value than the one the running game started with. Only then is it amber that
 // it needs a restart (GitHub #152: always amber, the mark read as "still waiting" after every restart).
@@ -165,6 +166,7 @@ int opt_strip_lines(const char **longest) {
     return g_strip_need;
 }
 void opt_tip_next(UiTextId tip) { g_tip_next = true; g_tip = tip; }
+void opt_value_next(const char *value) { g_value_next = value; }
 
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
@@ -725,7 +727,8 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
 
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt) {
     const CfgMeta *m = cfg_meta(key);
-    double value = cfg_double(key), def = m ? strtod(m->def, nullptr) : lo;
+    double value = g_value_next ? strtod(g_value_next, nullptr) : cfg_double(key), def = m ? strtod(m->def, nullptr) : lo;
+    g_value_next = nullptr;
     char shown[48], default_text[48];
     snprintf(shown, sizeof shown, fmt, value);
     snprintf(default_text, sizeof default_text, fmt, def);
@@ -735,8 +738,10 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     if (!s) return false;
     // Held: ten steps at a time over a long range.
     int steps = g_held && (hi - lo) > 40 * step ? 10 : 1;
+    // From a value between two steps (the launcher has finer ones) to the next step in that direction, not past it.
+    double at = value / step, from = s < 0 ? ceil(at - .01) : floor(at + .01);
     double next = s == 3 ? round((lo + (hi - lo) * g_drag_fraction) / step) * step
-                         : round(value / step) * step + (s == 2 ? step : s * step * steps);
+                         : from * step + (s == 2 ? step : s * step * steps);
     // A / click off the track past the top goes round; left / right stop at the ends.
     if (s == 2 && next > hi + step * .01) next = lo;
     next = next < lo ? lo : next > hi ? hi : next;

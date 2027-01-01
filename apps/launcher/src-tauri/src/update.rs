@@ -1,5 +1,6 @@
 //! GitHub release updates. Downloads are staged beside the installed compiler; a separate copy of aod-cli
 //! waits for the UI to exit, swaps only release-owned paths, rolls back failures, and restarts the compiler.
+use crate::folders::CANCELLED;
 use crate::paths::under_recomplauncher;
 use reqwest::blocking::Client;
 use semver::Version;
@@ -9,6 +10,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const API: &str = "https://api.github.com/repos/iCosiSenpai/age-of-decomp";
@@ -114,7 +116,8 @@ pub fn failed() -> Option<String> {
 const NO_RELEASE: &str = "No compatible release is available";
 const NOT_WHOLE: &str = "The update did not arrive whole, so it was not installed. Try again.";
 
-fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMut(f64)) -> Result<(), String> {
+/// `progress` says whether to go on.
+fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMut(f64) -> bool) -> Result<(), String> {
     if !asset.url.starts_with(&format!("{API}/releases/assets/")) || asset.size > 2 * 1024 * 1024 * 1024 {
         return Err(NO_RELEASE.into());
     }
@@ -132,7 +135,7 @@ fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMu
         if count > asset.size { return Err(NOT_WHOLE.into()); }
         file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
         hasher.update(&buffer[..n]);
-        progress(count as f64 / asset.size.max(1) as f64);
+        if !progress(count as f64 / asset.size.max(1) as f64) { return Err(CANCELLED.into()); }
     }
     file.sync_all().map_err(|e| e.to_string())?;
     let digest = format!("sha256:{}", hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -143,11 +146,12 @@ fn download(client: &Client, asset: &Asset, path: &Path, mut progress: impl FnMu
 }
 
 /// Err: what is wrong with the package, for the sentence `stage` makes of it.
-fn extract(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
+fn extract(zip_path: &Path, dest: &Path, tag: &str, stop: &AtomicBool) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let root = format!("AgeOfDecomp-{tag}-Windows-x64");
     let mut total = 0u64;
     for i in 0..archive.len() {
+        if stop.load(Ordering::SeqCst) { return Err(CANCELLED.into()); }
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
         let path = file.enclosed_name().ok_or("an unsafe path")?;
         let mut parts = path.components();
@@ -177,7 +181,8 @@ fn extract(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
+/// `stop`: the player closed the window. What was downloaded goes, and nothing is installed.
+pub fn stage(stop: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<(), String> {
     // `check` offers nothing in either case
     if !cfg!(windows) || under_recomplauncher() { return Err("updates are not installed from here".into()); }
     let destination = std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().to_path_buf();
@@ -193,11 +198,14 @@ pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
     fs::create_dir(&stage).map_err(|e| format!("Cannot write the update beside the compiler ({e})"))?;
     let started = (|| -> Result<(), String> {
         let package = stage.join("package.zip");
-        download(&client, asset, &package, &mut progress)?;
-        extract(&package, &stage.join("new"), &release.tag_name)
+        download(&client, asset, &package, |fraction| {
+            progress(fraction);
+            !stop.load(Ordering::SeqCst)
+        })?;
+        extract(&package, &stage.join("new"), &release.tag_name, stop)
             .and_then(|_| installed_version(&stage.join("new")))
             .and_then(|v| if v == version { Ok(()) } else { Err(format!("it is version {v}")) })
-            .map_err(|e| format!("The update could not be unpacked ({e}). Nothing has changed."))?;
+            .map_err(|e| if e == CANCELLED { e } else { format!("The update could not be unpacked ({e}). Nothing has changed.") })?;
         fs::remove_file(package).map_err(|e| e.to_string())?;
         fs::copy(destination.join("aod-cli.exe"), stage.join("update-helper.exe")).map_err(|e| e.to_string())?;
         fs::write(stage.join("plan.json"), serde_json::to_vec(&Plan { destination: destination.clone(), parent: std::process::id() }).unwrap())
@@ -216,23 +224,31 @@ pub fn stage(mut progress: impl FnMut(f64)) -> Result<(), String> {
 /// (its `backup` holds the release before it), or another start had already installed it (only `new` was left).
 const INSTALLED: &str = "Update installed";
 const ALREADY_INSTALLED: &str = "Already installed";
+/// A download has ten minutes (`client`): a staging folder of this age without a `backup` is no update at work any more.
+const CUT_SHORT: u64 = 3600;
 
 /// Removes the staging folders of earlier updates that ended well. Each one keeps the whole release it replaced in
 /// `backup` (0.3.5's Windows release is 807 MiB unpacked), and nothing else ever removed them, so every update left one
 /// more beside the launcher. Called when the next update starts: the last one stays until then, for a manual rollback.
-/// A folder whose update failed goes too when its backup is empty (everything is back in its place); one whose backup
-/// holds files a rollback could not put back, one still at work (no `result.log` yet) and anything that is not a plain
-/// folder named `.aod-update-…` are left alone.
+/// A folder whose update failed goes too when its backup is empty (everything is back in its place), and so does what a
+/// launcher that ended during the download left (no `result.log` and no `backup`, an hour old by its name). One whose
+/// backup holds files a rollback could not put back, one still at work and anything that is not a plain folder named
+/// `.aod-update-…` are left alone.
 fn remove_finished_stages(destination: &Path) {
     let nothing_in = |dir: &Path| match fs::read_dir(dir) {
         Ok(mut entries) => entries.next().is_none(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
+    let now: u64 = crate::paths::stamp().parse().unwrap_or(0);
     for entry in fs::read_dir(destination).into_iter().flatten().flatten() {
-        let done = entry.file_name().to_str().is_some_and(|n| n.starts_with(".aod-update-") && n != ".aod-update.lock")
-            && entry.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
-            && fs::read_to_string(entry.path().join("result.log"))
-                .is_ok_and(|r| r == INSTALLED || r == ALREADY_INSTALLED || nothing_in(&entry.path().join("backup")));
+        let (name, backup) = (entry.file_name(), entry.path().join("backup"));
+        let Some(name) = name.to_str().and_then(|n| n.strip_prefix(".aod-update-")) else { continue };
+        let old = name.split('-').next().and_then(|stamp| stamp.parse::<u64>().ok()).is_some_and(|made| made + CUT_SHORT < now);
+        let done = entry.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
+            && match fs::read_to_string(entry.path().join("result.log")) {
+                Ok(result) => result == INSTALLED || result == ALREADY_INSTALLED || nothing_in(&backup),
+                Err(_) => old && !backup.exists(),
+            };
         if done {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -434,6 +450,14 @@ mod tests {
         fs::remove_dir_all(undone.join("backup/engine")).unwrap();
         fs::create_dir_all(undone.join("new/engine")).unwrap();
         let running = stage(".aod-update-103-4", None);
+        // the launcher was closed, or the power went, while the package was on its way
+        let cut = |made: &str| {
+            let dir = dest.join(format!(".aod-update-{made}-5"));
+            fs::create_dir_all(dir.join("new/engine")).unwrap();
+            fs::write(dir.join("package.zip"), "half").unwrap();
+            dir
+        };
+        let (left, downloading) = (cut("1700000000"), cut(&crate::paths::stamp()));
         let player = stage("saves", Some(INSTALLED));
         fs::write(dest.join(".aod-update.lock"), "").unwrap();
         remove_finished_stages(&dest);
@@ -441,6 +465,7 @@ mod tests {
         assert!(!undone.exists(), "nothing of the version before is missing");
         assert!(failed.join("backup/engine/bundle.json").is_file(), "a failed update keeps its backup");
         assert!(running.join("backup").is_dir(), "an update still at work is left alone");
+        assert!(!left.exists() && downloading.join("package.zip").is_file(), "a download cut short, and one that goes on");
         assert!(player.join("result.log").is_file() && dest.join(".aod-update.lock").is_file());
         fs::remove_dir_all(dest).unwrap();
     }
@@ -501,8 +526,9 @@ mod tests {
         zip.start_file("AgeOfDecomp-v1.0.0-Windows-x64/game/hwaoi.ini", SimpleFileOptions::default()).unwrap();
         zip.write_all(b"player settings").unwrap();
         zip.finish().unwrap();
-        assert!(extract(&path, &root.join("new"), "v1.0.0").is_err());
+        assert!(extract(&path, &root.join("new"), "v1.0.0", &AtomicBool::new(false)).is_err());
         assert!(!root.join("new/game/hwaoi.ini").exists());
+        assert_eq!(extract(&path, &root.join("new"), "v1.0.0", &AtomicBool::new(true)).unwrap_err(), CANCELLED, "the window was closed");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -514,8 +540,8 @@ mod tests {
         let asset = release.assets.iter().find(|a| a.name == asset_name(&release.tag_name)).unwrap();
         let root = std::env::temp_dir().join(format!("aod-live-update-test-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        download(&client, asset, &root.join("package.zip"), |_| {}).unwrap();
-        extract(&root.join("package.zip"), &root.join("new"), &release.tag_name).unwrap();
+        download(&client, asset, &root.join("package.zip"), |_| true).unwrap();
+        extract(&root.join("package.zip"), &root.join("new"), &release.tag_name, &AtomicBool::new(false)).unwrap();
         assert!(root.join("new/engine/source/runtime/ui/menu.cpp").is_file());
         let info: serde_json::Value = serde_json::from_slice(&fs::read(root.join("new/build-info.json")).unwrap()).unwrap();
         assert_eq!(info["dirty"], false);

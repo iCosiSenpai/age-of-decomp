@@ -104,7 +104,6 @@ pub struct PadState {
     pub buttons: HashMap<&'static str, bool>,
     pub axes: HashMap<&'static str, f32>,
     pub gyro: Option<[f32; 3]>,
-    pub accel: Option<[f32; 3]>,
 }
 
 const BUTTONS: [(&str, c_int); 20] = [
@@ -508,14 +507,9 @@ fn read_state(api: &Api, o: &Open) -> PadState {
     unsafe {
         let buttons = BUTTONS.iter().map(|(n, i)| (*n, (api.SDL_GetGamepadButton)(h, *i))).collect();
         let axes = AXES.iter().map(|(n, i)| (*n, (api.SDL_GetGamepadAxis)(h, *i) as f32 / 32767.0)).collect();
-        let sensor = |t: c_int, has: bool| {
-            if !has {
-                return None;
-            }
-            let mut v = [0f32; 3];
-            (api.SDL_GetGamepadSensorData)(h, t, v.as_mut_ptr(), 3).then_some(v)
-        };
-        PadState { buttons, axes, gyro: sensor(SENSOR_GYRO, o.info.has_gyro), accel: sensor(SENSOR_ACCEL, o.info.has_accel) }
+        let mut v = [0f32; 3];
+        let gyro = (o.info.has_gyro && (api.SDL_GetGamepadSensorData)(h, SENSOR_GYRO, v.as_mut_ptr(), 3)).then_some(v);
+        PadState { buttons, axes, gyro }
     }
 }
 

@@ -1423,6 +1423,7 @@ static int64_t host_read_at(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         mem_thaw((uintptr_t)buf, n);
         got = plat_file_pread(f, buf, n, off);
     }
+    if (got > 0) nvn_guest_written((uintptr_t)buf, (uint64_t)got);   // as in romfs.c read_at
     return got < 0 ? -1 : got;
 }
 

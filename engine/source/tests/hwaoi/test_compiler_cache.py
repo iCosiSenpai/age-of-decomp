@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -344,6 +345,33 @@ class CompilerCacheTests(unittest.TestCase):
             self.assertEqual(sum("file-hashes.json" in line for line in log.splitlines()), 1, log)
             reason.append("Compiling the game failed (exit 1): a.c:3:5: error: synthetic")
             self.assertEqual(game.main(), (2, f"ERROR: {reason[0]}\n"))
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to replace a file another program has open")
+    def test_a_file_held_for_a_moment_does_not_end_the_setup(self):
+        # A virus scanner or a sync program has the file open when it is replaced: the setup ended at once
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); bundle, out = root / "bundle", root / "out"
+            sha = self.put(bundle, "source/a.c", b"new"); self.put(out, "a.c", b"old"); self.put(out, "gone.c")
+            record = out / "state.json"; backend.save(record, {"n": 1})
+            folder = out / "work/stage"; self.put(folder, "a", b"cut short")
+            def held(path, fn, *args):
+                f = path.open("rb"); threading.Timer(0.3, f.close).start()
+                began = time.monotonic(); fn(*args)
+                self.assertGreater(time.monotonic() - began, 0.2, path.name)   # it was refused first
+            held(record, backend.save, record, {"n": 2})
+            self.assertEqual(cache.read_record(record), {"n": 2})
+            move = lambda p: Path(p).relative_to("source")
+            held(out / "a.c", cache.synchronize, bundle, out, {"source/a.c": sha}, move, Path("work/backups/compiler-1"))
+            self.assertEqual((out / "a.c").read_bytes(), b"new")
+            held(out / "gone.c", cache.synchronize, bundle, out, {"source/a.c": sha}, move, Path("work/backups/compiler-2"),
+                 {"source/gone.c": ""})
+            self.assertFalse((out / "gone.c").exists())
+            held(folder / "a", cache.quarantine, out, folder)
+            self.assertFalse(folder.exists())
+            # One that stays held ends it with the system's own reason
+            with record.open("rb"), patch.object(cache, "HELD_S", 0.3), self.assertRaises(PermissionError):
+                backend.save(record, {"n": 3})
+            self.assertEqual((cache.read_record(record), list(out.glob(".*.part"))), ({"n": 2}, []))
 
     def test_a_full_disk_refuses_the_hash_record_and_the_line_about_it(self):
         full = OSError(28, "No space left on device")

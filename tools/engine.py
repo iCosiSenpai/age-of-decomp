@@ -166,6 +166,12 @@ LINUX_LICENSES = ("llvm-LICENSE.txt", "glibc-copyright.txt", "linux-libc-dev-cop
                   "SDL3-LICENSE.txt", "opus-copyright.txt", "libvpx-copyright.txt", "libvpx-PATENTS.txt",
                   "vulkan-loader-copyright.txt", "vulkan-headers-LICENSE.txt", "vma-LICENSE.txt", "zstd-LICENSE.txt",
                   "ninja-LICENSE.txt", "python-LICENSE.txt")
+# What both bundles hold of .NET, which the shader translator brings with it (translator_licenses; on Windows the Bluetooth
+# helper too)
+DOTNET_LICENSES = ("dotnet-LICENSE.TXT", "dotnet-THIRD-PARTY-NOTICES.TXT")
+# The translator's NuGet packages that carry no licence text: each one's own, from its repository at the tag or commit its
+# package names, in packaging/licenses/nuget/<name>.txt. Another version stops the stage: look at its licence first.
+NUGET_TEXTS = {"Humanizer": "3.0.10", "MsgPack.Cli": "1.0.1", "Microsoft.IO.RecyclableMemoryStream": "3.0.1"}
 # Developer tools the Linux steps run (the player's PC needs none of them)
 LINUX_DEV_TOOLS = {"dotnet": "translator (.NET 10 SDK)", "git": "translator"}
 
@@ -978,8 +984,18 @@ def translator_stale() -> str:
 
 # ── staging the portable bundle ──────────────────────────────────────────────────────────────────────────────────────
 
-# The engine folders whose files make the game: the staged bundle's revision is taken over these alone.
+# The engine folders a bundle carries of engine/source.
 ENGINE_PARTS = ("compiler", "config", "recomp", "runtime", "tools")
+# What makes the game, over which the bundle's revision is taken: compiler/, config/, recomp/ and runtime/, and of tools/
+# what a setup runs and what the shader translator is built with. The others are a developer's (a test follows the
+# imports of what a setup runs).
+SETUP_TOOLS = ("hwaoi.py", "hwaoi_aoc.py", "hwaoi_icon.py", "hwaoi_romfs.py", "hwrecomp/", "hostmem.py", "build_game.py",
+               "build_shaders.py", "check_content.py", "romfs_index.py", "build_xlate.py", "build_xlate_hwaoi.py", "xlate/")
+# And the compiler and the libraries it is built from or that go beside it, by their pins: our own build of SDL has
+# other bytes each time. Not Python, Ninja, and AMD's and NVIDIA's files, which the launcher takes from the bundle.
+GAME_PINS = (("llvm-mingw", "sdl3-devel", "sdl3-src", "libusb", "opus", "libvpx", "vulkan-headers", "vulkan-loader", "vma",
+              "zstd", "zlib") if WIN else
+             ("llvm-linux", "sniper-sdk", "sdl3-src", "zstd-src", "vulkan-headers-src", "vma-header"))
 
 
 # Engine sources a player's PC never reads: the Ryujinx sources the shader translator is built from on the developer's
@@ -1000,6 +1016,31 @@ def stage_ryujinx_license() -> None:
     shutil.copy2(src, STAGE / "licenses" / "ryujinx-LICENSE.txt")
 
 
+def translator_licenses() -> None:
+    """The licence texts of .NET and of every NuGet package in the translator's folder, which its deps.json names, into
+    the bundle's licenses/: from the package itself, else the text kept here (NUGET_TEXTS)."""
+    listed = json.loads((XLATE_OUT / "totk_xlate.deps.json").read_text(encoding="utf-8"))["libraries"]
+    out = STAGE / "licenses"
+    out.mkdir(parents=True, exist_ok=True)
+    for key, info in sorted(listed.items()):
+        if info.get("type") not in ("package", "runtimepack"):
+            continue
+        name, version = key.removeprefix("runtimepack.").rsplit("/", 1)
+        own = next((n for n in NUGET_TEXTS if name == n or name.startswith(n + ".")), None)   # Humanizer.Core.it
+        package = TC / "NuGet" / "packages" / name.lower() / version
+        texts = {p.name: p for p in package.rglob("*") if p.is_file() and
+                 p.name.lower().startswith(("license", "licence", "copying", "notice", "third-party-notices"))}
+        if texts:
+            label = "dotnet" if info["type"] == "runtimepack" else name
+            for p in texts.values():
+                shutil.copy2(p, out / f"{label}-{p.name}{'' if p.suffix.lower() in ('.txt', '.md') else '.txt'}")
+        elif own and NUGET_TEXTS[own] == version:
+            shutil.copy2(ROOT / "packaging" / "licenses" / "nuget" / f"{own}.txt", out / f"{own}-LICENSE.txt")
+        else:
+            die(f"the translator ships {name} {version} and no licence text for it was found in {package}: put it into "
+                "packaging/licenses/nuget and its version into NUGET_TEXTS")
+
+
 def source_files():
     """The engine files a bundle carries: what git tracks under engine/source (so nothing ignored or left over from
     a build gets in), paths relative to it. Not its tests and docs: the setup copies the bundle's sources into every
@@ -1015,14 +1056,19 @@ def source_files():
 
 
 def engine_revision(files: dict[str, str]) -> str:
-    """One id for the engine a bundle carries: the staged files of compiler/, config/, recomp/, runtime/ and tools/
-    with their hashes. Tests, notices and VERSION stay out, so a release that changes only those does not tell
-    players that the engine changed (the launcher offers a rebuild when this id is not the build's)."""
+    """One id for the engine a bundle carries: the staged files that make the game with their hashes (SETUP_TOOLS says
+    which of tools/), and the pins of its compiler and libraries (GAME_PINS). Tests, notices, VERSION and a developer's
+    scripts stay out, so a release that changes only those does not tell players that the engine changed (the launcher
+    offers a rebuild when this id is not the build's)."""
     h = hashlib.sha256()
     for path in sorted(files):
-        parts = path.split("/")
-        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS:
+        parts = path.split("/", 2)
+        if parts[0] == "source" and len(parts) > 2 and parts[1] in ENGINE_PARTS and (
+                parts[1] != "tools" or parts[2] in SETUP_TOOLS or
+                parts[2].startswith(tuple(t for t in SETUP_TOOLS if t.endswith("/")))):
             h.update(f"{path}\t{files[path]}\n".encode("utf-8"))
+    for name in GAME_PINS:
+        h.update(f"pin {name}\t{PINS[name][1]}\n".encode("utf-8"))
     return h.hexdigest()[:40]
 
 
@@ -1124,6 +1170,7 @@ def cmd_stage(args) -> None:
         shutil.copy2(TC / "bin" / "zlib1.dll", STAGE / "bin" / "zlib1.dll")
         copy_tree(TC / "licenses", STAGE / "licenses")
         stage_ryujinx_license()
+        translator_licenses()
         nintendo = STAGE / "nintendo"
         dotnet = TC / "DotNet/dotnet.exe"
         run([dotnet, "publish", ROOT / "apps/nintendo-bridge/AgeOfDecomp.Nintendo.csproj", "-c", "Release",
@@ -1162,8 +1209,8 @@ def cmd_stage(args) -> None:
         for pin, name in FSR_DLLS.items():
             shutil.copy2(fetch(pin), fsr / name)
         shutil.copy2(fetch("fsr-license"), STAGE / "licenses" / "FidelityFX-SDK-license.md")
-        missing = [name for name in (*WINDOWS_LICENSES, "dotnet-LICENSE.TXT", "dotnet-THIRD-PARTY-NOTICES.TXT",
-                                     "streamline-LICENSE.txt", "FidelityFX-SDK-license.md")
+        missing = [name for name in (*WINDOWS_LICENSES, *DOTNET_LICENSES, "streamline-LICENSE.txt",
+                                     "FidelityFX-SDK-license.md")
                    if not (STAGE / "licenses" / name).is_file()]
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
@@ -1174,7 +1221,8 @@ def cmd_stage(args) -> None:
         shutil.copy2(TC / "bin" / "ninja", STAGE / "bin" / "ninja")
         copy_tree(TC / "licenses", STAGE / "licenses")
         stage_ryujinx_license()
-        missing = [name for name in LINUX_LICENSES if not (STAGE / "licenses" / name).is_file()]
+        translator_licenses()
+        missing = [name for name in (*LINUX_LICENSES, *DOTNET_LICENSES) if not (STAGE / "licenses" / name).is_file()]
         if missing:
             die(f"the bundle would ship without {', '.join(missing)}: run `toolchain` again")
     stage_runtime_lib()

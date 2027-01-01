@@ -126,6 +126,8 @@ pub struct Launched {
     /// The settings this game was started with: it reads them only then.
     pub settings: BTreeMap<String, String>,
     window: Arc<GameWindow>,
+    /// Which version and engine made this game.
+    pub built: config::Built,
 }
 
 /// What the thread that waits for the game's window (`watch_window`) and the one that waits for its end tell each other.
@@ -180,12 +182,14 @@ impl Launched {
         };
         self.window.ended.store(true, Ordering::SeqCst);
         let line = format!(
-            "[launcher] Age of Decomp {}: the game ended with code {} after {} s{}{}\n",
+            "[launcher] Age of Decomp {}: the game ended with code {} after {} s{}{}{}\n",
             crate::VERSION,
             code.map_or_else(|| "unknown".into(), code_text),
             self.started.elapsed().as_secs(),
             if self.window.opened.load(Ordering::SeqCst) { "" } else { ", before its window opened" },
             if stopping { ", stopped by the player" } else { "" },
+            // Said again here: the end of a log is what a player copies into a report (GitHub #201).
+            if self.built.older() { format!("; the game was built by {} and not rebuilt since", self.built.by()) } else { String::new() },
         );
         let _ = std::fs::OpenOptions::new().append(true).open(&self.log)
             .and_then(|mut log| std::io::Write::write_all(&mut log, line.as_bytes()));
@@ -311,6 +315,10 @@ fn gpu_env(settings: &std::collections::BTreeMap<String, String>, older_game: bo
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| ("HWAOI_GPU_NAME", stem.to_string()))
 }
 
+fn begin_log(mut log: &std::fs::File, built: &config::Built) {
+    let _ = std::io::Write::write_all(&mut log, format!("[launcher] {}\n", built.line()).as_bytes());
+}
+
 /// Starts the game. The caller waits for its end and starts it again when the in-game menu's Restart asks for it.
 pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&crate::nintendo::Handoff>,
               copy: Option<&Path>, dlss: Option<&Path>) -> Result<Launched, LaunchError> {
@@ -345,6 +353,9 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     paths::prune_logs(&logs, "game", paths::LOGS_KEPT - 1);
     let (log_path, log) = paths::new_log(&logs, "game").map_err(|e| LaunchError::Other(e.to_string()))?;
     let log2 = log.try_clone().map_err(|e| LaunchError::Other(e.to_string()))?;
+    // The log's first line; the game writes on after it, through the same file.
+    let built = config::Built::of(&output, paths.engine.as_deref());
+    begin_log(&log, &built);
 
     let mut cmd = Command::new(&exe);
     paths::pc_env(&mut cmd).arg("--play-experimental").current_dir(&bin);
@@ -374,8 +385,8 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
         ("HWAOI_CORE_STALL_DIAG", "0".into()),
         ("DKB_SHADER_FAILURE_DUMP", p(&output.join("work").join("reports").join("shader-failures"))),
         ("HWAOI_PIPE_SYNC", "0".into()),
-        ("HWAOI_PIPE_SKIP", "strict".into()),
-        // PIPE_PREBUILD is not set here: the runtime's default is on, and "Prepare shaders early" in hwaoi.ini decides.
+        // PIPE_PREBUILD and PIPE_SKIP are not set here: that would lock their rows in the game's menu. The runtime has the
+        // defaults (on; strict, which a game built before 0.4.10 sets by itself), and hwaoi.ini decides.
     ];
     if cfg!(windows) {
         env.push(("HWAOI_ZLIB_DLL", p(&bin.join("zlib1.dll"))));
@@ -394,9 +405,8 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     if bigpicture {
         env.push(("HWAOI_FULLSCREEN", "1".into()));
     }
-    let older_game = crate::config::game_state(cfg, paths).engine_changed;
     let settings = crate::settings::read(cfg, paths);
-    env.extend(gpu_env(&settings, older_game, crate::system::gpus));
+    env.extend(gpu_env(&settings, built.older(), crate::system::gpus));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -437,7 +447,7 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     watch_window(child.id(), &exe, window.clone());
     #[cfg(not(windows))]
     watch_window(&log_path, window.clone());
-    Ok(Launched { child, log: log_path, started: Instant::now(), settings, window })
+    Ok(Launched { child, log: log_path, started: Instant::now(), settings, window, built })
 }
 
 /// The game opens its window behind the others without taking focus, and reads no controller until that window is in
@@ -594,7 +604,7 @@ mod tests {
     fn the_game_is_told_which_card_a_number_is_here() {
         let cards = || {
             ["Intel(R) Graphics", "RTX 5070 Ti"].into_iter().zip(0..).map(|(name, index)| crate::system::Gpu {
-                index, name: name.into(), label: name.into(), vendor: String::new(), vram_gb: 0.0, discrete: false,
+                index, name: name.into(), label: name.into(), vendor: String::new(),
                 rank: 1, missing: None,
             }).collect()
         };
@@ -608,13 +618,17 @@ mod tests {
         assert_eq!(of("fov", "100", true), None);
     }
 
+    fn built(version: &str, newer: Option<&str>) -> config::Built {
+        config::Built { version: Some(version.into()), engine: Some("1a2b3c4d".into()), newer: newer.map(str::to_string) }
+    }
+
     /// A program in the game's place, with a log of its own.
     fn started(name: &str, script: &str) -> Launched {
         let log = std::env::temp_dir().join(format!("aod-game-{name}-{}.log", std::process::id()));
         std::fs::write(&log, "[host] boot\n").unwrap();
         let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
         let child = cmd.args([if cfg!(windows) { "/C" } else { "-c" }, script]).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
-        Launched { child: child.unwrap(), log, started: Instant::now(), settings: BTreeMap::new(), window: Arc::default() }
+        Launched { child: child.unwrap(), log, started: Instant::now(), settings: BTreeMap::new(), window: Arc::default(), built: built("0.4.9", None) }
     }
 
     #[test]
@@ -653,6 +667,24 @@ mod tests {
         let line = log.strip_prefix("[host] boot\n").unwrap();
         assert!(line.starts_with(&format!("[launcher] Age of Decomp {}: the game ended with code 71 after ", crate::VERSION)), "{line}");
         assert!(line.ends_with(" s, before its window opened\n"), "{line}");
+        std::fs::remove_file(&l.log).unwrap();
+    }
+
+    /// GitHub #201: launcher 0.4.9, a game built before 0.4.0, and nothing in the log said so.
+    #[test]
+    fn the_games_log_says_which_version_built_it() {
+        let mut l = started("older", "exit 0");
+        l.built = built("0.3.9", Some("5e6f7a8b"));
+        let log = std::fs::File::create(&l.log).unwrap();
+        begin_log(&log, &l.built);
+        let mut game = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        game.args([if cfg!(windows) { "/C" } else { "-c" }, "echo the game"]).stdout(Stdio::from(log)).status().unwrap();
+        l.wait(&AtomicBool::new(false), || {});
+        let log = std::fs::read_to_string(&l.log).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines[..2], [format!("[launcher] Age of Decomp {} starts a game built by 0.3.9 (engine 1a2b3c4d), not by its own engine \
+                                          (5e6f7a8b): rebuild the game to get what has changed since", crate::VERSION).as_str(), "the game"]);
+        assert!(lines[2].ends_with("; the game was built by 0.3.9 (engine 1a2b3c4d) and not rebuilt since"), "{log}");
         std::fs::remove_file(&l.log).unwrap();
     }
 

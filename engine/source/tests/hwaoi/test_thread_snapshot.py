@@ -4,13 +4,18 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # aod_toolchain: where the compiler is
+import aod_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("hwaoi_threads", ROOT / "tools/hwaoi_threads.py")
 SNAP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SNAP)
+# The tool itself looks at upstream's place only, where CI has neither
+SNAP.COMPILER, SNAP.SYMBOLIZER = aod_toolchain.CLANG, aod_toolchain.CLANG.with_name("llvm-addr2line.exe")
 
 
 @unittest.skipUnless(os.name == "nt" and SNAP.COMPILER.is_file(), "Existing Windows Clang required")

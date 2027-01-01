@@ -27,6 +27,10 @@ impl Paths {
         Paths { engine: find_engine(&exe_dir), exe_dir, data }
     }
 
+    /// The launcher's data is beside the program (`portable.txt`): the two move together.
+    pub fn portable(&self) -> bool {
+        self.data == self.exe_dir.join("data")
+    }
     pub fn config_file(&self) -> PathBuf {
         self.data.join("launcher.json")
     }
@@ -164,6 +168,24 @@ pub fn game_mods_dir(output: &Path) -> PathBuf {
     output.join("mods")
 }
 
+/// Writes a file whole or not at all: under a name of this process's and this call's own first (the window, aod-cli and
+/// RecompLauncher can each write the same one, and two commands of the window at once), on the disk before it takes the
+/// place of the one before. A power cut between the two left a file of zeros, which for the settings are no settings.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{}.part", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let part = path.with_file_name(name);
+    std::fs::File::create(&part).and_then(|mut file| file.write_all(bytes).and_then(|_| file.sync_all()))
+        .and_then(|_| std::fs::rename(&part, path)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+}
+
 /// A local timestamp-free, sortable stamp for file names (seconds since the Unix epoch).
 pub fn stamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -244,6 +266,22 @@ mod tests {
         assert!(dir.join("launch-6.log").is_file() && !dir.join("launch-5.log").exists());
         assert_eq!(prune_logs(&dir.join("missing"), "game", 0), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_stays_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("aod-write-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("data").join("launcher.json");
+        write_whole(&file, b"one").unwrap();
+        write_whole(&file, b"two").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        let taken = dir.join("data").join("a folder");
+        std::fs::create_dir_all(taken.join("full")).unwrap();
+        assert!(write_whole(&taken, b"three").is_err());
+        assert!(taken.join("full").is_dir());
+        assert_eq!(std::fs::read_dir(dir.join("data")).unwrap().count(), 2, "nothing half written stays");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -358,7 +358,9 @@ int vk_ffx_dispatch(void *ctx, VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     u.commandList = (void *)cb;
     u.color = resource(&d->color, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
-    u.depth = resource(&d->depth, FFX_API_RESOURCE_USAGE_DEPTHTARGET, FFX_IN_STATE);
+    // The depth is a colour copy (R32_SFLOAT). Declared as a depth target, AMD's code makes a D32 view of it, which Vulkan
+    // does not allow: a card that keeps colour and depth differently in memory may read anything there (GitHub #199?).
+    u.depth = resource(&d->depth, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.motionVectors = resource(&d->mv, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.reactive = resource(&d->reactive, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);
     u.transparencyAndComposition = resource(&d->composition, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_IN_STATE);

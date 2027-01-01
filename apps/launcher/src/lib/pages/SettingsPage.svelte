@@ -75,6 +75,10 @@
     <div class="note"><Icon name="info" size={18} /> {tr('What you change here waits for the next start of the game. The menu in the game (Esc) changes most settings at once.')}</div>
   {/if}
 
+  {#if rows.some((s) => app.unknown(s.key))}
+    <div class="note"><Icon name="info" size={18} /> {tr('Your game was built by an earlier version. The settings marked “rebuild” work once you rebuild it in Setup.')}</div>
+  {/if}
+
   <div class="card list">
     {#each rows as s (s.key)}
       <SettingRow {s} />
@@ -182,6 +186,9 @@
     border-radius: var(--radius-m);
     background: var(--focus-soft);
     color: var(--text);
+  }
+  .note :global(svg) {
+    flex: none;
   }
   .more {
     align-self: flex-start;

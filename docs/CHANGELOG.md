@@ -9,6 +9,14 @@ logs to find and fix problems: please report what you see, with the newest `game
 
 ## 0.4.10 (unreleased)
 
+**Please rebuild the game after this update** (*Rebuild the game* on the Play page; your saves and settings stay): most of it
+is in the game itself.
+
+### Play
+- At 90 and 120 FPS, characters who walk a way the game gives them no longer stop and start. In a third of the pictures at 90
+  FPS, and in half of them at 120, the game worked out a step of no length for them. Thanks to wd3dmlys (#200), who saw that
+  people move in jerks above 60 FPS while the enemies don't.
+
 ### Speed
 - Crowded battles ask less of the processor. The game gives each texture a new number at nearly every draw, up to 3,000
   times in a frame, and Age of Decomp took each of them for a new texture and looked everything about it up again. Now it
@@ -18,11 +26,66 @@ logs to find and fix problems: please report what you see, with the newest `game
   the log). Thanks to RArasyah (#154), to a player on RecompLauncher (2026-12-27) and to Chobie on Discord, whose reports
   and logs showed where the time went.
 
+- Fewer single long frames when the processor is busy, on Windows above all. While the game moved one of its threads aside,
+  all the others could stand still, for up to a tenth of a second in a test here; now it is a few thousandths. An important
+  thread also no longer waits for an unrelated one. The log says what a slow frame was spent on.
+- Linux PCs with more than 64 processor threads: the game is no longer held to the first 64.
+
 ### Picture
 - With *Draw on a second thread* on (in the game's menu "GPU frame prep on its own thread"; off by default), some frames
   were drawn with data the game had already written for the next one, and what they drew flickered: up to 5 of 300 frames
   in the last battle here, up to 12 in another one. Thanks to ApArtGirlBrock (#195), whose log of the flickering red glow
-  in the last battle had the option on. I have no Radeon to see whether that was all of it.
+  in the last battle had the option on. The glow also flickers with it off, so the cause there is another one, and I'm
+  still looking for it.
+- AMD FSR: characters who stand still flicker less, at the edges of shadows above all. In a test here it was three times as
+  much as it should be. FSR also gets its depth picture described as what it is now: before, a Radeon card could read it
+  wrongly. Thanks to Ronitah100 (#199), who saw the shadows flicker on an RX 7600 XT and marked where. I have no Radeon to
+  see whether that was all of it.
+- Three mistakes that could show an old picture in the place of a new one, or a scrambled one, after hours of play. Thanks
+  to wd3dmlys (#200), who saw wrong portraits after two to three hours. I couldn't make that happen here, so I can't say
+  for sure that it was this.
+
+### Sound
+- Linux with PipeWire: the sound no longer has holes. The game has 20 ms of sound ready and fills every buffer it gets back
+  at once. PipeWire takes more than that in one go, so the game got several back together and filled what it had no sound
+  for with silence: about 900 holes a minute in a test here, and none now. Longer buffers made it worse, and 0.4.9's fix
+  could not help. On Windows it makes the sound steadier when the processor is busy. The log now counts such holes. Thanks
+  to Ssk372 (#193), who measured exactly when it happens, tested 0.4.9 and wrote that it still stuttered. I have no Linux
+  PC with a headset to hear it.
+
+### In-game menu
+- The buttons that confirm, go back and open the menu can no longer be left without a button on the controller. One press
+  of X on the wrong line was enough, and with only a controller there was no way back.
+- A colour profile chosen in the launcher shows its real values in the menu, and changing one value keeps the others.
+- The menu works again after you close it while it waits for a button to assign.
+- The game's language: every language the launcher has, English (UK) and Français (Canada) among them.
+- When AMD FSR can't be downloaded the menu says so, and choosing it again tries once more.
+- *Graphics pipeline library* can go back to Automatic, and *Draws skipped while a pipeline builds* can be changed.
+
+### Launcher
+- The game's log begins with the version that built the game, and settings that your built game doesn't know yet are marked
+  "rebuild". When your game was built by an older version, *Rebuild the game* is the first button on the Play page, with
+  *Play* beside it, and goes straight there. Thanks to n8vchr28zb-ops (#201), whose log came from launcher 0.4.9 and a game
+  built before 0.4.0, which nothing had said.
+- With a controller: the selected control stays visible after you used the mouse, up and down no longer skip *Fullscreen*,
+  *Mute in the background* and *Motion controls*, and LB and RB stay on the page they open.
+- *Portable*: the game is found again after you move or rename Age of Decomp's folder, or when the drive gets another
+  letter.
+- The setup says at once when a folder is not empty, and the game you already have stays in the launcher.
+- The launcher no longer forgets your game when its settings file was locked or damaged, or when it was open twice.
+- *Restore defaults* in Controls also restores the buttons you changed.
+- Closing the launcher during an update no longer leaves the download behind.
+
+### Setup
+- If the PC lost its power or froze right after a setup, the game could stay broken although every later setup called it
+  finished. The next setup now finds that and repairs it.
+- A DLC file that went missing or was damaged comes back when you run the setup again. Before, the game asked you to
+  install the DLC again, and the setup did nothing.
+- When your game file and a separate DLC file hold the same DLC, the newest version is used, and it is no longer copied
+  again at every setup.
+- An antivirus or sync program that holds a file for a moment is less likely to stop the setup.
+- The Linux version has the licence texts of .NET and of seven libraries that were missing, and both versions have those of
+  three libraries of the shader translator.
 
 ## 0.4.9 (2026-12-31)
 

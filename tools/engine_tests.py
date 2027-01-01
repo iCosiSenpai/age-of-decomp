@@ -9,13 +9,14 @@ Each test file runs as its own process from engine/source, with engine/source on
 engine/source/tests/hwaoi/aod_toolchain.py: on a PC without upstream's F: tools, `py tools/engine.py toolchain` gives
 them, and its Python (.cache/toolchain/windows/python/python.exe) has the engine's packages the tests import
 (tools/requirements-engine.txt); elsewhere this Python needs them. On Linux the tests use the system's clang.
-The exit code is 1 when a test failed, else 0. A file whose every test skipped is counted as skipped, with its reason, and one that skipped more subtests than it
-ran tests as partly run.
+The exit code is 1 when a test failed, else 0. A file whose every test skipped is counted as skipped, and one that
+skipped more subtests than it ran tests as partly run; every reason for a skip is named, a passed file's too.
 CI runs it on Windows and Linux (.github/workflows/ci.yml). Python 3.12+ stdlib only.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
 import os
 import re
@@ -72,7 +73,8 @@ def run(path: Path) -> dict:
         out, code = out + f"\ntimed out after {TIMEOUT} s", -1
     ran = re.findall(r"^Ran (\d+) tests?", out, re.M)
     skipped = re.findall(r"skipped=(\d+)", out)
-    reasons = sorted(set(re.findall(r"skipped '([^']*)'", out)))
+    # unittest writes a reason as Python does a string: in double quotes when it has an apostrophe
+    reasons = sorted({ast.literal_eval(r) for r in re.findall(r"""skipped ('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")""", out)})
     n, s = (int(ran[-1]) if ran else None), (int(skipped[-1]) if skipped else 0)
     if code != 0:
         state = "failed"
@@ -84,6 +86,14 @@ def run(path: Path) -> dict:
         state = "passed"
     return {"name": path.name, "state": state, "tests": n, "skipped": s, "reasons": reasons, "output": out,
             "seconds": time.time() - started}
+
+
+def summary(r: dict) -> str:
+    """A file's line: what it did, and why it left tests out."""
+    line = f"{r['state']:7} {r['name']} ({r['seconds']:.0f} s"
+    if r["tests"] is not None:
+        line += f", {r['tests']} tests, {r['skipped']} skipped"
+    return line + ")" + (": " + ("; ".join(r["reasons"]) or "no reason given") if r["skipped"] else "")
 
 
 def main() -> int:
@@ -105,13 +115,7 @@ def main() -> int:
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(run, files))
     for r in results:
-        line = f"{r['state']:7} {r['name']} ({r['seconds']:.0f} s"
-        if r["tests"] is not None:
-            line += f", {r['tests']} tests, {r['skipped']} skipped"
-        line += ")"
-        if r["state"] in ("skipped", "partly") and r["reasons"]:
-            line += ": " + "; ".join(r["reasons"])
-        print(line)
+        print(summary(r))
         if r["state"] == "failed" or args.verbose:
             print("    " + "\n    ".join(r["output"].strip().splitlines()[-60:]))
     count = {k: sum(1 for r in results if r["state"] == k) for k in ("passed", "partly", "skipped", "failed")}

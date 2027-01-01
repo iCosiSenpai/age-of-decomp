@@ -17,7 +17,11 @@
         <p>{tr('The compiler will restart when the update is ready.')}</p>
       {:else if info?.newer}
         <strong>{tr('Age of Decomp {version} is available', { version: info.latest ?? '' })}</strong>
-        <p>{info.available ? tr('Update the compiler and engine bundle. Your game, settings and saves are kept.') : tr('Download it from GitHub and use it in place of this one. Your game, settings and saves are kept.')}</p>
+        <p>{info.available
+          ? tr('Update the compiler and engine bundle. Your game, settings and saves are kept. If the engine is new too, the Play page offers to rebuild the game.')
+          : app.launcher?.portable
+            ? tr('Download it from GitHub and use it in place of this one. Portable is on: first copy the folder “data” and the file “portable.txt” from here into the new one. Your settings are in there, and maybe your game and saves.')
+            : tr('Download it from GitHub and use it in place of this one. Your game, settings and saves are kept.')}</p>
       {:else if recomplauncher}
         <strong>{tr('Compiler updates')}</strong>
         <p>{tr('RecompLauncher installs the updates of Age of Decomp.')}</p>

@@ -112,17 +112,18 @@ static void drop_parts(const char *dir) {
 
 // Two threads of a start need the files, the one that makes the device (vk_ffx.c) and the one that sizes the picture
 // (resolution.c): one of them downloads, and the other takes its answer. Before, both wrote one .part file, and the one
-// that failed left FSR off for the run with the scene already drawn small for it.
+// that failed left FSR off for the run with the scene already drawn small for it. again: also after one that failed (the menu).
 static int fetch(void);
-int vk_ffx_fetch_blocking(void) {
+static int fetch_once(int again) {
     static SRWLOCK lock = SRWLOCK_INIT;
     static int failed;
     AcquireSRWLockExclusive(&lock);
-    int ok = !failed && fetch();
+    int ok = (again || !failed) && fetch();
     failed = !ok;
     ReleaseSRWLockExclusive(&lock);
     return ok;
 }
+int vk_ffx_fetch_blocking(void) { return fetch_once(0); }
 
 static int fetch(void) {
     char exe[PLAT_PATH_MAX];
@@ -142,11 +143,14 @@ static int fetch(void) {
 
 static void fetch_thread(void *arg) {
     (void)arg;
-    vk_ffx_fetch_blocking();
+    fetch_once(1);
 }
 
 void vk_ffx_fetch_async(void) {
-    if (InterlockedCompareExchange(&g_state, VK_FFX_FETCH_RUNNING, VK_FFX_FETCH_IDLE) != VK_FFX_FETCH_IDLE) return;
+    // Again after a download that failed: the player chose FSR once more.
+    LONG was = g_state;
+    if (was != VK_FFX_FETCH_IDLE && was != VK_FFX_FETCH_FAILED) return;
+    if (InterlockedCompareExchange(&g_state, VK_FFX_FETCH_RUNNING, was) != was) return;
     if (!plat_thread_spawn(fetch_thread, NULL, "ffx-fetch", 0)) InterlockedExchange(&g_state, VK_FFX_FETCH_FAILED);
 }
 

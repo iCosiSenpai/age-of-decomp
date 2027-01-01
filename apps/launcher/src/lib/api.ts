@@ -88,7 +88,7 @@ export const api = {
   play: () => invoke<void>('play'),
   stopGame: () => invoke<void>('stop_game'),
   onGame: (cb: (play: PlayState) => void) => listen<PlayState>('game', cb),
-  openFolder: (kind: 'game' | 'saves' | 'logs' | 'mods' | 'data' | 'engine' | 'kept') => invoke<void>('open_folder', { kind }),
+  openFolder: (kind: 'game' | 'saves' | 'logs' | 'mods' | 'data' | 'kept') => invoke<void>('open_folder', { kind }),
   licenses: () => invoke<string>('licenses'),
   dlssStatus: () => invoke<DlssStatus>('dlss_status'),
   dlssDownload: (kind: NvidiaFile = 'dlss') => invoke<DlssStatus>('dlss_download', { kind }),

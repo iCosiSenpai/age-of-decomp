@@ -79,7 +79,8 @@
     cursor: pointer;
   }
   .link:hover,
-  .link:focus-visible {
+  .link:focus-visible,
+  :global([data-nav='pad']) .link:focus {
     border-color: var(--focus);
     background: var(--focus-soft);
   }

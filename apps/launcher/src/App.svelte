@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { isTauri } from './lib/api';
   import { said, tr } from './lib/i18n.svelte';
-  import { installKeyboardNav, installWebGamepadNav, moveFocus, Repeater, type NavButton, type NavHandlers } from './lib/nav';
+  import { focusPage, installKeyboardNav, installWebGamepadNav, moveFocus, Repeater, type NavButton, type NavHandlers } from './lib/nav';
   import { app, NAV } from './lib/state.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
   import NavRail from './lib/components/NavRail.svelte';
@@ -36,7 +36,7 @@
       const pages = NAV.filter((n) => !n.advanced || app.showAdvanced);
       const i = pages.findIndex((p) => p.id === app.page);
       app.page = pages[(i + delta + pages.length) % pages.length].id;
-      requestAnimationFrame(() => moveFocus('down'));
+      requestAnimationFrame(focusPage);
     },
     start: () => {
       // Start plays when Play on the home page would; otherwise it goes where the next step is.
@@ -58,7 +58,7 @@
     // The WebView's gamepad reading only where the backend reads no controller (a plain browser, or no SDL 3): with
     // both, a pad's first press could reach the window twice, once from each, before the first SDL event turned the
     // WebView's off. And while a game that opens no window has the controllers: Stop must be in a pad's reach.
-    installWebGamepadNav(handlers, () => {}, () => app.late || (!sdlNav && !app.launcher?.controllers));
+    installWebGamepadNav(handlers, () => app.late || (!sdlNav && !app.launcher?.controllers));
     if (isTauri) {
       // The backend reads every controller through SDL 3 (Switch 2 pads included) and sends logical buttons.
       const { listen } = await import('@tauri-apps/api/event');
@@ -105,7 +105,7 @@
               <Home />
             {:else if app.page === 'setup'}
               <Setup />
-            {:else if app.page === 'controls' || app.page === 'pads'}
+            {:else if app.page === 'controls'}
               <Pads />
             {:else if app.page === 'system'}
               <System />

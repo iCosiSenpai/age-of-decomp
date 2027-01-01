@@ -12,8 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The version RecompLauncher hands out too (recomplauncher.com/launcher/dlss.json), from NVIDIA's repository.
-pub const VERSION: &str = "310.9.16";
+/// Of 310.9.16, the version RecompLauncher hands out too (recomplauncher.com/launcher/dlss.json), from NVIDIA's repository.
 pub const LICENSE_URL: &str = "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt";
 
 /// NVIDIA's two files: DLSS itself, and frame generation (the same file the Streamline SDK 2.14.16 carries).
@@ -89,8 +88,6 @@ pub struct Status {
     pub rtx: bool,
     /// One of them is of a series frame generation runs on (RTX 40 and later).
     pub fg_card: bool,
-    pub version: &'static str,
-    pub license_url: &'static str,
 }
 
 /// Where the player's copy of one of the two files lives for the standalone compiler.
@@ -127,8 +124,6 @@ pub fn status(paths: &Paths, gpus: &[crate::system::Gpu]) -> Status {
         supported: cfg!(windows),
         rtx: gpus.iter().any(|g| rtx(&g.vendor, &g.name)),
         fg_card: gpus.iter().any(|g| fg_card(&g.vendor, &g.name)),
-        version: VERSION,
-        license_url: LICENSE_URL,
     }
 }
 
@@ -412,7 +407,7 @@ mod tests {
         let dir = temp("supported");
         let paths = Paths { exe_dir: dir.clone(), data: dir.join("data"), engine: None };
         let card = |name: &str| crate::system::Gpu {
-            index: 0, name: name.into(), label: name.into(), vendor: "NVIDIA".into(), vram_gb: 24.0, discrete: true, rank: 3, missing: None,
+            index: 0, name: name.into(), label: name.into(), vendor: "NVIDIA".into(), rank: 3, missing: None,
         };
         let of = |name: &str| {
             let s = status(&paths, &[card(name)]);

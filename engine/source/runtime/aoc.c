@@ -142,7 +142,7 @@ static int load_manifest(Aoc *a, const char *dir, int index) {
         PlatFileId id;
         int ok = h && plat_file_id(h, &id) && id.size == a->files[i].size;
         if (h) plat_file_close(h);
-        if (!ok) rt_fatal("aoc: add-on %d file %s is missing or has the wrong size (reinstall the DLC)", index, p);
+        if (!ok) rt_fatal("aoc: add-on %d file %s is missing or has the wrong size (run the setup again: it puts the DLC back)", index, p);
     }
     return 1;
 }
@@ -349,7 +349,7 @@ static void verify(Aoc *a, uint32_t i) {
     uint8_t d[32];
     sha256_final(&s, d);
     if (memcmp(d, f->sha, 32))
-        rt_fatal("aoc: add-on %d file %s does not match its manifest SHA-256 (reinstall the DLC)", a->index, p);
+        rt_fatal("aoc: add-on %d file %s does not match its manifest SHA-256 (run the setup again: it puts the DLC back)", a->index, p);
     f->verified = 1;
     plat_mutex_unlock(&verify_lock);
 }
@@ -410,6 +410,7 @@ uint32_t aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint6
         if (r <= 0) rt_fatal("aoc: read failure in %s", aocs[e.aoc].files[e.file].path);
         done += (uint64_t)r;
     }
+    if (done) nvn_guest_written((uint64_t)(uintptr_t)buffer, done);   // as in romfs.c read_at
     *out = done;
     return 0;
 }

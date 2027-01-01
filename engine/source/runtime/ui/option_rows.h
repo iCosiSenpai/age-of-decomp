@@ -35,6 +35,9 @@ void opt_describe_next(const char *more);
 // The next row shows this text under its label, over its whole width (how to set it best).
 void opt_tip_next(UiTextId tip);
 
+// The next slider shows this value and steps from it, not the key's own (a value a named profile gives).
+void opt_value_next(const char *value);
+
 // Page text that is not a row: a group heading above a card or a wrapped paragraph (warn: amber).
 void opt_group(UiTextId title);
 void opt_text(UiTextId text, bool warn = false);

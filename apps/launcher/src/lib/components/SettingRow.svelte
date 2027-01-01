@@ -74,7 +74,8 @@
   <div class="text">
     <div class="label">
       {trc(s.label)}
-      {#if waits}<span class="badge" title={tr('The running game uses it after a restart')}>{tr('restart')}</span>
+      {#if app.unknown(s.key)}<span class="badge" title={tr('The game you have does not know this setting yet')}>{tr('rebuild')}</span>
+      {:else if waits}<span class="badge" title={tr('The running game uses it after a restart')}>{tr('restart')}</span>
       {:else if s.restart}<span class="at-start">{tr('only when the game starts')}</span>{/if}
       {#if changed}<span class="changed" title={tr('Changed from the default')}></span>{/if}
     </div>

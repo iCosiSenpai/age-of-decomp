@@ -36,9 +36,10 @@ struct App {
     work: Mutex<Work>,
     pads: Mutex<Option<gamepad::Gamepads>>,
     play: Mutex<Play>,
-    /// Stop was pressed: the game, or the start it is waiting for, ends. So does the move of the game to another folder.
+    /// Stop was pressed: the game, or the start it is waiting for, ends. So does the move of the game to another folder, and
+    /// the download of an update when the window is closed.
     stop: AtomicBool,
-    /// The player closed the window while the game ran, or while it was moved (`close_requested`).
+    /// The player closed the window while the game ran, while it was moved or while an update came (`close_requested`).
     leaving: AtomicBool,
 }
 
@@ -82,14 +83,18 @@ impl App {
     fn set_game(&self, nup: String, update: Option<String>, dlc: Option<String>, output: String) -> Res<()> {
         let work = self.work.lock().unwrap();
         self.free(*work)?;
-        // Saved first: a choice that could not be written does not become the live one either.
         let mut cfg = self.cfg.lock().unwrap();
-        let mut next = cfg.clone();
-        next.nup = Some(nup);
-        next.update_nup = update;
-        next.dlc_nup = dlc;
-        next.set_output(output);
-        next.save(&self.paths)?;
+        // Before it is the launcher's folder: the setup would refuse it, and the game that plays now would be gone from here.
+        if Path::new(&output) != cfg.output(&self.paths) && prepare::taken(Path::new(&output)) {
+            return Err("That folder is not empty. Choose an empty one, or make a new one.".into());
+        }
+        // Saved first: a choice that could not be written does not become the live one either.
+        let next = cfg.change(&self.paths, |next| {
+            next.nup = Some(nup);
+            next.update_nup = update;
+            next.dlc_nup = dlc;
+            next.set_output(output, &self.paths);
+        })?;
         // A settings file that cannot be read stays where it is, and does not keep the player from the new folder.
         let _ = settings::follow(&cfg.output(&self.paths), &next.output(&self.paths), &self.paths);
         *cfg = next;
@@ -99,12 +104,34 @@ impl App {
     /// The game is in `folder` now (folders.rs has moved it): the launcher's settings say so.
     fn moved_to(&self, folder: &Path) -> Res<()> {
         let mut cfg = self.cfg.lock().unwrap();
-        let mut next = cfg.clone();
-        next.output = Some(folder.to_string_lossy().into_owned());
-        next.previous_output = next.previous_output.filter(|p| Path::new(p) != folder);
-        next.save(&self.paths)?;
-        *cfg = next;
+        *cfg = cfg.change(&self.paths, |next| {
+            next.output = Some(folder.to_string_lossy().into_owned());
+            next.previous_output = next.previous_output.take().filter(|p| Path::new(p) != folder);
+        })?;
         Ok(())
+    }
+
+    fn set_ui(&self, patch: &serde_json::Value) -> Res<()> {
+        let patched = |ui: &UiPrefs| -> Res<UiPrefs> {
+            let mut ui = serde_json::to_value(ui).map_err(|e| e.to_string())?;
+            if let (Some(dst), Some(src)) = (ui.as_object_mut(), patch.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            serde_json::from_value(ui).map_err(|e| e.to_string())
+        };
+        let mut cfg = self.cfg.lock().unwrap();
+        patched(&cfg.ui)?;
+        *cfg = cfg.change(&self.paths, |next| if let Ok(ui) = patched(&next.ui) { next.ui = ui })?;
+        Ok(())
+    }
+
+    /// Another window, or aod-cli, may have chosen or moved the game since this one read its settings. Not while this one
+    /// works on the game's folder or the game runs.
+    fn look_again(&self) {
+        let work = self.work.lock().unwrap();
+        if self.free(*work).is_ok() { self.cfg.lock().unwrap().refresh(&self.paths); }
     }
 
     /// The settings file is on its way to another folder with the game: a change now would stay behind.
@@ -142,6 +169,8 @@ struct LauncherState {
     ui: UiPrefs,
     system_locale: Locale,
     recomplauncher: bool,
+    /// The launcher's data is in the program's own folder (paths.rs): a new version unpacked by hand does not have it.
+    portable: bool,
     /// This PC is a Steam Deck (system.rs), and what the game takes there for a setting that is not set (settings.rs).
     steam_deck: bool,
     deck_defaults: BTreeMap<&'static str, &'static str>,
@@ -176,6 +205,7 @@ fn state_of(app: &App) -> LauncherState {
         ui: cfg.ui.clone(),
         system_locale: Locale { language, country },
         recomplauncher: paths::under_recomplauncher(),
+        portable: app.paths.portable(),
         steam_deck: system::on_steam_deck(),
         deck_defaults: settings::DECK.into(),
         diagnostics_available: diagnostics::available(),
@@ -191,24 +221,13 @@ type Res<T> = Result<T, String>;
 
 #[tauri::command]
 fn get_state(app: tauri::State<'_, App>) -> LauncherState {
+    app.look_again();
     state_of(&app)
 }
 
 #[tauri::command]
 fn set_ui(app: tauri::State<'_, App>, patch: serde_json::Value) -> Res<LauncherState> {
-    {
-        let mut cfg = app.cfg.lock().unwrap();
-        let mut ui = serde_json::to_value(&cfg.ui).map_err(|e| e.to_string())?;
-        if let (Some(dst), Some(src)) = (ui.as_object_mut(), patch.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        let mut next = cfg.clone();
-        next.ui = serde_json::from_value(ui).map_err(|e| e.to_string())?;
-        next.save(&app.paths)?;
-        *cfg = next;
-    }
+    app.set_ui(&patch)?;
     Ok(state_of(&app))
 }
 
@@ -225,16 +244,20 @@ async fn check_updates() -> Res<update::UpdateInfo> {
 
 #[tauri::command]
 async fn install_update(handle: tauri::AppHandle) -> Res<()> {
-    handle.state::<App>().begin(Work::Update)?;
+    let app = handle.state::<App>();
+    app.begin(Work::Update)?;
+    app.stop.store(false, Ordering::SeqCst);
+    app.leaving.store(false, Ordering::SeqCst);
     let events = handle.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || update::stage(|fraction| {
+    let result = tauri::async_runtime::spawn_blocking(move || update::stage(&events.state::<App>().stop, |fraction| {
         let _ = events.emit("update-progress", fraction);
     })).await.map_err(|e| e.to_string()).and_then(|r| r);
     if result.is_ok() {
-        stop_pads(&handle.state::<App>().pads);
+        stop_pads(&app.pads);
         handle.exit(0);
     }
-    handle.state::<App>().done();
+    app.done();
+    if app.leaving.load(Ordering::SeqCst) { handle.exit(0); }
     result
 }
 
@@ -539,7 +562,7 @@ fn play_to_the_end(handle: &tauri::AppHandle) -> Option<game::End> {
             continue;
         }
         if let Some(code) = code.filter(|_| !stopped()) {
-            diagnostics::game_finished(&app.paths, code, game::session_fps(&launched.log), &launched.log);
+            diagnostics::game_finished(&app.paths, code, game::session_fps(&launched.log), &launched.log, launched.built.counted_as());
         }
         return launched.end(code, stopped());
     }
@@ -623,11 +646,21 @@ fn stop_game(app: tauri::State<'_, App>) {
 
 /// The window's close button while the game runs: the launcher goes out of sight and ends with the game (`after_the_game`).
 /// Without a game window to go to it stays on the taskbar, where a game that never opens one can still be stopped. While
-/// the game is moved to another folder, the launcher ends when the copy has been stopped and taken away.
+/// the game is moved to another folder, or an update comes, the launcher ends when that has been stopped and what was
+/// copied or downloaded taken away.
 fn close_requested(window: &tauri::Window, app: &App) -> bool {
-    if *app.work.lock().unwrap() == Work::Move {
+    let work = *app.work.lock().unwrap();
+    if matches!(work, Work::Move | Work::Update) {
         app.leaving.store(true, Ordering::SeqCst);
         app.stop.store(true, Ordering::SeqCst);
+        if work == Work::Update {
+            // A download that waits for the network does not hear it: what it leaves goes with the next update.
+            let handle = window.app_handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                handle.exit(0);
+            });
+        }
         return false;
     }
     let Play { running, opened, .. } = app.play.lock().unwrap().clone();
@@ -650,7 +683,6 @@ fn open_folder(app: tauri::State<'_, App>, kind: String) -> Res<()> {
         // where runtime/romfs.c looks for mods unless hwaoi.ini's mods_dir names another folder (GitHub #67, #109)
         "mods" => paths::game_mods_dir(&out),
         "data" => app.paths.data.clone(),
-        "engine" => app.paths.engine.clone().ok_or("no engine")?,
         // the saves and logs a setup set aside beside the game folder (prepare.rs kept_dir); never made here
         "kept" => {
             let kept = prepare::kept_dir(&out);
@@ -814,12 +846,13 @@ pub fn play_headless(game_dir: Option<PathBuf>, copy: Option<PathBuf>, dlss: Opt
                 return e.exit_code();
             }
         };
+        if l.built.older() { eprintln!("{}", l.built.line()); }
         diagnostics::flush(&paths);
         let code = l.wait(&stop, || {});
         if l.wants_restart(code) { continue; }
         let code = code.unwrap_or(1);
         if code != 0 { print_log_end(&l.log, code); }
-        diagnostics::game_finished(&paths, code, game::session_fps(&l.log), &l.log);
+        diagnostics::game_finished(&paths, code, game::session_fps(&l.log), &l.log, l.built.counted_as());
         return code;
     }
 }
@@ -909,6 +942,49 @@ mod tests {
         }
         choose().unwrap();
         assert_eq!(Config::load(&app.paths).output(&app.paths), root.join("other"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Build again with a folder that had other files in it: the setup refused it, and the game that played was gone from
+    /// the launcher, whose folder it already was.
+    #[test]
+    fn a_folder_with_files_in_it_does_not_take_the_built_games_place() {
+        let root = std::env::temp_dir().join(format!("aod-set-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = app(&root);
+        for file in ["game/hwaoi-compiler.json", "pictures/holiday.jpg"] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "{}").unwrap();
+        }
+        let choose = |folder: &str| app.set_game("game.nup".into(), None, None, root.join(folder).to_string_lossy().into_owned());
+        assert!(choose("pictures").unwrap_err().starts_with("That folder is not empty"));
+        assert_eq!(app.cfg.lock().unwrap().output(&app.paths), root.join("game"));
+        assert!(!app.paths.config_file().exists());
+        choose("game").unwrap();
+        choose("new").unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two windows: the second one saved what it had read at its start, and the game was in its old folder again.
+    #[test]
+    fn a_second_window_keeps_what_the_first_one_changed() {
+        let root = std::env::temp_dir().join(format!("aod-two-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (one, two) = (app(&root), app(&root));
+        one.moved_to(&root.join("new")).unwrap();
+        one.set_ui(&serde_json::json!({ "check_updates": false })).unwrap();
+        two.set_ui(&serde_json::json!({ "language": "it" })).unwrap();
+        assert!(two.set_ui(&serde_json::json!({ "jobs": "many" })).is_err());
+        let saved = Config::load(&one.paths);
+        assert_eq!(saved.output(&one.paths), root.join("new"));
+        assert!(saved.ui.language == "it" && !saved.ui.check_updates);
+        assert_eq!(two.cfg.lock().unwrap().output(&two.paths), root.join("new"), "and it knows it now");
+        one.look_again();
+        assert_eq!(one.cfg.lock().unwrap().ui.language, "it");
+        one.moved_to(&root.join("newer")).unwrap();
+        two.begin(Work::Build).unwrap();
+        two.look_again();
+        assert_eq!(two.cfg.lock().unwrap().output(&two.paths), root.join("new"), "not while it builds there");
         std::fs::remove_dir_all(root).unwrap();
     }
 

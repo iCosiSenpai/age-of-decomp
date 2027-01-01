@@ -170,8 +170,12 @@ key RightArrow tap
 key Enter tap
 padtap A
 sleep 500
-expect BIND_MENU=key:default, pad:east
-expect-ini BIND_MENU=key:default, pad:east
+key Enter tap
+padtap X
+sleep 500
+expect BIND_MENU=key:default, pad:north
+expect-ini BIND_MENU=key:default, pad:north
+expect BIND_A=key:default, pad:east
 """
 
 

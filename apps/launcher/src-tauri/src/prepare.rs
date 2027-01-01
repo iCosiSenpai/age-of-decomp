@@ -135,8 +135,7 @@ impl CopyCheck {
 
     fn remember(&self) {
         // Not written: the copy is only read again the next time.
-        let _ = self.record.parent().map(fs::create_dir_all);
-        let _ = fs::write(&self.record, self.stamp.to_string());
+        let _ = paths::write_whole(&self.record, self.stamp.to_string().as_bytes());
     }
 }
 
@@ -294,6 +293,67 @@ pub fn kept_dir(output: &Path) -> PathBuf {
     output.with_file_name(name)
 }
 
+/// What is in a game folder the engine has not built into yet.
+#[derive(Default)]
+struct Early {
+    ini: bool,
+    saves: bool,
+    logs: bool,
+    /// Files that are neither the game's nor a player's of this game. A link is one too: the player's own arrangement,
+    /// never followed, never moved.
+    others: Vec<PathBuf>,
+}
+
+/// Looks no further than the fourth file of `others`: the folder is somebody else's then, and can be a whole drive.
+fn early_files(output: &Path) -> Result<Early, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let (ini, saves) = (paths::game_ini(output), output.join("work").join("saves"));
+    let (logs, mods) = (paths::game_logs_dir(output), paths::game_mods_dir(output));
+    let mut found = Early::default();
+    let mut stack = vec![output.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let inside = match fs::read_dir(&d) {
+            Ok(inside) => inside,
+            Err(e) if d == output => return Err(e.to_string()),
+            Err(_) => { found.others.push(d); continue }   // a folder of the system's
+        };
+        for e in inside {
+            if found.others.len() > 3 { return Ok(found); }
+            let e = e.map_err(io)?;
+            let kind = e.file_type().map_err(io)?;
+            let p = e.path();
+            if kind.is_symlink() {
+                found.others.push(p);
+            } else if kind.is_dir() {
+                if p == saves || p == mods {
+                    found.saves = true; // the whole folder is the player's (saves, mods): it moves as it is
+                } else if p == logs {
+                    found.logs = true;
+                } else {
+                    stack.push(p);
+                }
+            } else if p == ini {
+                found.ini = true;
+            } else if !(d == output && e.file_name() == ".hwaoi-compiler.lock") {
+                found.others.push(p); // the lock is the engine's own, which it allows in an empty folder
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The folder has things of its own in it, so no game can be built there (`set_aside_early_files` stops the setup, and the
+/// engine too): said where the player chooses it, before it becomes the launcher's game folder.
+pub fn taken(output: &Path) -> bool {
+    if output.join("hwaoi-compiler.json").is_file() || !output.is_dir() {
+        return false;
+    }
+    if output.parent().is_none() {   // a whole drive, which the engine takes only when nothing at all is on it
+        return output.read_dir().map_or(true, |mut inside| inside.next().is_some());
+    }
+    early_files(output).map_or(true, |found| !found.others.is_empty())
+}
+
 /// What may be in a game folder before its first build and is the player's, not a build's: settings (RecompLauncher
 /// writes `hwaoi.ini` as soon as a setting changes on the game's page), saves (RecompLauncher puts a backup or the
 /// cloud's saves into the folder its manifest names, also before the setup has run) and logs (a Play that stopped
@@ -338,31 +398,7 @@ pub fn set_aside_early_files(paths: &Paths, output: &Path) -> Result<(), String>
     let saves = output.join("work").join("saves");
     let logs = paths::game_logs_dir(output);
     let mods = paths::game_mods_dir(output);
-    let (mut early_ini, mut has_saves, mut has_logs) = (false, false, false);
-    let mut others = Vec::new();
-    let mut stack = vec![output.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d).map_err(io)? {
-            let e = e.map_err(io)?;
-            let kind = e.file_type().map_err(io)?;
-            let p = e.path();
-            if kind.is_symlink() {
-                others.push(p); // a link is the player's own arrangement: never followed, never moved
-            } else if kind.is_dir() {
-                if p == saves || p == mods {
-                    has_saves = true; // the whole folder is the player's (saves, mods): it moves as it is
-                } else if p == logs {
-                    has_logs = true;
-                } else {
-                    stack.push(p);
-                }
-            } else if p == ini {
-                early_ini = true;
-            } else if !(d == output && e.file_name() == ".hwaoi-compiler.lock") {
-                others.push(p); // the lock is the engine's own, which it allows in an empty folder
-            }
-        }
-    }
+    let Early { ini: early_ini, saves: has_saves, logs: has_logs, mut others } = early_files(output)?;
     if !others.is_empty() {
         others.sort();
         let names: Vec<String> =
@@ -825,9 +861,8 @@ pub fn run(paths: &Paths, job: &Job, control: Arc<Control>, mut sink: impl FnMut
             }
         }
         crate::settings::merge_pending(&cfg, paths)?;
-        let part = marker.with_extension(format!("{}.part", std::process::id()));
         let result = serde_json::json!({ "prepare_version": crate::config::prepare_version(), "compiler_version": crate::VERSION, "built": paths::stamp() });
-        fs::write(&part, result.to_string()).and_then(|_| fs::rename(part, &marker)).map_err(|e| e.to_string())?;
+        paths::write_whole(&marker, result.to_string().as_bytes()).map_err(|e| e.to_string())?;
         let mut e = Event::new("done");
         e.fraction = Some(1.0);
         e.elapsed_s = Some(started.elapsed().as_secs_f64());
@@ -1125,6 +1160,23 @@ mod early_settings_tests {
         assert!(!kept.exists(), "nothing waits any more");
         assert!(put_back_kept_files(&game).is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_folder_with_other_things_in_it_takes_no_game() {
+        let root = temp("taken");
+        let output = root.join("game");
+        assert!(!taken(&output) && !taken(&root.join("not there")));
+        for (file, yes) in [("game/.hwaoi-compiler.lock", false), ("game/logs/launch-1.log", false), ("game/holiday.jpg", true)] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+            assert_eq!(taken(&output), yes, "{file}");
+        }
+        for n in 0..50 { std::fs::write(output.join(format!("{n}.jpg")), "x").unwrap(); }
+        assert_eq!(early_files(&output).unwrap().others.len(), 4, "a folder full of files is not read to its end");
+        std::fs::write(output.join("hwaoi-compiler.json"), "").unwrap();   // the power went: the engine sees to it
+        assert!(!taken(&output));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

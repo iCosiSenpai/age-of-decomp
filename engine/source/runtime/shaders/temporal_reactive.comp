@@ -6,7 +6,9 @@
 // old places stayed in the picture and cut them into slices and specks.
 //
 // Characters, which the game's stencil names (hist's sign), get both of FSR's masks. Transparency and composition holds
-// their history as close to the picture as a turning camera does. The reactive mask drops it where it is wrong: step 0
+// their history as close to the picture as a turning camera does: whole where a few marks say that they move, STILL of it
+// where there are none. Whole everywhere, a character who stood still flickered three times as much as without the mask, at
+// the edges of shadows and of thin things, which the jitter moves (GitHub #199). The reactive mask drops it where it is wrong: step 0
 // marks each pixel whose colour is nowhere in the 3x3 pixels of FSR's last picture around the place it came from, and as
 // inside a moving body most colours are there, though not at that place, step 1 goes by the share of marks in the 9x9
 // around each pixel. Nothing else is masked: on still grass and wires the jitter makes marks too, and they would shimmer.
@@ -35,6 +37,7 @@ layout(push_constant) uniform P {
 const float TOLERANCE = 0.02;              // of the display's range: noise and rounding
 const float GAIN = 30.0;                   // from there to a full mark
 const vec2 SHARE = vec2(0.1, 0.3);         // of marks: no mask up to x, all from y on
+const float MOVES = 0.03, STILL = 0.4;     // composition: whole from this share on, and what a character has without marks
 
 vec3 shown(vec3 c, float expo) { return pow(clamp(c * expo, 0.0, 1.0), vec3(1.0 / 2.2)); }   // as an eye judges it
 
@@ -69,7 +72,7 @@ void main() {
             for (int x = 0; x < 5; x++)
                 sum += weight[x] * weight[y] * textureLod(marks_tex, (vec2(p) + 0.5 + vec2(at[x], at[y])) / pc.size, 0.0).r;
         imageStore(mask_out, p, vec4(character * clamp((sum / 81.0 - SHARE.x) / (SHARE.y - SHARE.x), 0.0, 1.0)));
-        imageStore(chars_out, p, vec4(character));
+        imageStore(chars_out, p, vec4(character * mix(STILL, 1.0, clamp(sum / 81.0 / MOVES, 0.0, 1.0))));
     } else {
         vec2 at = (vec2(p) + 0.5) * pc.size / pc.out_size - 0.5, f = fract(at);
         ivec2 q = ivec2(floor(at));

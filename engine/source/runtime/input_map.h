@@ -108,6 +108,9 @@ int input_pad_layout_pick(const char *setting);
 // down[pad] != 0 for the gamepad inputs held. Returns the Switch button bits (0..15) the layout's pad table presses.
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout);
 uint64_t input_map_pad_buttons_m(const InputMap *m, const uint8_t down[PAD_COUNT], int layout);   // with table m
+// The same for the settings menu: confirm and back come from their default buttons when the table leaves them without any (a file from
+// before 0.4.10, or written by hand), so that the page that binds them can be used.
+uint64_t input_map_menu_buttons(const InputMap *m, const uint8_t down[PAD_COUNT], int layout);
 
 // down[key] != 0 for the keys held. Returns the Switch button bits (0..15) the table presses.
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]);

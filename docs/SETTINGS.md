@@ -93,7 +93,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `rumble_strength` | Rumble strength — 0 turns rumble off. | 0 – 300 (step 10) | `130` |  |
 | `rumble_curve` | Rumble curve — Lower values make light rumble stronger; 1 is linear. | 0.2 – 1.5 (step 0.05) | `0.6` |  |
 | `rumble_triggers` | Trigger rumble — Also drives the motors in the triggers of controllers that have them. | `0` off, `1` on | `0` |  |
-| `mouse_sens` | Mouse sensitivity — Camera speed with the mouse. | 0.1 – 10 (step 0.1) | `1` |  |
+| `mouse_sens` | Mouse sensitivity — Camera speed with the mouse. At 0 the mouse doesn't turn the camera. | 0 – 10 (step 0.1) | `1` |  |
 
 ## Performance (advanced)
 
@@ -109,7 +109,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `small_memory_pools` | Smaller video memory blocks — Takes video memory 128 MB at a time instead of 256: less is held unused. Radeon cards on Windows take 256 MB at a time in any case, which runs smoother on them. | `0` off, `1` on | `1` | yes |
 | `source_compress` | Compress shader sources — Keeps the game's shader programs compressed in memory. | `0` off, `1` on | `1` | yes |
 | `astc` | Texture decoding — Where the game's ASTC textures are decoded. Automatic: by the graphics card itself where it can read them, else by a compute shader on it, else on the processor. | `auto` Automatic, `native` Graphics card, `gpu` Compute shader, `cpu` Processor | `auto` | yes |
-| `tex_vram_pressure` | Video memory limit for kept textures — Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse. | 50 – 100 (step 5) | `90` | yes |
+| `tex_vram_pressure` | Video memory limit for kept textures — Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse. 0 keeps them all. | 0 – 100 (step 5) | `90` | yes |
 | `async_preempt` | Thread hand-over — How a waiting game thread gets a processor core from the one holding it. Full interrupts the holder, Light only passes its priority on, Off waits. For bug reports. | `1` Full, `2` Light, `0` Off | `1` | yes |
 | `free_cores` | No limit of one thread per console core — The console runs one game thread per core, and the game is timed for that. On lets its threads run on any core at once. For bug reports: it can break the game's timing. | `0` off, `1` on | `0` | yes |
 

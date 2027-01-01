@@ -178,6 +178,11 @@ int probe_cfg(void) {
           "reset: no active volume line, the commented example and the other keys stay");
     if (got && (got_n != sizeof rbase - 1 || memcmp(got, rbase, got_n))) fprintf(stderr, "---- saved:\n%s\n----\n", got);
     free(got);
+    cfg_set("TOTK_VOLUME", "50");
+    CHECK(cfg_save_to(path) == 1 && cfg_reset(vol, 1) == 1 && cfg_save_to(path) == 1, "reset: one reset of a saved value");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof rbase - 1 && !memcmp(got, rbase, got_n), "reset: one reset takes the line out of the file");
+    free(got);
     cfg_set("TOTK_VOLUME", "55");
     CHECK(cfg_reset(vol, 1) == 1 && cfg_get("TOTK_VOLUME") == NULL, "reset: a value set after a save resets too");
     cfg_set("TOTK_VOLUME", "60");

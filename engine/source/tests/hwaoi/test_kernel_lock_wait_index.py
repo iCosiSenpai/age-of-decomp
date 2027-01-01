@@ -26,7 +26,7 @@ def source(mutation=None):
     enums = kernel[kernel.index("enum { W_NONE"):kernel.index("static const char *const s_name")]
     functions = "\n".join(function(kernel, start) for start in (
         "static void wait_lock_link(", "static void wait_unlink(", "static RtThread *pick(",
-        "static void wake(", "static void wake_sync_waiters(", "static uint32_t block_inner(",
+        "static void wake(", "static void wake_sync_waiters(", "static void wait_link(", "static uint32_t block_inner(",
         "static int priority_diag_eval(", "static int eff_prio(", "static int prio_of(",
         "static void priority_diag_site(", "static void priority_diag_yield(",
         "static void priority_diag_snapshot(", "static inline uint32_t ld32(",
@@ -79,6 +79,9 @@ static int can_park;
 static void (*sleep_hook)(RtThread *);
 static unsigned sleep_calls, signals;
 static void verify(void);
+static int asked;   // core_ask calls: a priority changed
+static void core_ask(void) { asked++; }
+static int sig_obj(uint32_t h, int *bad) { (void)bad; return h == 1; }
 uint64_t kern_now_ns(void) { return clock_ns; }
 static void lock(void) {}
 static void unlock(void) {}
@@ -110,6 +113,7 @@ int plat_cond_wait_ns(PlatCond *c, PlatMutex *m, uint64_t ns) {
 }
 '''
     fixture = r'''
+static uint32_t wait_for(RtThread *t, int kind, int64_t ns) { wait_link(t, kind); return block_inner(t, ns); }   // block
 // The original production calculation, intentionally kept as a full scan.
 static int reference_priority(const RtThread *o) {
     int p = o->prio;
@@ -165,11 +169,13 @@ static void park(unsigned i, int kind, unsigned word) {
     t->wkey = 0xabc + word; t->wobj = words[word] & ~WAITERS_BIT;
     unsigned before_sleep = sleep_calls;
     can_park = 1;
-    if (!setjmp(parked)) { (void)block_inner(t, kind, -1); CHECK(0); }
+    if (!setjmp(parked)) { (void)wait_for(t, kind, -1); CHECK(0); }
     can_park = 0; CHECK(sleep_calls == before_sleep + 1); verify();
 }
 static void priority(unsigned i, unsigned p) {
+    int before = asked;
     uint64_t x[2] = {threads[i].handle, p}; CHECK(set_priority(x) == 1); CHECK(x[0] == R_OK); verify();
+    CHECK(asked == before + 1);   // and the cores are looked at again
 }
 static void cancel(unsigned i) {
     uint64_t x[2] = {threads[i].handle, 0}; CHECK(cancel_sync(x) == 1); CHECK(threads[i].cancel); verify();
@@ -248,18 +254,18 @@ static void timeout_reentry(void) {
     RtThread *t = &threads[1];
     for (int kind = W_LOCK; kind <= W_SYNC; kind++) {
         t->waddr = kind == W_LOCK ? address(0) : 1;
-        CHECK(block_inner(t, kind, 0) == R_TIMEOUT); verify();
-        CHECK(block_inner(t, kind, 1000001) == R_TIMEOUT); verify();
+        CHECK(wait_for(t, kind, 0) == R_TIMEOUT); verify();
+        CHECK(wait_for(t, kind, 1000001) == R_TIMEOUT); verify();
         sleep_hook = immediate_wake;
-        CHECK(block_inner(t, kind, -1) == 123); verify();
+        CHECK(wait_for(t, kind, -1) == 123); verify();
         clock_ns = UINT64_MAX - 4;
-        CHECK(block_inner(t, kind, 10) == 123); verify(); // overflowing deadline is forever
+        CHECK(wait_for(t, kind, 10) == 123); verify(); // overflowing deadline is forever
         clock_ns = 1; sleep_hook = NULL;
     }
-    sleep_hook = cv_busy_timeout; CHECK(block_inner(t, W_CONDVAR, 4) == R_TIMEOUT); verify();
+    sleep_hook = cv_busy_timeout; CHECK(wait_for(t, W_CONDVAR, 4) == R_TIMEOUT); verify();
     CHECK(t->wkind == W_NONE && t->lock_next == NULL);
-    sleep_hook = cv_free_wake; CHECK(block_inner(t, W_CONDVAR, -1) == 0); verify();
-    sleep_hook = cancelled_wait; CHECK(block_inner(t, W_SYNC, -1) == UINT32_MAX); verify();
+    sleep_hook = cv_free_wake; CHECK(wait_for(t, W_CONDVAR, -1) == 0); verify();
+    sleep_hook = cancelled_wait; CHECK(wait_for(t, W_SYNC, -1) == UINT32_MAX); verify();
     sleep_hook = NULL;
     park(1, W_LOCK, 0); cancel(1); CHECK(threads[1].wkind == W_LOCK);
     park(2, W_CONDVAR, 0); cancel(2); CHECK(threads[2].wkind == W_CONDVAR);

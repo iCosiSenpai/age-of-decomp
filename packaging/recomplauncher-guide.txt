@@ -1,4 +1,4 @@
-d2c9f9d65a3acfac4fd6412dd8961c21e029bffe
+09429a970a28b227b0f29d3efe984c018dc254e1
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-24) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-25). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -98,5 +98,10 @@ d2c9f9d65a3acfac4fd6412dd8961c21e029bffe
 # (#2022): nothing to change until the game reports unlocks (GitHub #196: `rl_ach_event`, numbers that never change, one
 # wrong entry drops the whole list); a save file over 64 MB is not backed up and the player is told (#2109): the game's are
 # far smaller. Not ours: player_games (#2094, #2106, #2114), programs of plugins (#2118).
+# Read since d2c9f9d (GitHub #190; main on 2027-01-01, 09429a9): a start script must quote its own path, the normal folder
+# has a space (#2130): AppRun does; a big optional extra can be a tick of the setup step (#2148): ours is a vendor's SDK,
+# as before; saves listed for several systems (#2156): ours are one path on both; {local} and the like in a Windows game
+# under Proton (#2132), a folder taken as the game's copy (#2133), Mac zips (#2134), programs that plugins bring and the
+# list of a player's ROMs (#2164, #2165): not ours. A player's launch options can set variables for the game (Manage tab).
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.

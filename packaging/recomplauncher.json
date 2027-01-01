@@ -2210,11 +2210,11 @@
     {
       "id": "mouse_sens",
       "label": "Mouse sensitivity",
-      "help": "Camera speed with the mouse.",
+      "help": "Camera speed with the mouse. At 0 the mouse doesn't turn the camera.",
       "group": "Controls",
       "slider": {
         "key": "mouse_sens",
-        "min": 0.1,
+        "min": 0,
         "max": 10,
         "step": 0.1,
         "format": "%.1f"
@@ -2486,11 +2486,11 @@
     {
       "id": "tex_vram_pressure",
       "label": "Video memory limit for kept textures",
-      "help": "Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse.",
+      "help": "Above this share of video memory in use, textures the game has released are dropped instead of being kept for reuse. 0 keeps them all.",
       "group": "Performance",
       "slider": {
         "key": "tex_vram_pressure",
-        "min": 50,
+        "min": 0,
         "max": 100,
         "step": 5,
         "format": "%.0f"

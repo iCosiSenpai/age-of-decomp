@@ -8,11 +8,8 @@ undefined (VUID-vkCmdDraw-format-07753, which the validation layer reported in t
 answer "buffer_uint" / "buffer_sint" the texture must be declared with an unsigned / signed 32-bit integer sampled type,
 fetched as such, and its texels bitcast to the float registers unchanged; "buffer" stays a float sampled type.
 Without the patch the answer is unknown to the translator, which falls back to a 2D texture: no texel buffer at all."""
-import glob
 import json
-import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -31,16 +28,7 @@ OP_TYPE_INT, OP_TYPE_FLOAT, OP_TYPE_VECTOR, OP_TYPE_IMAGE, OP_IMAGE_FETCH, OP_BI
 DIM_BUFFER = 5
 
 
-def spirv_val():
-    named = os.environ.get("HWAOI_TEST_SPIRV_VAL")
-    places = [Path(named)] if named else []
-    places += [Path(p) for p in sorted(glob.glob("C:/VulkanSDK/*/Bin/spirv-val.exe"), reverse=True)]
-    found = shutil.which("spirv-val")
-    places += [Path(found)] if found else []
-    return next((p for p in places if p.is_file()), None)
-
-
-VAL = spirv_val()
+VAL = aod_toolchain.SPIRV_VAL
 
 
 def movi(dst, value):

@@ -46,11 +46,15 @@ typedef struct PlatIntr PlatIntr;
 PlatIntr *plat_intr_self(void);           // NULL on failure
 void plat_intr_free(PlatIntr *t);
 // Stops t and reads its instruction and stack pointers: 1 when stopped, 0 when it did not stop in time (a thread
-// blocked in the OS); t then runs on untouched.
+// blocked in the OS); t then runs on untouched. It may wait for as long as t has no processor, so the caller holds no
+// lock others need. One stop of a thread at a time.
 int plat_intr_stop(PlatIntr *t, uint64_t *rip, uint64_t *rsp);
 // Lets a stopped t go on: at to when to is nonzero, else where it stopped. 0 when the redirection failed (t then goes
 // on where it stopped).
 int plat_intr_resume(PlatIntr *t, uint64_t to);
+// On Windows a stop raises the priority of t, so that it gets a processor at once, and of the caller until the resume; a t
+// that was sent elsewhere keeps it, so that it gets there at once too. This gives t its own back: for t, once it is there.
+void plat_intr_settle(PlatIntr *t);
 
 // Fibers: execution contexts with stacks of their own that threads switch between; a fiber may resume on another
 // thread. Each switch keeps the callee-saved registers and the floating-point control state.

@@ -59,6 +59,7 @@ typedef struct Tex {
     uint64_t wr_fence;            // any entry: newest submission recorded to write its image (render, copy, clear,
                                   // storage binding); ReadTexels waits for it instead of draining the replay queue
     uint8_t listed;               // in owned[]
+    uint8_t reused;               // the GPU wrote it for an older texture object than the one that has it now (take_over)
     uint8_t *snap;                // a texture that fills no page: its storage bytes when the GPU write was recorded
     uint32_t wt_n;                // WriteTexels into the storage since the last upload
     uint8_t prompts;              // the last upload was the game's button-picture atlas (hud_prompts.c)
@@ -825,10 +826,26 @@ static int storage_rewritten(const Tex *e, uint32_t since, uint32_t *now) {
 // The button-picture atlas is uploaded again when the pictures to show changed (another device, another binding).
 static int prompts_stale(const Tex *e) { return e->prompts && e->prompts_gen != hud_prompts_gen(); }
 
+// Nothing uploads a picture the GPU wrote. One that a newer texture object has now (take_over) is the processor's again
+// once the game wrote its storage since: a picture loaded there was never shown, the old one stayed for the whole run.
+static int gpu_keeps(Tex *e) {
+    static volatile int32_t n;
+    uint32_t now;
+    if (!e->pub.gpu_owned) return 0;
+    if (!e->reused || storage_rewritten(e, e->gpu_gen, &now) != 1) return 1;
+    log_limited(&n, "texture at %#llx, %ux%u fmt %#x: a picture loaded where the GPU wrote one of an older texture",
+                (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height, e->t.d.format);
+    free(e->snap);
+    e->snap = NULL;
+    e->pub.gpu_owned = 0;
+    e->gpu_dirty = e->reused = 0, e->uploaded = 0;
+    return 0;
+}
+
 // A mirrored texture is uploaded on first use and again when its storage pages carry a newer write generation. 0 when
 // the upload was put off (upload).
 static int make_fresh(Tex *e) {
-    if (!e->pub.mirrored || e->pub.gpu_owned) return 1;
+    if (!e->pub.mirrored || gpu_keeps(e)) return 1;
     uint64_t size = e->t.L.size;
     if (!e->uploaded) {
         vk_mem_changed(e->pub.addr, size, 0, &e->wgen);   // resets the write bits before the storage is read
@@ -887,7 +904,7 @@ static int upload_rows(Tex *e, uint32_t since) {
 // vk_mem_changed_snap) instead of a system call per texture. A write the snapshot of the texture's region missed (made
 // after it, during this replay) keeps its write-watch bit and is caught by the next submission's snapshot.
 static int make_fresh_snap(Tex *e) {
-    if (!e->pub.mirrored || e->pub.gpu_owned) return 1;
+    if (!e->pub.mirrored || gpu_keeps(e)) return 1;
     uint32_t now;
     n_checks++;
     const uint32_t since = e->uploaded ? e->wgen : 0;
@@ -978,6 +995,16 @@ static int alias_copy(Tex *e, const Tex *src) {
     return 1;
 }
 
+// t, the newest texture object with e's key so far, has the entry now: it is in use, whatever became of the older one.
+// (The game initializes a texture again with the same description at the same storage, every portrait the same size, and
+// may finalize the older object before or after.)
+static void take_over(Tex *e, const tex_t *t) {
+    if (t->serial <= e->t.serial) return;
+    if (e->released) e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(e->key.addr);
+    e->t = *t;
+    e->reused = e->pub.gpu_owned;
+}
+
 static Tex *entry_of(const tex_t *t) {
     TexKey k;
     make_key(t, &k);
@@ -1009,6 +1036,7 @@ static Tex *entry_of(const tex_t *t) {
                     vk_mem_changed(e->pub.addr, e->t.L.size, 0, &e->wgen);
                     e->uploaded = 1;
                     e->pub.gpu_owned = 1;
+                    e->gpu_gen = e->wgen;
                 }
             } else {
                 init_image(e, vk_upload_begin());
@@ -1024,8 +1052,9 @@ static Tex *entry_of(const tex_t *t) {
         nvn_hm_put(&by_key, &k, e);
         tex_gen_bump(k.addr);
     }
+    take_over(e, t);
     if (e->released) e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(k.addr);
-    e->t = *t;
+    if (t->serial >= e->t.serial) e->t = *t;
     return e;
 }
 
@@ -1083,6 +1112,7 @@ void vk_texture_gpu_written(const tex_t *t) {
             return;
         }
         e->pub.gpu_owned = 1;
+        e->reused = 0;
         uint64_t f = vk_exec_recording_fence();
         if (f > e->wr_fence) e->wr_fence = f;
         if (e->pub.mirrored) {
@@ -1108,7 +1138,7 @@ void vk_texture_release(const tex_t *t) {
     make_key(t, &k);
     lock();
     Tex *e = nvn_hm_get(&by_key, &k);
-    if (e && !e->released) {
+    if (e && !e->released && e->t.serial <= t->serial) {   // else a newer object has the entry (take_over)
         e->released = 1;
         nreleased++;
         rel_append(e);
@@ -1262,6 +1292,22 @@ static int can_follow(const Tex *p, VkFormat want) {
     return (p->pub.create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && vk_sampled_format_compatible(p->pub.format, want);
 }
 
+// Whether texture p at the storage of t shows what t would. A picture the processor wrote is in the storage for every
+// description of it: read in the shape of another texture, one the game never finalized or whose finalized entry came back
+// (slot_resolve), it is cut and scrambled. GitHub #200: after hours, portraits that are not the character's.
+// What the GPU wrote is followed whatever its shape, as ever: only its image has it, the storage still has what was there
+// before, so the slot's own texture would show an older picture (a target read with another number of levels, say).
+static int shows_the_same(const Tex *p, const tex_t *t) {
+    static volatile int32_t n;
+    if (!tex_mirrored(t) || (p->pub.gpu_owned && alias_has_gpu_content(p))) return 1;
+    const nvn_texdesc *a = &p->t.d, *b = &t->d;
+    if (p->pub.mirrored && a->width == b->width && a->height == b->height && a->depth == b->depth && a->levels == b->levels &&
+        a->target == b->target && p->t.L.size == t->L.size && p->t.L.tileH == t->L.tileH) return 1;
+    log_limited(&n, "texture at %#llx, %dx%d fmt %#x: not shown through an older one of %dx%d fmt %#x still there",
+                (unsigned long long)p->pub.addr, b->width, b->height, b->format, a->width, a->height, a->format);
+    return 0;
+}
+
 // The entry slot s resolves to, and the view and has_view a caller gets with it (the slot's, with the descriptor's
 // swizzle when the entry is another descriptor at the same storage). NULL when the slot names no texture.
 static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
@@ -1270,6 +1316,7 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
     TexKey k;
     make_key(&s->t, &k);
     Tex *e = nvn_hm_get(&by_key, &k);
+    if (e) take_over(e, &s->t);
     if (!e || e->released) {   // MNG hle_nvn.c: a finalized slot follows the live texture at its storage
         // Prefer the live entry that differs from the slot descriptor only in its swizzle: transient render targets
         // share storage, and the newest one at the address is usually another size. The map screen samples its
@@ -1279,13 +1326,18 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
         VkFormat want = slot_view_format(s);
         e = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at) {
-            if (p->released || !can_follow(p, want)) continue;
+            if (p->released || !can_follow(p, want) || !shows_the_same(p, &s->t)) continue;
             if (!any) any = p;
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
         }
         if (!e) e = any ? any : own;
     }
-    if (!e) e = s->t.mem ? entry_of(&s->t) : NULL;
+    if (!e && s->t.mem && (e = entry_of(&s->t))) {
+        // A slot can name a finalized texture whose entry was dropped (sweep_released): looked at once more, it came back
+        // as one in use, which nothing finalizes any more, and later textures at that storage were shown through it.
+        tex_t at;
+        if (!nvn_tex_live_at(s->t.mem, &at)) e->released = 1, nreleased++, rel_append(e);
+    }
     // A followed texture is another descriptor at the same storage: its image holds the content, but sampling takes the
     // slot descriptor's swizzle. The UI renders text into RGBA8 and samples it through a (A,A,A,A) descriptor; with the
     // render target's RGBA swizzle the text blur saw R = 1 everywhere and drew solid boxes behind tips and labels.

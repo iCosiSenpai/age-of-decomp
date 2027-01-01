@@ -391,12 +391,20 @@ fn set_portable_with(on: bool, cfg: &Config, paths: &Paths, standalone: &Path) -
         for name in &there {
             copy_all(&from.join(name), &partial.join(name)).map_err(failed)?;
         }
+        // The marks of the launchers that run now (diagnostics.rs): each takes its own away where it knows it, and one left
+        // behind would count as a crash.
+        for mark in fs::read_dir(partial.join("diagnostics")).into_iter().flatten().flatten() {
+            if mark.file_name().to_string_lossy().starts_with("active-") {
+                fs::remove_file(mark.path()).map_err(failed)?;
+            }
+        }
         // A game that is in the old folder by default has to be named now.
         let mut cfg = cfg.clone();
         let output = cfg.output(paths);
         let built = output.read_dir().is_ok_and(|mut inside| inside.next().is_some());
         cfg.output = (built || output != paths.default_game_dir()).then(|| output.to_string_lossy().into_owned());
-        cfg.save(&Paths { data: partial.clone(), ..paths.clone() })?;
+        paths::write_whole(&partial.join("launcher.json"), cfg.text(&Paths { data: to.to_path_buf(), ..paths.clone() }).as_bytes())
+            .map_err(failed)?;
         for name in OWN {
             if to.join(name).exists() {   // from another time the launcher kept its data there
                 fs::create_dir_all(&before).and_then(|_| fs::rename(to.join(name), before.join(name))).map_err(failed)?;
@@ -658,6 +666,9 @@ mod tests {
         fs::create_dir_all(&exe_dir).unwrap();
         fs::create_dir_all(home.join("logs")).unwrap();
         fs::create_dir_all(home.join("ngx")).unwrap();
+        fs::create_dir_all(home.join("diagnostics")).unwrap();
+        fs::write(home.join("diagnostics/active-4242.json"), "{}").unwrap();   // this launcher's, until it ends
+        fs::write(home.join("diagnostics/game_crash.json"), "{}").unwrap();
         fs::write(home.join("logs/prepare-1.log"), "log").unwrap();
         fs::write(home.join("ngx/nvngx_dlss.dll"), "NVIDIA's").unwrap();
         let standalone = Paths { exe_dir: exe_dir.clone(), data: home.clone(), engine: None };
@@ -670,10 +681,13 @@ mod tests {
         assert!(exe_dir.join("portable.txt").is_file());
         assert_eq!(fs::read_to_string(portable.data.join("ngx/nvngx_dlss.dll")).unwrap(), "NVIDIA's");
         assert!(portable.data.join("logs/prepare-1.log").is_file() && !portable.data.join(PARTIAL).exists());
+        let marks: Vec<_> = fs::read_dir(portable.data.join("diagnostics")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(marks, ["game_crash.json"], "a running launcher's mark there would count as a crash at the next start");
         assert!(!home.join("launcher.json").exists() && !home.join("ngx").exists() && !home.join("logs").exists());
         let now = Config::load(&portable);
         assert_eq!(now.nup, cfg.nup);
         assert!(b.whole(&now.output(&portable)) && now.output(&portable) == home.join("game"), "the game stays and is found");
+        assert!(fs::read_to_string(portable.config_file()).unwrap().contains("\"D:/game.nup\""));
 
         // Back, over what an earlier time left there.
         fs::write(home.join("launcher.json"), "{}").unwrap();

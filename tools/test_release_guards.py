@@ -57,6 +57,10 @@ def translator_fixture(root: Path, xlate: Path) -> dict:
         p.unlink()
     (xlate / "totk_xlate").write_bytes(b"apphost")
     (xlate / "lib/Ryujinx.Graphics.Shader.dll").write_bytes(b"shader dll")
+    (xlate / "totk_xlate.deps.json").write_text(json.dumps({"libraries": {
+        "totk_xlate/1.0.0": {"type": "project"}, "Gommon/2.8.1.2": {"type": "package"},
+        "Humanizer.Core.it/3.0.10": {"type": "package"},
+        "runtimepack.Microsoft.NETCore.App.Runtime.linux-x64/10.0.16": {"type": "runtimepack"}}}))
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -71,6 +75,17 @@ def translator_fixture(root: Path, xlate: Path) -> dict:
                                    if p.is_file() and p.name != "build-report.json"}}
     (xlate / "build-report.json").write_text(json.dumps(report))
     return report
+
+
+def nuget_fixture(tc: Path) -> Path:
+    """The NuGet packages translator_fixture's translator was built with, as far as their licences go."""
+    packages = tc / "NuGet/packages"
+    for name, text in (("microsoft.netcore.app.runtime.linux-x64/10.0.16/LICENSE.TXT", ".NET's licence"),
+                       ("microsoft.netcore.app.runtime.linux-x64/10.0.16/THIRD-PARTY-NOTICES.TXT", ".NET's notices"),
+                       ("gommon/2.8.1.2/content/LICENSE", "Gommon's licence"), ("humanizer.core.it/3.0.10/logo.png", "")):
+        (packages / name).parent.mkdir(parents=True, exist_ok=True)
+        (packages / name).write_text(text)
+    return packages
 
 
 def program_fixture(cet: bool, wide: bool = True) -> bytes:
@@ -203,6 +218,7 @@ class StageGuardTests(unittest.TestCase):
                 (tc / tool).parent.mkdir(parents=True, exist_ok=True)
                 (tc / tool).touch()
             translator_fixture(root, xlate)
+            nuget_fixture(tc)
             with patch.object(engine, "ENGINE", root), patch.object(engine, "TC", tc), \
                     patch.object(engine, "XLATE_OUT", xlate), patch.object(engine, "XLATE_EXE", "totk_xlate"), \
                     patch.object(engine, "STAGE", stage), patch.object(engine, "WIN", False), \
@@ -215,6 +231,49 @@ class StageGuardTests(unittest.TestCase):
             self.assertTrue(info["dirty"])
             self.assertEqual(info["source_revision"], engine.engine_revision(info["files"]))
             self.assertEqual((stage / "source/VERSION").read_text(encoding="utf-8").strip(), release.version())
+
+    def test_a_linux_stage_without_the_translators_licences_stops(self):
+        # Up to 0.4.9 the AppImage carried .NET and four NuGet libraries with the translator, and no word of their
+        # licences: only the Windows side of the stage asked for .NET's
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tc, xlate, stage = root / "tc", root / "xlate", root / "stage"
+            for tool in ("python/bin/python3", "llvm/bin/clang", "bin/ninja"):
+                (tc / tool).parent.mkdir(parents=True, exist_ok=True)
+                (tc / tool).touch()
+            translator_fixture(root, xlate)
+            packages = nuget_fixture(tc)
+
+            def staged():
+                with patch.object(engine, "ENGINE", root), patch.object(engine, "TC", tc), \
+                        patch.object(engine, "XLATE_OUT", xlate), patch.object(engine, "XLATE_EXE", "totk_xlate"), \
+                        patch.object(engine, "STAGE", stage), patch.object(engine, "WIN", False), \
+                        patch.object(engine, "git", return_value=SimpleNamespace(stdout="")), \
+                        patch.object(engine, "source_files", return_value=[]), patch.object(engine, "LINUX_LICENSES", ()), \
+                        patch.object(engine, "copy_tree"), patch.object(engine, "stage_runtime_lib"), \
+                        patch.object(engine, "run", return_value=SimpleNamespace(returncode=0)):
+                    engine.cmd_stage(SimpleNamespace(allow_dirty=False))
+                return {p.name: p.read_text(encoding="utf-8") for p in (stage / "licenses").iterdir()}
+
+            texts = staged()
+            self.assertEqual(set(texts), {"ryujinx-LICENSE.txt", "dotnet-LICENSE.TXT", "dotnet-THIRD-PARTY-NOTICES.TXT",
+                                          "Gommon-LICENSE.txt", "Humanizer-LICENSE.txt"})
+            self.assertEqual(texts["Gommon-LICENSE.txt"], "Gommon's licence")
+            self.assertIn("Inflector", texts["Humanizer-LICENSE.txt"])
+            for gone, named in (("microsoft.netcore.app.runtime.linux-x64/10.0.16/LICENSE.TXT", "dotnet-LICENSE.TXT"),
+                                ("gommon/2.8.1.2/content/LICENSE", "Gommon 2.8.1.2")):
+                (packages / gone).unlink()
+                said = io.StringIO()
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+                    staged()
+                self.assertIn(named, said.getvalue())
+                nuget_fixture(tc)
+            # A version whose licence nobody looked at
+            with patch.dict(engine.NUGET_TEXTS, Humanizer="3.0.9"), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                staged()
+        for name in engine.NUGET_TEXTS:
+            self.assertIn("Copyright", (ROOT / f"packaging/licenses/nuget/{name}.txt").read_text(encoding="utf-8"))
 
     def test_stage_builds_the_runtime_library_with_the_bundles_compiler(self):
         # engine.py stage_runtime_lib: build_game.py --make-runtime-lib with the stage's own LLVM, deps and Ninja; a
@@ -251,25 +310,61 @@ class StageGuardTests(unittest.TestCase):
                     engine.stage_runtime_lib()
 
     def test_engine_revision_follows_only_what_makes_the_game(self):
-        base = {"source/runtime/a.c": "1", "source/compiler/backend.py": "2", "source/tools/x.py": "3",
-                "source/VERSION": "v1", "source/tests/t.py": "4", "source/README.md": "5", "python/python.exe": "6"}
+        base = {"source/runtime/a.c": "1", "source/compiler/backend.py": "2", "source/tools/build_game.py": "3",
+                "source/VERSION": "v1", "source/tests/t.py": "4", "source/README.md": "5", "python/python.exe": "6",
+                "source/tools/perf_summary.py": "7", "source/tools/hwrecomp/nup.py": "8", "deps/bin/SDL3.dll": "9",
+                "runtime-lib/libtotkrt.a": "10"}
         rev = engine.engine_revision(base)
         self.assertEqual(len(rev), 40)
-        # a release that changes only the version, a test, a notice or the bundled tools keeps the engine's id
-        for path in ("source/VERSION", "source/tests/t.py", "source/README.md", "python/python.exe"):
+        # a release that changes only the version, a test, a notice, the bundled tools or a developer's script keeps the
+        # engine's id, and so does the same source built once more (our SDL3.dll, the runtime library)
+        for path in ("source/VERSION", "source/tests/t.py", "source/README.md", "python/python.exe",
+                     "source/tools/perf_summary.py", "deps/bin/SDL3.dll", "runtime-lib/libtotkrt.a"):
             self.assertEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertEqual(engine.engine_revision({**base, "source/tests/new.py": "7"}), rev)
         # anything that goes into the game changes it
-        for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/x.py"):
+        for path in ("source/runtime/a.c", "source/compiler/backend.py", "source/tools/build_game.py",
+                     "source/tools/hwrecomp/nup.py"):
             self.assertNotEqual(engine.engine_revision({**base, path: "changed"}), rev, path)
         self.assertNotEqual(engine.engine_revision({**base, "source/recomp/new.py": "8"}), rev)
+        # a new compiler or library: up to 0.4.9 a release with only a newer SDL told our launcher's players nothing
+        for name in engine.GAME_PINS:
+            url, _, *named = engine.PINS[name]
+            with patch.dict(engine.PINS, {name: (url, "f" * 64, *named)}):
+                self.assertNotEqual(engine.engine_revision(base), rev, name)
+        with patch.dict(engine.PINS, {"ninja": ("", "f" * 64)}):
+            self.assertEqual(engine.engine_revision(base), rev)
+
+    def test_every_tool_a_setup_runs_counts_for_the_engine_revision(self):
+        # SETUP_TOOLS against the imports of what a setup runs: a new one left out would change the game unseen
+        source = engine.ENGINE
+        todo, seen = [source / p for p in ("compiler/backend.py", "tools/hwaoi.py", "tools/build_game.py", "recomp/gen.py",
+                                           "tools/build_xlate_hwaoi.py")], set()
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module, *(f"{node.module}.{a.name}" for a in node.names)] \
+                    if isinstance(node, ast.ImportFrom) and node.module else []
+                todo += [p for n in names for folder in ("tools", "recomp", ".")
+                         if (p := (source / folder / (n.replace(".", "/") + ".py"))).is_file()]
+        used = {p.relative_to(source / "tools").as_posix() for p in seen if p.is_relative_to(source / "tools")}
+        self.assertLessEqual({"hwaoi_aoc.py", "romfs_index.py", "hwrecomp/nup.py"}, used)
+        smoke = {"xlate_smoke.py"}   # the translator's check after its build
+        counted = lambda name: name in engine.SETUP_TOOLS or name.split("/")[0] + "/" in engine.SETUP_TOOLS
+        self.assertEqual({name for name in used if not counted(name)}, smoke)
+        for name in engine.SETUP_TOOLS:
+            self.assertTrue((source / "tools" / name).exists(), name)
 
     def test_the_bundle_leaves_the_translator_sources_out_and_its_paths_fit_windows(self):
         # GitHub #110: Windows' own "Extract all" left out a Ryujinx source 154 characters long in the zip, and the
         # setup stopped at its first check. The translator is built on the developer's PC; the bundle carries it built.
         files = list(engine.source_files())
         self.assertFalse([f for f in files if f.startswith("tools/vendor/ryujinx/")])
-        self.assertTrue(any(f.startswith("tools/vendor/macnativegames/") for f in files))   # the setup's extractors
+        self.assertTrue(any(f.startswith("tools/vendor/macnativegames/") for f in files))   # not all of tools/vendor/
         self.assertTrue((engine.ENGINE / "tools/vendor/ryujinx/LICENSE.txt").is_file())   # staged in licenses/
         top = "AgeOfDecomp-v0.0.0-Windows-x64/engine/source/"
         longest = max(files, key=len)
@@ -553,6 +648,39 @@ class ReleaseGuardTests(unittest.TestCase):
                     self.assertIn("Set up and play the game with RecompLauncher", r.stderr)
                     self.assertNotIn("window opened", r.stdout)
 
+    def test_every_library_of_the_window_has_its_licence(self):
+        # bundle-window.sh's `owner` with a dpkg that knows a file only by the path its package names, as Ubuntu 22.04's
+        # does: for libbz2 and six more that is /lib/..., and they were shipped without a word of their licences
+        script = (ROOT / "packaging/linux/bundle-window.sh").read_text(encoding="utf-8")
+        owner = script[script.index("owner() {"):script.index("\n}\n", script.index("owner() {")) + 3]
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no POSIX shell")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dpkg").write_text("#!/bin/sh\ncase $2 in\n"
+                                       "/lib/x/libbz2.so.1.0) echo 'libbz2-1.0:amd64: /lib/x/libbz2.so.1.0' ;;\n"
+                                       "/usr/lib/x/libgtk.so.3) echo 'diversion by a from: /b'; echo 'libgtk-3-0:amd64, other: x' ;;\n"
+                                       "*) echo \"dpkg-query: no path found matching pattern $2\" >&2; exit 1 ;;\nesac\n",
+                                       encoding="utf-8", newline="\n")
+            (root / "dpkg").chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ.get('PATH', '')}")
+            (root / "ask.sh").write_text("set -eu\n" + owner + "for f in /usr/lib/x/libbz2.so.1.0 /usr/lib/x/libgtk.so.3 "
+                                         '/usr/lib/x/libnew.so.1; do owner "$f" || echo none; done\n', encoding="utf-8", newline="\n")
+            r = subprocess.run([sh, (root / "ask.sh").as_posix()], capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.stdout.split(), ["libbz2-1.0", "libgtk-3-0", "none"], r.stderr)
+            # and what release.py asks of the folder it got
+            usr = root / "usr"
+            (usr / "lib/webkit").mkdir(parents=True), (usr / "share/licenses").mkdir(parents=True)
+            for name in ("libbz2.so.1.0", "webkit/WebProcess", "loaders.cache"):
+                (usr / "lib" / name).write_bytes(b"x")
+            self.assertEqual(release.unlicensed_window_files(usr), ["lib/libbz2.so.1.0", "lib/webkit/WebProcess"])
+            (usr / "share/licenses/libraries.txt").write_text("lib/libbz2.so.1.0 libbz2-1.0\nlib/webkit/WebProcess webkit\n")
+            (usr / "share/licenses/webkit.copyright").write_text("LGPL")
+            self.assertEqual(release.unlicensed_window_files(usr), ["lib/libbz2.so.1.0"])
+            (usr / "share/licenses/libbz2-1.0.copyright").write_text("bzip2")
+            self.assertEqual(release.unlicensed_window_files(usr), [])
+
     def test_linux_tarball_is_the_folder_under_one_top_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -699,12 +827,23 @@ class CaseNameTests(unittest.TestCase):
 
 
 class EngineTestSummaryTests(unittest.TestCase):
-    def state(self, body):
+    def run_file(self, body):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test_made_up.py"
             path.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n" + body +
                             "unittest.main()\n", encoding="utf-8")
-            return engine_tests.run(path)["state"]
+            return engine_tests.run(path)
+
+    def state(self, body):
+        return self.run_file(body)["state"]
+
+    def test_every_skip_is_named(self):
+        # A reason with an apostrophe was lost, and a file that passed named none: six tests ran in no CI job unseen
+        line = engine_tests.summary(self.run_file("        self.skipTest(\"the toolchain's compiler\")\n"))
+        self.assertRegex(line, r"^skipped test_made_up\.py \(\d+ s, 1 tests, 1 skipped\): the toolchain's compiler$")
+        line = engine_tests.summary(self.run_file("        pass\n    @unittest.skip('a \\\\ and \\'two\\'')\n    def test_b(self): pass\n"))
+        self.assertRegex(line, r"^passed  test_made_up\.py \(\d+ s, 2 tests, 1 skipped\): a \\ and 'two'$")
+        self.assertRegex(engine_tests.summary(self.run_file("        pass\n")), r"1 tests, 0 skipped\)$")
 
     def test_a_file_that_skipped_most_of_its_subtests_is_not_counted_as_passed(self):
         loop = ("        for n in range(4):\n            with self.subTest(n=n):\n"

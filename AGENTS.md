@@ -127,7 +127,8 @@ packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` an
                    window with its own WebKitGTK 4.1 + GTK 3 in usr/; .desktop; build-launcher.sh: the two programs
                    on Ubuntu 22.04; bundle-window.sh: the window's libraries from there as window.tar, GitHub #51),
                    licenses/ (licence texts of bundled parts whose package has none, libvpx and Ninja: `engine.py
-                   toolchain` adds them to the bundle's licences and stops when one is missing)
+                   toolchain` adds them to the bundle's licences and stops when one is missing; nuget/: those of the
+                   shader translator's packages, which `stage` adds)
 tools/             engine.py, release.py, fetch_refs.py, check_content.py, catalog_fmt.py, menu_texts.py,
                    make_game_icon.py, capture_window.ps1, smoke_game.py, engine_tests.py,
                    recomplauncher_check.py (+ .rs harness), provenance.py (docs/CODE_PROVENANCE.md), requirements-engine.txt (the bundle's Python packages),
@@ -152,8 +153,9 @@ The engine is ours and lives in `engine/source/` (`engine/ORIGIN.md`: imported f
    `engine/source/work/`, ignored), then `py tools/engine.py stage` refreshes `out/engine/<os>` (`--allow-dirty` with
    uncommitted engine changes; a release is never staged dirty). Stage also compiles runtime/ once into
    `runtime-lib/libtotkrt.a`, which a player's setup links instead of compiling it (additions.md, "prebuilt").
-3. The bundle's `source_revision` is a hash of the staged `compiler/ config/ recomp/ runtime/ tools/` files
-   (`engine_revision` in `tools/engine.py`), not a git commit: it changes only when the engine that makes the game
+3. The bundle's `source_revision` is a hash of the staged `compiler/ config/ recomp/ runtime/` files, the tools the setup
+   runs (`SETUP_TOOLS`) and the pinned compiler and libraries (`GAME_PINS`; `engine_revision` in `tools/engine.py`), not a
+   git commit: it changes only when the engine that makes the game
    changes. The launcher compares it with the build's and offers a rebuild when they differ (`engine_changed`).
 4. The engine no longer follows hwaoi-recomp (the maintainer, 2026-12-26: Age of Decomp's engine is its own; that
    project is thanked in the README's credits, `engine/ORIGIN.md` and the licence notices, which stay as GPL-3.0

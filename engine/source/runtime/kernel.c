@@ -68,6 +68,8 @@ struct RtThread {
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     uint64_t wsince;           // when the wait began (kern_cores_report)
+    const uint32_t *whs;       // W_SYNC: the handles it waits for, in guest memory, and how many
+    int whn;
     RtThread *next;            // wait list
     RtThread *lock_next;       // W_LOCK subset of the wait list, in the same order (holding G)
     RtThread *all;             // every thread
@@ -97,6 +99,10 @@ struct RtThread {
     uint64_t ap_rip;           // the interrupted host rip kern_ap_stub returns to
     uint64_t ap_last;          // the last redirect attempt on this owner
     int ap_pending;            // redirected to kern_ap_stub, which has not reached kern_ap_yield yet
+    int ap_stop, ap_ending;    // a waiter is stopping this thread, without G (stop_begin); thread_finish waits for that
+    // what a frame went into (kern_frame_take; holding G): the presenting and the main thread only
+    int timed, fr_st;
+    uint64_t fr_since, fr_ns[S_N];
     // TOTK_CORE_DIAG (holding G, except dg_host_end, which only the thread itself writes)
     uint64_t dg_since;         // as a waiter: core wait start
     int dg_cls;                // as a waiter: DG_* class at the start of the wait
@@ -161,8 +167,18 @@ static void wait_add(WaitRec *w, int st, uint64_t obj, uint32_t waker, uint64_t 
         }
 }
 
+// The same for the log's slow frames, always on and only for the two threads they are about: one clock read at each of
+// their state changes.
+static void frame_share(RtThread *t, int st) {
+    uint64_t now = kern_now_ns();
+    t->fr_ns[t->fr_st] += now - t->fr_since;
+    t->fr_st = st;
+    t->fr_since = now;
+}
+
 // Close the current state's interval and enter st.
 static void acct(RtThread *t, int st) {
+    if (t->timed) frame_share(t, st);
     if (!(rt_trace & RT_TRACE_SCHED)) return;
     uint64_t now = kern_now_ns();
     if (t->st_since) {
@@ -260,10 +276,15 @@ static void wake(RtThread *t, uint32_t res) {
     plat_cond_signal(&t->cv);
 }
 
+// Those that would find something: each takes a virtual core to look (SVC 0x18), so one that would only sleep again is
+// left alone. A handle that is none any more is an answer too. Everything that signals an object comes here afterwards.
+static int sig_obj(uint32_t h, int *bad);
 static void wake_sync_waiters(void) {
     for (RtThread *w = g_wait; w;) {
         RtThread *n = w->next;
-        if (w->wkind == W_SYNC) wake(w, (uint32_t)-1);
+        int found = 0, bad = 0;
+        for (int i = 0; w->wkind == W_SYNC && i < w->whn && !found && !bad; i++) found = sig_obj(w->whs[i], &bad);
+        if (found || bad) wake(w, (uint32_t)-1);
         w = n;
     }
 }
@@ -301,15 +322,19 @@ static int kspin(const int *p, int at_least, uint64_t ns) {
     return ok;
 }
 
-// SleepConditionVariableSRW counts milliseconds: round up (late is legal, early is not) and re-check the deadline
-// against the performance counter, because the wait may also end early.
-static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
+static void wait_link(RtThread *t, int kind) {
     t->wkind = kind;
     t->woke = 0;
     t->wseq = ++g_wseq;
     t->next = g_wait;
     g_wait = t;
     if (kind == W_LOCK) wait_lock_link(t);
+}
+
+// The wait of t, which wait_link began.
+// SleepConditionVariableSRW counts milliseconds: round up (late is legal, early is not) and re-check the deadline
+// against the performance counter, because the wait may also end early.
+static uint32_t block_inner(RtThread *t, int64_t ns) {
     if (ns == 0) {
         wait_unlink(t);
         t->wkind = W_NONE;
@@ -746,12 +771,41 @@ __asm__(".text\n"
 
 enum { AP_NONE, AP_RETRY, AP_SENT };
 
-// The waiter w interrupts its target owner if that runs top-level game code (holding G; the owner is stopped only
-// between plat_intr_stop and plat_intr_resume, during which nothing here takes a lock).
+// A stop waits without G. plat_intr_stop ends when the thread has run again, and on a PC whose processors are all busy
+// that took up to 130 ms (4 processors, 8 busy threads): with G held no thread could enter the kernel for so long, the
+// three virtual cores and the sound stood still. What G ruled out while it was held, and what does now:
+// - o ends, and its host thread's handle and its RtThread are freed: thread_finish waits while ap_stop is set;
+// - a second waiter stops o at the same time: ap_stop, looked at and set under G;
+// - o gives its core up before it stands, and perhaps has another one by then: it is found in host code and goes on
+//   untouched, or in game code, and a redirection is right even so: kern_ap_yield asks again, under G, whether o was asked
+//   and somebody better waits for the core it has then, and goes back if not;
+// - o's fields change under the waiter's hands: cur_core, ap_pending and ap_rip are written by o itself, or for it while
+//   it waits for a core, which it does in host code. So they are still while o stands in game code at host depth 0; it
+//   holds no host lock there either. Found anywhere else it may hold G: nothing between the two calls takes a lock;
+// - the waiter is given a core, or another target, meanwhile: core_take looks again before it sleeps.
+// stop_begin: G held, released on return; 1 when o stands. stop_end takes G again; the caller has let o go on before.
+static uint64_t g_stop_frame, g_stop_most;   // the longest stop since the last present, and since the counters' last line
+static int stop_begin(RtThread *o, uint64_t *rip, uint64_t *rsp) {
+    PlatIntr *h = o->hthr;
+    o->ap_stop = 1;
+    unlock();
+    return plat_intr_stop(h, rip, rsp);
+}
+
+static void stop_end(RtThread *o, uint64_t ns) {
+    lock();
+    if (ns > g_stop_frame) g_stop_frame = ns;
+    if (ns > g_stop_most) g_stop_most = ns;
+    o->ap_stop = 0;
+    if (o->ap_ending) plat_cond_signal(&o->cv);
+}
+
+// The waiter w interrupts its target owner if that runs top-level game code. Holding G, which is released meanwhile
+// unless the answer is AP_NONE.
 static int ap_try(RtThread *w) {
     RtThread *o = w->target;
     if (!o || o->cur_core < 0 || !o->preempt) return AP_NONE;
-    if (!o->hthr) return AP_RETRY;
+    if (!o->hthr || o->ap_stop) return AP_RETRY;
     volatile uint16_t *tl = ap_tlr(o);
     if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0) {
         g_ap_host++;
@@ -765,35 +819,34 @@ static int ap_try(RtThread *w) {
     uint64_t now = kern_now_ns();
     if (o->ap_last && now - o->ap_last < AP_GAP_NS) return AP_RETRY;
     o->ap_last = now;
-    uint64_t rip, rsp;
-    if (!plat_intr_stop(o->hthr, &rip, &rsp)) {
-        g_ap_fail++;
-        return AP_RETRY;
+    uint64_t rip, rsp, *count = &g_ap_fail, to = 0;
+    int r = AP_RETRY, lost = 0, stood = stop_begin(o, &rip, &rsp);
+    uint64_t took = kern_now_ns() - now;
+    if (stood) {
+        if (rip < g_gen_lo || rip > g_gen_hi) count = &g_ap_pc;
+        else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0) count = &g_ap_host;
+        else if (tl[0]) {
+            tl[1] = 1;
+            count = &g_ap_deferred;
+        } else {
+            // Still in lifted code with a redirection pending: it was lost. One that was not keeps the owner out of
+            // lifted code (in kern_ap_stub, then waiting for G) until kern_ap_yield has cleared ap_pending.
+            lost = o->ap_pending;
+            o->ap_rip = rip;
+            o->ap_pending = 1;
+            to = (uint64_t)(uintptr_t)kern_ap_stub;
+        }
+        if (!plat_intr_resume(o->hthr, to)) {
+            count = &g_ap_fail;
+        } else if (to) {
+            count = &g_ap_sent;
+            r = AP_SENT;
+        }
     }
-    int r = AP_RETRY;
-    uint64_t to = 0;
-    if (rip < g_gen_lo || rip > g_gen_hi)
-        g_ap_pc++;
-    else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0)
-        g_ap_host++;
-    else if (tl[0]) {
-        tl[1] = 1;
-        g_ap_deferred++;
-    } else {
-        // Still in lifted code with a redirection pending: it was lost. One that was not keeps the owner out of lifted
-        // code (in kern_ap_stub, then waiting for G) until kern_ap_yield clears ap_pending, which takes G, held here.
-        if (o->ap_pending) g_ap_lost++;
-        o->ap_rip = rip;
-        o->ap_pending = 1;
-        to = (uint64_t)(uintptr_t)kern_ap_stub;
-    }
-    if (!plat_intr_resume(o->hthr, to)) {
-        o->ap_pending = 0;
-        g_ap_fail++;
-    } else if (to) {
-        g_ap_sent++;
-        r = AP_SENT;
-    }
+    stop_end(o, took);
+    ++*count;
+    g_ap_lost += (uint64_t)lost;
+    if (to && r != AP_SENT) o->ap_pending = 0;   // it went on where it stood
     if (r == AP_SENT && g_ap_log < AP_LOG_N) {
         g_ap_log++;
         rt_log("kernel: interrupt %#x p%d at exe+%#llx rsp %#llx for %#x p%d", o->handle, o->prio,
@@ -915,14 +968,18 @@ static void dg_done(RtThread *t) {
 }
 
 // Once per long DG_GAME or DG_HOST wait: where the owner's host thread runs (module and offset), its latest SVC and
-// its guest lr. Holding G; the owner is resumed before anything that could take a lock it holds.
+// its guest lr. Holding G, which is released while the owner is stopped (stop_begin).
 static void dg_sample(RtThread *t) {
     RtThread *o = t->target;
-    if (!o || o->cur_core < 0 || !o->hthr || g_dg_samples >= DG_SAMPLES) return;
-    uint64_t rip, rsp;
-    if (!plat_intr_stop(o->hthr, &rip, &rsp)) return;
-    int depth = __atomic_load_n(&o->host_depth, __ATOMIC_RELAXED);
-    plat_intr_resume(o->hthr, 0);
+    if (!o || o->cur_core < 0 || !o->hthr || o->ap_stop || g_dg_samples >= DG_SAMPLES) return;
+    uint64_t rip, rsp, t0 = kern_now_ns();
+    int depth = 0, stood = stop_begin(o, &rip, &rsp);
+    if (stood) {
+        depth = __atomic_load_n(&o->host_depth, __ATOMIC_RELAXED);
+        plat_intr_resume(o->hthr, 0);
+    }
+    stop_end(o, kern_now_ns() - t0);
+    if (!stood) return;
     g_dg_samples++;
     char mn[256] = "?";
     uintptr_t m = 0;
@@ -939,15 +996,16 @@ static void dg_sample(RtThread *t) {
 void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
     if (g_ap_can && frame && frame % 600 == 0) {   // TOTK_ASYNC_PREEMPT counters since the start
         lock();
-        uint64_t v[9] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36,
-                         g_ap_lost};
+        uint64_t v[10] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36,
+                          g_ap_lost, g_stop_most};
+        g_stop_most = 0;
         unlock();
         rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there, %llu lost "
                "on the way; refused: %llu in a host call, %llu outside game code, %llu preemption disabled, "
-               "%llu in a fault or not stopped; %llu waits ended in the first spin; SVC 0x36 %llu",
+               "%llu in a fault or not stopped; %llu waits ended in the first spin; SVC 0x36 %llu; longest stop %.1f ms",
                (unsigned long long)frame, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[8],
                (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5],
-               (unsigned long long)v[6], (unsigned long long)v[7]);
+               (unsigned long long)v[6], (unsigned long long)v[7], v[9] / 1e6);
     }
     if (g_diag <= 0) return;
     DgWindow w;
@@ -1041,6 +1099,7 @@ static void core_put(RtThread *t) {
     if (t->ap_pending) {   // t itself runs this and not kern_ap_yield, which clears the flag first: it was never there
         t->ap_pending = 0;
         g_ap_lost++;
+        plat_intr_settle(t->hthr);
     }
     if (t->preempt && t->pre_since) {   // sched trace: time from the preempt request to this release
         uint64_t d = kern_now_ns() - t->pre_since;
@@ -1137,6 +1196,11 @@ static void core_kick(void) {
     }
 }
 
+// Priorities changed without a thread that came or went: somebody who waits may be better than an owner now.
+static void core_ask(void) {
+    if (g_core_wait) core_kick();
+}
+
 static void core_take(RtThread *t) {
     if (t->cur_core >= 0) return;
     if (!cores_enabled()) {
@@ -1191,6 +1255,7 @@ static void core_take(RtThread *t) {
         uint32_t ms = 0;   // 0: until signalled
         if (g_ap_int || (g_ap_can && kern_now_ns() - t->csince >= AP_RESCUE_NS)) {
             if (ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+            if (t->cur_core >= 0) break;        // given while ap_try was without G: its signal found nobody asleep
         } else if (g_ap_can && t->target) {
             ms = AP_RESCUE_NS / 1000000;
         }
@@ -1231,13 +1296,19 @@ static void core_take(RtThread *t) {
     acct(t, S_RUN);
 }
 
+// The wait is linked before the core goes: a mutex's owner that waits for a core counts at t's priority from now on
+// (eff_prio), so it has to be seen when the core is given away, and when it may not use that one somebody is asked for
+// another (core_kick). Otherwise it slept on, and t with it, until something else made the kernel look again
+// (tests/hwaoi/test_kernel_threads.py: as long as an unrelated thread in between had game code to run).
 static uint32_t block(RtThread *t, int kind, int64_t ns) {
     t->waker = 0;
-    if (ns == 0) return block_inner(t, kind, ns);
+    wait_link(t, kind);
+    if (ns == 0) return block_inner(t, ns);
     core_put(t);
+    if (kind == W_LOCK) core_ask();
     acct(t, st_of(kind));
     t->nblk++;
-    uint32_t r = block_inner(t, kind, ns);
+    uint32_t r = block_inner(t, ns);
     core_take(t);
     return r;
 }
@@ -1343,15 +1414,17 @@ void kern_ap_yield(void) {
     RtThread *t = tcur;
     lock();
     t->ap_pending = 0;
-    if (t->preempt && t->cur_core >= 0 && !ap_disabled(t) && core_better_waiter(t, t->cur_core)) {
+    int better = t->preempt && t->cur_core >= 0 && !ap_disabled(t) && core_better_waiter(t, t->cur_core);
+    if (better) {
         if (g_diag > 0) {
             t->dg_pc = t->cur->pc;
             t->dg_lr = t->cur->x[30];
         }
         g_ap_taken++;
         core_put(t);
-        core_take(t);
     }
+    plat_intr_settle(t->hthr);   // it came here with a better host priority (plat_intr_stop)
+    if (better) core_take(t);
     unlock();
 }
 
@@ -1673,6 +1746,7 @@ static void thread_finish(RtThread *t) {
     core_put(t);
     for (RtThread *w = g_all; w; w = w->all)
         if (w->target == t) w->target = NULL;
+    for (t->ap_ending = 1; t->ap_stop;) plat_cond_wait(&t->cv, &G);   // somebody is stopping this thread (stop_begin)
     acct(t, S_OFF);
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
@@ -1732,6 +1806,29 @@ uint64_t kern_threads_created(void) {
 
 Cpu *kern_cpu(void) { return tcur ? tcur->cur : NULL; }
 
+// perf_present, every present: what the presenting and the game's main thread did since the last one.
+static void frame_times(RtThread *t, KernTimes *out) {   // holding G
+    if (!t) return;
+    frame_share(t, t->fr_st);   // the state it is in goes on
+    const uint64_t *ns = t->fr_ns;
+    *out = (KernTimes){.run = ns[S_RUN], .core = ns[S_CORE], .host = ns[S_HOST], .sleep = ns[S_SLEEP],
+                       .others = ns[S_SYNC] + ns[S_CV] + ns[S_LOCK] + ns[S_ADDR]};
+    memset(t->fr_ns, 0, sizeof t->fr_ns);
+}
+
+void kern_frame_take(KernFrame *f) {
+    memset(f, 0, sizeof *f);
+    lock();
+    RtThread *t = tcur;
+    if (t && !t->timed) t->timed = 1, t->fr_st = t->cur_core >= 0 ? S_RUN : S_HOST, t->fr_since = kern_now_ns();
+    frame_times(t, &f->present);
+    if (g_main == t) f->game = f->present;
+    else frame_times(g_main, &f->game);
+    f->stop = g_stop_frame;
+    g_stop_frame = 0;
+    unlock();
+}
+
 uint32_t kern_main_thread(Cpu **cpu) {
     if (tcur) {
         if (!tcur->is_main) rt_fatal("kern_main_thread on guest thread %#x, not the main thread", tcur->handle);
@@ -1755,6 +1852,7 @@ uint32_t kern_main_thread(Cpu **cpu) {
     t->hthr = self;
     thr_link(t);
     g_main = t;
+    t->timed = 1, t->fr_since = kern_now_ns();
     g_main_stack = stack;
     core_take(t);
     unlock();
@@ -2041,7 +2139,10 @@ int kern_svc(Cpu *c, uint32_t imm) {
         }
         lock();
         RtThread *t = h_get((uint32_t)x[0], O_THREAD);
-        if (t) t->prio = (int)x[1];
+        if (t) {
+            t->prio = (int)x[1];
+            core_ask();
+        }
         x[0] = t ? R_OK : R_BAD_HANDLE;
         unlock();
         return 1;
@@ -2068,6 +2169,10 @@ int kern_svc(Cpu *c, uint32_t imm) {
             if (t == tcur && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) {   // move off a forbidden core
                 core_put(t);
                 core_take(t);
+            } else if (t->cur_core < 0) {   // it may wait for one: an idle core is allowed now, or another owner to ask
+                for (int i = 0; i < NCORE; i++)
+                    if (core_allowed(t, i) && !g_core_owner[i]) core_grant(i);
+                core_ask();
             }
         }
         x[0] = t ? R_OK : R_BAD_HANDLE;
@@ -2117,6 +2222,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
     case 0x1B:   // ArbitrateUnlock(x0 address)
         lock();
         lock_handoff(x[0]);
+        core_ask();   // the caller no longer counts at the priority of those who waited for it
         unlock();
         x[0] = R_OK;
         return 1;
@@ -2154,6 +2260,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
         int cnt = (int)x[1], n = 0;
         lock();
         for (RtThread *w; (cnt <= 0 || n < cnt) && (w = pick(W_CONDVAR, key)); n++) lock_acquire_for(w, w->waddr, w->wtag);
+        core_ask();   // those who wait for the mutex now raise its owner
         int left = 0;
         for (RtThread *w = g_wait; w && !left; w = w->next) left = w->wkind == W_CONDVAR && w->wkey == key;
         if (!left) st32(key, 0);
@@ -2297,6 +2404,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 left = ns - (int64_t)spent;
             }
             t->wobj = n ? hs[0] | (uint64_t)n << 32 : 0;
+            t->whs = hs, t->whn = n;
             g_sync_blocks++;
             if (block(t, W_SYNC, left) == R_TIMEOUT) {
                 r = R_TIMEOUT;

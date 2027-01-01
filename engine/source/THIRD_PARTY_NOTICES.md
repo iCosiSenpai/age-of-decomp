@@ -7,7 +7,9 @@ and, for each system, the compiler that builds the game on the player's PC: on W
 (built with libusb), Opus, libvpx, Zstandard, the Vulkan headers and import library, Vulkan Memory Allocator and zlib; on
 Linux python-build-standalone, LLVM's clang and lld, files of the Steam Runtime 3 "sniper" SDK (glibc, the Linux headers,
 GCC 14's runtime and libstdc++), SDL3, Opus, libvpx, Zstandard, the Vulkan headers and loader link library, Vulkan Memory
-Allocator and Ninja. The shader translator is a self-contained .NET 10 build. On Windows it also carries, for the game
+Allocator and Ninja. The shader translator is a self-contained .NET 10 build, with the NuGet packages of Ryujinx's
+common code: Gommon 2.8.1.2 (MIT), Humanizer 3.0.10 (MIT), MsgPack.Cli 1.0.1 (Apache-2.0),
+Microsoft.IO.RecyclableMemoryStream 3.0.1 (MIT) and System.CodeDom 4.4.0 (MIT). On Windows the bundle also carries, for the game
 itself, NVIDIA Streamline's signed DLLs (`streamline/`) and the AMD FSR SDK's two signed Vulkan DLLs (`fsr/`). The
 bundle's `licenses/` folder holds each component's licence text; `bundle.json` records the SHA-256 of every shipped file.
 It contains no game shaders or code.
