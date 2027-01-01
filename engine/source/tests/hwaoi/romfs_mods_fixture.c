@@ -39,6 +39,8 @@ void rt_fatal(const char *fmt, ...) {
 void rt_sha256(const void *p, size_t n, uint8_t out[32]) { sha256(p, n, out); }
 
 void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n; }   // no guest memory here: reads go into the fixture's own
+static uint64_t told_at, told_n;   // what the graphics side heard was written
+void nvn_guest_written(uint64_t a, uint64_t n) { told_at = a, told_n = n; }
 
 const char *cfg_get(const char *name) { return getenv(name); }
 
@@ -89,6 +91,8 @@ int main(int argc, char **argv) {
         if (romfs_size(&size, h) || size < 0 || size >= (int64_t)sizeof buf ||
             romfs_read(&got, h, 0, buf, (uint64_t)size) || got != (uint64_t)size) {
             printf("unreadable %s\n", argv[i]);
+        } else if (size && (told_at != (uintptr_t)buf || told_n != got)) {
+            printf("the graphics side does not hear of the read of %s\n", argv[i]);
         } else {
             printf("file %s %lld %s\n", argv[i], (long long)size, buf);
         }

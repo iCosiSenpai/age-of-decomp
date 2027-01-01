@@ -102,6 +102,9 @@ static int64_t read_at(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
         mem_thaw((uintptr_t)buf, n);   // the kernel's write would fail on a frozen page instead of faulting. A read that
         got = plat_file_pread(f, buf, n, off);   // takes longer than that holds (5 s) can meet one all the same: -2
     }
+    // Windows reports a page as written when the read begins; the bytes come later. A texture there that was looked at in
+    // between was taken over with the old ones, for good: 199 of 200 reads in a test, when the file was not cached.
+    if (got > 0) nvn_guest_written((uintptr_t)buf, (uint64_t)got);
     return got < 0 ? -1 : got;
 }
 

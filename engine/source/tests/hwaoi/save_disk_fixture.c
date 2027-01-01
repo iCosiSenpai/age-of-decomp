@@ -51,6 +51,7 @@ const char *cfg_value(const char *name) { return (void)name, "en"; }
 unsigned cfg_version(void) { return 1; }
 const char *ov_language(void) { return "en-US"; }
 void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n; }
+void nvn_guest_written(uint64_t a, uint64_t n) { (void)a, (void)n; }
 
 // ---- the parts of the runtime the probe calls the overrides through
 #ifdef _WIN32

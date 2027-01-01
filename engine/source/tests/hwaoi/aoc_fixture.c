@@ -29,6 +29,8 @@ void rt_log(const char *fmt, ...) {
 }
 static int frozen;   // so many reads find their buffer read-only (memory.c), unless mem_thaw comes in between
 void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n, frozen -= frozen > 0; }
+static uint64_t told_at, told_n;   // what the graphics side heard was written
+void nvn_guest_written(uint64_t a, uint64_t n) { told_at = a, told_n = n; }
 const RtConfig *rt_config(void) { return NULL; }
 void fs_trace(const char *what, const char *path) { (void)what, (void)path; }
 int romfs_owns(const char *path) { return path && !strncmp(path, "rom:", 4); }
@@ -98,6 +100,7 @@ static void read_all(const char *path, const char *want) {
     CHECK(aoc_open(&h, path, FS_OPEN_READ) == 0 && aoc_handle(h), "open %s", path);
     CHECK(aoc_size(&size, h) == 0 && size == (int64_t)strlen(want), "size %s", path);
     CHECK(aoc_read(&got, h, 0, buf, sizeof buf) == 0 && got == strlen(want) && !memcmp(buf, want, got), "read %s", path);
+    CHECK(told_at == (uintptr_t)buf && told_n == got, "the graphics side hears of a read %s", path);
     CHECK(aoc_read(&got, h, 2, buf, 1) == 0 && got == 1 && buf[0] == want[2], "offset read %s", path);
     memset(buf, 0, sizeof buf), frozen = 3;
     CHECK(aoc_read(&got, h, 0, buf, sizeof buf) == 0 && got == strlen(want) && !memcmp(buf, want, got), "refused read %s", path);

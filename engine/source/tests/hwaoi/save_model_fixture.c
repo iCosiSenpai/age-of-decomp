@@ -604,6 +604,7 @@ uint32_t aoc_open_directory(uint64_t *o, const char *p, int m) { return (void)o,
 uint32_t aoc_read_directory(int64_t *c, void *e, uint64_t h, int64_t m) { return (void)c, (void)e, (void)h, (void)m, 1; }
 void aoc_close_directory(uint64_t h) { (void)h; }
 void mem_thaw(uint64_t a, uint64_t n) { (void)a, (void)n; }
+void nvn_guest_written(uint64_t a, uint64_t n) { (void)a, (void)n; }
 void *mem_kernel_alloc(uint64_t n, uint64_t a) { return (void)a, m_malloc(n); }
 void mem_kernel_free(void *p, uint64_t n) { (void)p, (void)n; }
 void *plat_aligned_alloc(size_t n, size_t a) { return (void)a, m_malloc(n); }

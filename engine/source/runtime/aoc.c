@@ -410,6 +410,7 @@ uint32_t aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint6
         if (r <= 0) rt_fatal("aoc: read failure in %s", aocs[e.aoc].files[e.file].path);
         done += (uint64_t)r;
     }
+    if (done) nvn_guest_written((uint64_t)(uintptr_t)buffer, done);   // as in romfs.c read_at
     *out = done;
     return 0;
 }
