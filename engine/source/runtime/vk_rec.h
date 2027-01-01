@@ -22,6 +22,8 @@ void rec_end(void);                   // waits for the recorder; no-op when rec_
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n);
 VkResult rec_end_result(void);        // what vkEndCommandBuffer answered the recorder, after rec_end_cb returned 1
 void rec_drain(void);                 // waits until the recorder made every call queued so far
+// Copies n bytes on the recorder, in order with the part's packets (done when the part ends); at once without it.
+void rec_copy(void *to, const void *from, size_t n);
 void rec_stats_log(void);             // TOTK_TRACE=perf: packets, bytes, drains and waits since the last call
 
 // Extension commands called through device function pointers.

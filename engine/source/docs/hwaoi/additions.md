@@ -307,3 +307,22 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
 - **Large textures by their written rows** (`tex_rows.h`, `vk_texture.c upload_rows`): an uncompressed 2D texture of
   256 KiB or more, one level, one layer, whose storage was written since its last upload gets the rows of those pages only
   (`vk_mem_changed_spans`, after `vk_mem_changed_snap` made the snapshot). Everything else is uploaded whole.
+- **A texture is known by its content, not by its slot** (`vk_texture.c TexName`, `vk_texture_slot_token`): the game (KTGL)
+  registers every texture a draw binds in the next slot of a ring of 32,768, 1,400 to 3,000 times a frame in a battle, while
+  the whole ring holds 130 to 1,000 different ones. Slots with the same texture and view share one name, its serial is in the
+  token, and everything the replay keeps of a texture (`TokenEnt`: type and subresource, `TexDescEnt`: descriptor) is kept
+  under the token, never under the handle. The token is one word, read without the texture lock
+  (`tests/hwaoi/test_slot_token.py`: `slots_gen` is bumped after what changed, in `tex_gen_bump` and `descriptor_registered`).
+  Since slots share tokens, the answer of a lookup is kept only when the slot, asked again under the lock, still has the token
+  that was read before (`type_kept`): a registration can come between. These memories last from
+  one submission to the next: `descriptor_state` looks at `vk_mem_pool_gen`, not at `vk_mem_gen`, which counts submissions.
+  `SHADER_MEMO=check`, `TEX_MEMO=check` and `BIND_SKIP=check` compute every kept answer again and stop at a difference.
+- **Uniform blocks as of the submit call** (`vk_usnap.c`): the game rewrites about 62 KiB of them in every frame of a battle
+  (seen in Ambush in the Depths) before the GPU is done with them, from 1 ms after `nvnQueueSubmitCommands` returned. The replay on the submitting
+  thread is safe, since the call returns after it, and lets the recorder make the copy (`rec_copy`,
+  `tests/hwaoi/test_recorder_copy.py`); `REPLAY_ASYNC=1` takes the copy before it queues the submission (`vk_usnap_take`,
+  GitHub #195, `tests/hwaoi/test_usnap_at_submit.py`), and the blocks the replay reads itself, the camera among them, come from
+  that copy too (`vk_usnap_read`).
+- **Where the replay's time goes**: `TOTK_PROFILE=<path>` with `TOTK_PROFILE_REPLAY=1` samples the thread that replays the
+  game's submissions, `TOTK_BIND_STATS=1` counts what is looked up again, and the log's `perf: … gpu avg` line has the draws
+  and dispatches of a frame.

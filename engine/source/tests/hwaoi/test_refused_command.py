@@ -71,7 +71,7 @@ def left_out_source(d):
 def short_source():
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     d = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
-    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
+    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n && !only_binds) maybe_split(ex);")
     return HEAD + r"""
 VkExecFrame vk_exec_frame;
 static _Thread_local int x_here = 1;
@@ -184,7 +184,7 @@ int main(void) {
 def replay_source():
     x = (ROOT / "runtime/vk_exec.c").read_text(encoding="utf-8")
     d = (ROOT / "runtime/vk_exec_draw.c").read_text(encoding="utf-8")
-    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n) maybe_split(ex);")
+    again = between(x, "        if (__builtin_expect(vk_mem_back_wanted(), 0)", "        if (split_draws >= split_n && !only_binds) maybe_split(ex);")
     first = "        runs_again = !twice;\n" if "        runs_again = !twice;\n" in x else ""
     prepare = function(d, "static int prepare_draw(")
     tail = prepare[prepare.index("    bind_vertex_buffers(ex);"):]
@@ -318,6 +318,7 @@ static uint32_t submit_epoch = 1, tex_gen = 1, slots_gen = 1;
 static uint64_t n_checks, gpu_writes;
 #define MADE(e) """ + ("(e)->owed = 0" if "e->owed = 0" in t else "(void)0") + "\n" + between(t, "#define AGEN_N 4096", "static volatile int32_t tex_ready;") + r"""
 static Tex tex;
+static TexName name;
 static DescSlot slot = {.kind = DESC_TEXTURE};
 static DescSlot *descriptor_slot(const dpool_ref *pool, int id, uint32_t limit, int create) {(void)pool;(void)id;(void)limit;(void)create;return &slot;}
 static Tex *slot_resolve(TexSlot *s, view_t *v, int *hv) {(void)s;memset(v,0,sizeof *v);*hv=0;return &tex;}
@@ -355,8 +356,8 @@ void rt_fatal(const char *fmt, ...) {(void)fmt;CHECK(0);abort();}
                   function(t, "static int make_fresh_snap(Tex *e) {" if "static int make_fresh_snap(Tex *e) {" in t else "static void make_fresh_snap(Tex *e) {"),
                   function(t, "const VkTexImage *vk_texture_by_id_locked("), written)) + r"""
 static void fresh(void) {   // a new entry over storage the game wrote
-    memset(&tex,0,sizeof tex);memset(&slot.u,0,sizeof slot.u);
-    tex.pub.mirrored=1;tex.pub.addr=tex.key.addr=0x10000;tex.t.L.size=0x2000;slot.u.tex.t.mem=(void *)(uintptr_t)0x10000;
+    memset(&tex,0,sizeof tex);memset(&name,0,sizeof name);slot.u.tex=&name;
+    tex.pub.mirrored=1;tex.pub.addr=tex.key.addr=0x10000;tex.t.L.size=0x2000;name.s.t.mem=(void *)(uintptr_t)0x10000;
     submit_epoch++;uploads=0;whole=1;back_wanted=refused_here=0;
 }
 static void given_back(void) {back_wanted=whole=0;vk_mem_refused_here();}

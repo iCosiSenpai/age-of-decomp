@@ -34,13 +34,14 @@ TIMEOUT = 900
 # the geometry_passthrough*, geometry_pipeline, geometry_shader_cache, geometry_subgroup, float_minmax*, vk_*_probe,
 # xlate_*, storage_candidates_gpu, nvn_submit_ticks and vk_resource_frontier tests need a translator build, spirv-val or
 # the Vulkan SDK named on the command line; installer_e2e installs into a folder from the game; menu_preview_test draws
-# on a GPU (AGENTS.md, Testing); prototype/* import a module that is not there; and descriptor_pool_cache,
-# descriptor_pool_registry, geometry_context_log, geometry_replay, native_exit_capture, nvn2_indirect_c0,
+# on a GPU (AGENTS.md, Testing); prototype/* import a module that is not there; and geometry_context_log,
+# geometry_replay, native_exit_capture, nvn2_indirect_c0,
 # nvn2_shader_control, nvn_mode_trace, nvn_push_constants, spirv_interface, storage_candidates_runtime, vk_prefix_read,
 # geometry_ordering_probe and shader_failure_replay fail to compile, link or pass against today's runtime.
 # worktree_test is about upstream's own folder of agent notes.
 OUTSIDE = ["build_xlate_options_test.py", "check_content_test.py", "pack_shader_cache_test.py", "spin_waits_test.py"]
-OUTSIDE_WINDOWS = {"geometry_program_control_test.py": ["cc"], "indirect_reset_test.py": ["cc"],
+OUTSIDE_WINDOWS = {"descriptor_pool_cache_test.py": ["cc", "deps"], "descriptor_pool_registry_test.py": ["cc", "deps"],
+                   "geometry_program_control_test.py": ["cc"], "indirect_reset_test.py": ["cc"],
                    "nvn2_compute_c0_test.py": ["cc"], "nvn_wait_sync_test.py": ["cc"],
                    "stencil_clear_test.py": ["cc", "deps"], "vk_memory_inspect_test.py": ["cc", "deps"]}
 

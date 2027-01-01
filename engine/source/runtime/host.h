@@ -37,6 +37,7 @@ uint64_t perf_begin(void);                      // start time of a wait; pair wi
 void perf_end(int kind, uint64_t t0);           // counts presentation/replay-thread and scoped submission time
 void perf_replay(uint64_t t0);                  // replay (NVN -> Vulkan recording) time on any thread, waits inside it included
 void perf_replay_thread(void);                  // the calling thread replays for the render thread: perf_end counts its waits
+void perf_submit_thread(void);                  // the calling thread replays a submission of the game (TOTK_PROFILE_REPLAY)
 unsigned perf_replay_scope_begin(void);         // synchronous submissions may come from a different guest host thread
 void perf_replay_scope_end(unsigned previous);  // restore the caller's role; safe for nested scopes, no global TID changes
 void perf_main_thread(void);                    // the calling thread is the guest main thread (TOTK_PROFILE_MAIN)
@@ -63,6 +64,7 @@ typedef struct {
     uint64_t gpu_ns, gpu_parts, gpu_missed;     // busy time, submission parts timed, parts left untimed
     uint64_t vram_used, vram_budget;
     uint64_t up_gpu_ns, up_timed, up_batches, up_wait_ns, up_bytes;   // upload batches (vk_memory.c, vk_upload_perf)
+    uint64_t draws, dispatches;                  // replayed since the start: what the processor's time went to
 } PerfGpu;
 extern void (*perf_gpu_stats)(PerfGpu *out);
 // The performance overlay (perfmon.c): mode 0 off, 1 fps, 2 full. While it is on, perf_present hands every frame to

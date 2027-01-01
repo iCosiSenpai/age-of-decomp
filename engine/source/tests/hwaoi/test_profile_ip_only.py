@@ -23,18 +23,20 @@ HEAD = r'''
 #include <stdlib.h>
 #include <string.h>
 #define render_tid 43u
+#define prof_submit_tid 43u
 #define main_tid 42u
 #define replay_tid 44u
 static unsigned checks, samples, stack_counts, queries, unwinds, suspends, resumes, creates, writes;
 static int64_t world_us;
 static int expect_ip, fail_context, fail_suspend, fail_create;
-static const char *opt_main,*opt_render,*opt_slow,*opt_chains,*opt_ip,*opt_frames="1400-2000";
+static const char *opt_main,*opt_render,*opt_slow,*opt_chains,*opt_ip,*opt_replay,*opt_frames="1400-2000";
 static unsigned char real_stack[32];
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x);exit(1); } } while(0)
 static const char *cfg_get(const char *name) {
     if(!strcmp(name,"TOTK_PROFILE")) return "test-profile.txt";
     if(!strcmp(name,"TOTK_PROFILE_MAIN")) return opt_main;
     if(!strcmp(name,"TOTK_PROFILE_RENDER")) return opt_render;
+    if(!strcmp(name,"TOTK_PROFILE_REPLAY")) return opt_replay;
     if(!strcmp(name,"TOTK_PROFILE_SLOW")) return opt_slow;
     if(!strcmp(name,"TOTK_PROFILE_CHAINS")) return opt_chains;
     if(!strcmp(name,"TOTK_PROFILE_IP_ONLY")) return opt_ip;
@@ -143,7 +145,8 @@ int main(int argc,char **argv) {
     start();sample_at(1500,1);
     opt_ip="0";start();sample_at(1500,1);
     opt_main=NULL;opt_render="1";start();sample_at(1500,1);
-    opt_render=NULL;opt_chains="1";start();sample_at(1500,2);
+    opt_render=NULL;opt_replay="1";start();sample_at(1500,1);   // the thread that replays the submissions
+    opt_replay=NULL;opt_chains="1";start();sample_at(1500,2);
     // Finite profiles become available without closing a running game. Flush
     // at the exclusive upper bound, exactly once; unbounded runs keep sampling.
     written=0;slow_ns=0;frame_lo=1400;frame_hi=2000;world_hi=0;
@@ -156,7 +159,7 @@ int main(int argc,char **argv) {
     written=0;world_hi=0;prof_sampler_frame(UINT64_MAX,100000000,0);CHECK(writes==2);
     out_path=NULL;frame_hi=10;prof_sampler_frame(20,100000000,0);CHECK(writes==2);
     fail_create=1;CHECK(prof_sampler_start()==0 && out_path==NULL);
-    CHECK(creates==8);
+    CHECK(creates==9);
     printf("%u checks passed\n",checks);return 0;
 }
 '''

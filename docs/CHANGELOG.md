@@ -7,6 +7,23 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
+## 0.4.10 (unreleased)
+
+### Speed
+- Crowded battles ask less of the processor. The game gives each texture a new number at nearly every draw, up to 3,000
+  times in a frame, and Age of Decomp took each of them for a new texture and looked everything about it up again. Now it
+  knows them again. Together with some smaller savings, preparing a draw for the graphics card takes a third to two fifths
+  less time. In the most crowded moments of The Battle of Hyrule Castle, held to six of my processor's slow cores, that is
+  86 frames a second instead of 62. Your numbers will differ: it helps where the processor is the limit ("bound: cpu" in
+  the log). Thanks to RArasyah (#154), to a player on RecompLauncher (2026-12-27) and to Chobie on Discord, whose reports
+  and logs showed where the time went.
+
+### Picture
+- With *Draw on a second thread* on (in the game's menu "GPU frame prep on its own thread"; off by default), some frames
+  were drawn with data the game had already written for the next one, and what they drew flickered: up to 5 of 300 frames
+  in the last battle here, up to 12 in another one. Thanks to ApArtGirlBrock (#195), whose log of the flickering red glow
+  in the last battle had the option on. I have no Radeon to see whether that was all of it.
+
 ## 0.4.9 (2026-12-31)
 
 ### Picture

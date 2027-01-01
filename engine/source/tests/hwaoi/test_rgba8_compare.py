@@ -322,7 +322,7 @@ int main(int argc,char **argv) {
         expected_images=5;
     }
     rgba8_compare_release(&context);CHECK(destroyed_images==expected_images && destroyed_views==creates && !rgba8_compares);
-    CHECK(!view_of.n && !views_by_image.n);free(allocation);
+    CHECK(!view_of.n && !views_by_image.n && !view_failed);free(allocation);
     puts("RGBA8 comparison check passed");return 0;
 }
 '''

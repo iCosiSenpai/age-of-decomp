@@ -4,6 +4,8 @@
 //   totk-prof 1 / base <hex> / period_us / samples N / thread <tid> <samples> <in-exe samples> / module <base> <size> <path> /
 //   rip <hex> <count> (the top PROF_TOP Rips) / stack <count> <rip> <caller> ... (TOTK_PROFILE_RENDER or
 //   TOTK_PROFILE_CHAINS only, the top PROF_STACKS call chains)
+// TOTK_PROFILE_REPLAY=1 samples the thread that replays the game's submissions (a guest thread's host side, or the
+// asynchronous replay), with its chains.
 // With TOTK_PROFILE_RENDER (the render thread) or TOTK_PROFILE_CHAINS=1 (every thread, chains of all threads summed: for
 // short frame ranges, as each sample copies a stack) the sampler also copies up to STK_COPY bytes of the suspended
 // thread's stack and, after
@@ -66,6 +68,7 @@ static volatile LONG stop, written;
 static uintptr_t exe_lo, exe_hi;
 static int only_render;             // TOTK_PROFILE_RENDER=1: sample the render thread only
 static int only_main;               // TOTK_PROFILE_MAIN=1: sample the guest main thread only
+static int only_submit;             // TOTK_PROFILE_REPLAY=1: sample the thread that replays the submissions only
 // TOTK_PROFILE_BUSY=1: sample a thread only when it ran since its previous sample (QueryThreadCycleTime). HWAoI has
 // ~180 threads, nearly all waiting: an all-thread profile of a fight was 96% ntdll wait sites and 0.2% guest code.
 static int only_busy;
@@ -250,7 +253,8 @@ static DWORD WINAPI sampler_main(void *arg) {
         uint64_t now = slow_ns ? kern_now_ns() : 0;
         for (int i = 0; i < n_threads; i++) {
             ThreadSlot *t = &threads[i];
-            if ((only_render && t->tid != render_tid) || (only_main && t->tid != main_tid)) continue;
+            if ((only_render && t->tid != render_tid) || (only_main && t->tid != main_tid) ||
+                (only_submit && t->tid != prof_submit_tid)) continue;
             if (only_busy) {
                 uint64_t ran = 0;
                 if (QueryThreadCycleTime(t->h, &ran) && ran == t->cycles) continue;   // waited since its last sample
@@ -365,7 +369,8 @@ int prof_sampler_start(void) {
     const char *ch = cfg_get("TOTK_PROFILE_CHAINS");
     const char *sl = cfg_get("TOTK_PROFILE_SLOW");
     slow_ns = sl && atoi(sl) > 0 ? (uint64_t)atoi(sl) * 1000000ull : 0;
-    chains = only_render || only_main || slow_ns || (ch && *ch && strcmp(ch, "0"));
+    only_submit = !only_render && !only_main && cfg_get("TOTK_PROFILE_REPLAY") != NULL;
+    chains = only_render || only_main || only_submit || slow_ns || (ch && *ch && strcmp(ch, "0"));
     const char *ip_only = cfg_get("TOTK_PROFILE_IP_ONLY");
     if (ip_only && !strcmp(ip_only, "1")) {
         chains = 0;

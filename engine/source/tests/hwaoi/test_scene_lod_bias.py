@@ -68,7 +68,9 @@ static uint64_t descriptor_serial = 1;
 static void descriptor_state(VkExec *ex) { (void)ex; }
 static int td_mode(void) { return memo; }
 static uint64_t token_of(const VkExec *ex, uint64_t h) { (void)ex, (void)h; return 1; }
-static int slot_still(const VkExec *ex, uint32_t *egen, uint64_t etok, uint64_t h, uint32_t gen) { (void)ex, (void)egen, (void)etok, (void)h, (void)gen; return 1; }
+static struct { unsigned td_miss; } BS;
+static int view_failed;
+static uint32_t token_hash(uint64_t tok, uint64_t more) { return (uint32_t)(((tok >> 32 | more << 32) * 0x9E3779B97F4A7C15ull) >> 32); }
 static int in_fbl(const VkExec *ex, VkImage i) { (void)ex, (void)i; return 0; }
 static VkImageView get_view(VkExec *ex, const VkTexImage *i, const view_t *v, int hv, uint16_t t, int s) { (void)ex, (void)i, (void)v, (void)hv, (void)t, (void)s; return (VkImageView)(uintptr_t)99; }
 VkImageAspectFlags vk_exec_view_aspect(const VkTexImage *i, const view_t *v, int hv) { (void)v, (void)hv; return i->aspect; }

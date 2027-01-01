@@ -20,6 +20,7 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_exec.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
@@ -268,6 +269,8 @@ static void ts_drop(void) {
     ts_cur = -1;
 }
 
+WEAK void vk_exec_totals(VkExecFrame *out) { memset(out, 0, sizeof *out); }   // without vk_exec.c (probes)
+
 static void gpu_stats(PerfGpu *g) {
     if (sync_diagnostics) {
         uint64_t calls = __atomic_exchange_n(&callback_count, 0, __ATOMIC_RELAXED);
@@ -284,6 +287,9 @@ static void gpu_stats(PerfGpu *g) {
     g->gpu_missed = (uint64_t)plat_xchg64(&ts_missed, 0);
     g->have_vram = vk_mem_vram(&g->vram_used, &g->vram_budget, &g->vram_exact);
     vk_upload_perf(&g->up_gpu_ns, &g->up_timed, &g->up_batches, &g->up_wait_ns, &g->up_bytes);
+    VkExecFrame x;
+    vk_exec_totals(&x);
+    g->draws = x.draws_seen, g->dispatches = x.dispatches;
 }
 
 // Weak stand-in for vk_exec.c's replay: only empty recordings ({OP_BEGIN, OP_END}) can be submitted.

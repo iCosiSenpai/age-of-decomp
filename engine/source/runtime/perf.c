@@ -16,7 +16,7 @@
 #include "prof.h"
 #include "platform/platform.h"
 
-volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid;
+volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid, prof_submit_tid;
 
 __attribute__((weak)) int prof_sampler_start(void) {
     if (cfg_get("TOTK_PROFILE")) rt_log("prof: TOTK_PROFILE: no sampling profiler on this OS");
@@ -70,6 +70,7 @@ static _Thread_local unsigned replay_scope;
 uint64_t perf_begin(void) { return kern_now_ns(); }
 
 void perf_replay_thread(void) { prof_replay_tid = plat_thread_id(); }
+void perf_submit_thread(void) { prof_submit_tid = plat_thread_id(); }
 void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
 
 unsigned perf_replay_scope_begin(void) {
@@ -223,9 +224,12 @@ static void perf_gpu_line(uint64_t frame, double interval_ms, double pace_share,
     const char *bound = pace_share >= 0.15 ? "pace"
                       : g.have_gpu ? (gpu_ms >= 0.8 * interval_ms ? "gpu" : "cpu")
                       : (rw + ow >= 0.5 * interval_ms ? "gpu" : "cpu");
+    static uint64_t draws, dispatches;
     rt_log("perf: frame %llu: %s; %s; fence wait per frame: render thread %.2f ms, other threads %.2f ms; %s; ram working "
-           "set %.0f MiB, private %.0f MiB; bound: %s",
-           (unsigned long long)frame, gs, us, rw, ow, vs, ws, priv, bound);
+           "set %.0f MiB, private %.0f MiB; %llu draws and %llu dispatches per frame; bound: %s",
+           (unsigned long long)frame, gs, us, rw, ow, vs, ws, priv, (unsigned long long)((g.draws - draws) / n),
+           (unsigned long long)((g.dispatches - dispatches) / n), bound);
+    draws = g.draws, dispatches = g.dispatches;
 }
 
 int rt_ab(void) {
