@@ -69,6 +69,28 @@ cannot be played, which sends a player through Setup again in any launcher.
 The in-game menu's Restart (a setting read only at start was changed) ends the game with exit 75; `--play`, `aod-cli
 play` and the launcher window start it again in the same process, so RecompLauncher sees one session.
 
+## Achievements
+
+The list is `packaging/achievements.json`; `release.py manifest` puts it into `recomplauncher.json`, and it is live with the
+release, without anyone's check in between (RecompLauncher's guide, *Achievements*). Players' unlocks are stored by number:
+**a number never changes its achievement, and a new one goes at the end** (`test_release_guards.py` keeps the order).
+
+An event is a counter of the game and how far it has to get. The launcher gives the game the list's events, so a new
+achievement with one of these needs no rebuild:
+
+| Event | When |
+|---|---|
+| `story:28` | that story mission is finished (1 to 31; 28 is the last battle of the story) |
+| `challenge:101` | that challenge is finished, by the game's own number |
+| `stories:10`, `challenges:10`, `quests:10`, `asides:10` | so many story missions, challenges, quests of the map, Aside Quests are finished |
+| `allies:10`, `allies.50:10` | so many characters have joined, or have and are at level 50 or more |
+| `level:60`, `hours:20` | the highest level, the hours played |
+| `kos` `distance` (metres) `special_attacks` `weak_points` `changes` `orders` `interrupts` `dodges` `guards` `switch_attacks` `fuse_attacks` `sync_strikes` `chains` `bombs` `ignited` `frozen` `shocked` `rocket_distance` `repelled` `cannon_shots` `sludge` `balloons` `beam_kos` `water_frozen` `water_shocked` `outposts` `grass` `trees` `chests` `rations` `rupees_earned` `rupees_spent` `poes` `enhancements` `arts` `camps` `camp_materials` `trades` `timed_missions` `boulders` `capsules` `rockets` | the game's *Records* page (System → Records), each with `:number` |
+
+What a loaded save has done already is sent as earned earlier, and with a cheat on everything counts as Casual. To try it
+without RecompLauncher, start the game with the environment variable `RL_ACH_TEST=1`: the game's log has an `achievements:` line
+for each.
+
 ## Where it writes, and what the PC needs
 
 RecompLauncher (from 0.90 beta 66) moves, backs up and uninstalls a game as its folder, and gives the game and its

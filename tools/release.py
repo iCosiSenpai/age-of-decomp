@@ -230,6 +230,9 @@ def manifest() -> dict:
         # (2026-11-23): the same renderer in TotK PC Recomp runs them; not yet seen here, with frame generation or HDR
         # least of all (the looks leave an HDR picture alone).
         "looks": {"graphics": "vulkan"},
+        # Recomp Achievements (GitHub #196): live with the release this file is in, and nobody checks them in between. The
+        # launcher gives the game the list's events (game.rs), runtime/achievements.c knows what each one means.
+        "achievements": json.loads((ROOT / "packaging/achievements.json").read_text(encoding="utf-8")),
     }
 
 

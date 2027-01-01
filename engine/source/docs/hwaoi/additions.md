@@ -336,6 +336,16 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   `test_audout.py` (`chosen-device`), `test_menu_headless.py`, and with two outputs at hand the ignored cargo test
   `the_sound_outputs_of_this_pc` and `HWAOI_MENU_TEST_SET=<frame>:AUDIO_DEVICE=<name>` in the game (seen 2027-01-01 in
   Windows' own list of sessions: five changes, 13 ms without sound in all).
+- **Achievements** (`achievements.c`, GitHub #196): the launcher hands over the events of `packaging/achievements.json`
+  (`HWAOI_ACHIEVEMENTS`, only when `RL_SESSION` or `RL_ACH_TEST` is there), and once a second a thread reads the game's own
+  counters. Nothing is patched. An event is `counter:how far`: `story:28`, `challenge:101`, `stories`, `challenges`, `quests`,
+  `asides`, `allies`, `allies.50` (at level 50 or more), `level`, `hours`, and the Records page by the names in `stat_names`.
+  Where they are (build 659cb288): everything a save holds is in one list of 57 kinds at [[main+284e590]]+0x2036320, each object
+  starting with its class's address, which the reader checks. 1 the time played, 3 the player's data (rupees +8, materials
+  +0xc94, a byte a mission at +0x1076: 1 not there, 2 open, 3 finished; 1 to 31 the story), 4 characters (experience +0, level
+  +0x4c), 5 Aside Quests (+0x1e: 4 finished), 13 the map's quests, 50 the Records page from +0xc8 in its order. A save's past
+  goes as `earlier`: the time played tells a load from play. `RL_ACH_TEST=1` writes the events to the log without
+  RecompLauncher. `test_achievements.py` has RecompLauncher's end of the pipe. The game never sends a play report (nn::prepo).
 - **The DualSense's haptics** (`DUALSENSE_HAPTICS`, off by default; `ds_haptics.h` the waves, `pad_haptics.c` the way in,
   `input.c pads_haptics`): its coils play the game's notes, by cable on its sound card, by Bluetooth in reports 0x32 through
   a second HID handle. While they do, `rumble_ask` leaves that gamepad alone: SDL's rumble is another mode of the same
