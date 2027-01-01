@@ -23,6 +23,7 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#include "pad_haptics.h"
 #if __has_include("aod_nintendo.h")
 #include "aod_nintendo.h"
 #else
@@ -59,6 +60,9 @@ typedef struct {
     int sensors;                     // its gyro and accelerometer: 0 off, 1 on, -1 it has none or refused (logged)
     int type, switch2;               // SDL_GamepadType; a Switch 2 controller (by USB ids)
     int trigger_rumble, motion, light, back_buttons;   // what SDL says it has
+    PadHaptics *haptics;             // a DualSense's coils, while they play instead of its plain rumble (pad_haptics.h)
+    uint64_t haptics_next;           // when to try them (again)
+    const char *haptics_why;         // why not, as last logged
     int wired, battery;              // as InputPadInfo's, looked at once a second
     uint8_t down[PAD_COUNT];         // the state at pads_at: its inputs held, by position,
     int32_t axis[4];                 // and its sticks as SDL gives them (left x, y, right x, y)
@@ -770,6 +774,7 @@ static void pad_close(int i, const char *why) {
     npads--;
     pads_version++;
     plat_mutex_unlock(&lock);
+    if (p.haptics) pad_haptics_close(p.haptics);
     step_begin("closing", p.name);
     SDL_CloseGamepad(p.g);
     step_end();
@@ -794,6 +799,43 @@ static void pads_scan(const char *why) {
         plat_mutex_lock(&lock);
         pads[i].wired = wired, pads[i].battery = battery;
         plat_mutex_unlock(&lock);
+    }
+}
+
+// Once a second: each DualSense gets its haptics while the player wants them, and its plain rumble when they do not work.
+// The plain one is turned off first: it holds the coils (pad_haptics.c). Two DualSenses on cables keep it: nothing here
+// says which of the two sound cards is whose.
+static void pads_haptics(void) {
+    const int wanted = cfg_bool("TOTK_DUALSENSE_HAPTICS");
+    int cables = 0;
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < npads; i++) cables += pad_haptics_fits(pads[i].vendor, pads[i].product) && pads[i].wired == 1;
+    for (int i = 0; i < npads; i++) {
+        Pad *p = &pads[i];
+        if (!pad_haptics_fits(p->vendor, p->product) || SDL_GetGamepadSteamHandle(p->g)) continue;   // Steam's own copy of one
+        const int link = p->wired == 1 ? PAD_CABLE : PAD_BLUETOOTH;
+        const char *why = NULL;
+        PadHaptics *h = p->haptics, *gone = NULL;
+        if (h && !wanted) why = "turned off", gone = h;
+        else if (h && !pad_haptics_works(h)) why = "the controller stopped taking them", gone = h;
+        else if (h && link == PAD_CABLE && cables > 1) why = "two DualSense controllers on cables", gone = h;
+        else if (h || !wanted || now < p->haptics_next) continue;
+        else if (link == PAD_CABLE && cables > 1) why = "two DualSense controllers on cables", h = NULL;
+        else {
+            step_begin("opening the haptics of", p->name);
+            SDL_RumbleGamepad(p->g, 0, 0, 0);
+            h = pad_haptics_open(p->g, link, &why);
+            step_end();
+        }
+        if (gone) h = NULL;
+        plat_mutex_lock(&lock);
+        p->haptics = h, p->asked = 0;
+        p->haptics_next = !wanted ? 0 : now + (gone ? 10000000000ull : 2000000000ull);
+        plat_mutex_unlock(&lock);
+        if (gone) pad_haptics_close(gone);
+        if (h) rt_log("input: \"%s\": haptics on (%s)", p->name, link == PAD_CABLE ? "its sound card" : "Bluetooth");
+        else if (why != p->haptics_why) rt_log("input: \"%s\": no haptics (%s), plain rumble", p->name, why);
+        p->haptics_why = h ? NULL : why;
     }
 }
 
@@ -938,6 +980,7 @@ static void pad_main(void *arg) {
             char why[160];
             snprintf(why, sizeof why, "%s", gone ? SDL_GetError() : "");
             pads_scan(why);
+            pads_haptics();
             if (!next_scan && !npads) rt_log("input: no gamepad (keyboard only until one is connected)");
             next_scan = plat_now_ns() + RESCAN_MS * 1000000ull;
         }
@@ -1323,6 +1366,7 @@ static void pad_info(int i, InputPadInfo *o) {
     o->family = pad_family(p);
     o->player = pad_owner[i];
     o->wired = p->wired, o->battery = p->battery;
+    o->haptics = pad_haptics_fits(p->vendor, p->product);
     o->rumble = p->rumble, o->trigger_rumble = p->trigger_rumble, o->motion = p->motion, o->light = p->light;
     o->back_buttons = p->back_buttons;
     o->layout = pad_layout_get(&pads[i]);
@@ -1366,6 +1410,7 @@ int input_keyboard_player(void) {
 // Under lock: rumble for the pad thread to send at its next turn; the newest value replaces one not sent yet. 1 when
 // the gamepad has motors.
 static int rumble_ask(Pad *p, uint16_t low, uint16_t high, uint32_t ms, int triggers) {
+    if (p->haptics) return 1;   // input_haptics_player's
     if (!p->rumble) return 0;
     p->ask_low = low, p->ask_high = high, p->ask_triggers = triggers;
     p->ask_until = plat_now_ns() + ms * 1000000ull;
@@ -1373,10 +1418,16 @@ static int rumble_ask(Pad *p, uint16_t low, uint16_t high, uint32_t ms, int trig
     return 1;
 }
 
+// Under lock: a short rumble of the menu's on a DualSense's coils: both notes, a quarter of a second (ds_haptics.h DS_STALE).
+static void haptics_sample(Pad *p) {
+    static const DsNotes n = {0.35f, 160, 0.6f, 320};
+    for (int h = 0; h < 2 && p->haptics; h++) pad_haptics_play(p->haptics, h, &n);
+}
+
 int input_pad_identify(int index) {
     int ok = 0;
     plat_mutex_lock(&lock);
-    if (index >= 0 && index < npads) ok = rumble_ask(&pads[index], 0x5000, 0x9000, 350, 0);
+    if (index >= 0 && index < npads) haptics_sample(&pads[index]), ok = rumble_ask(&pads[index], 0x5000, 0x9000, 350, 0);
     plat_mutex_unlock(&lock);
     return ok;
 }
@@ -1388,7 +1439,7 @@ int input_rumble_preview(void) {
     uint16_t low = rumble_motor(0.35f, curve, strength), high = rumble_motor(0.6f, curve, strength);
     int triggers = input_rumble_triggers_enabled(), ok = 0;
     plat_mutex_lock(&lock);
-    for (int i = 0; i < npads; i++) ok |= rumble_ask(&pads[i], low, high, 300, triggers);
+    for (int i = 0; i < npads; i++) haptics_sample(&pads[i]), ok |= rumble_ask(&pads[i], low, high, 300, triggers);
     plat_mutex_unlock(&lock);
     return ok;
 }
@@ -1542,6 +1593,14 @@ int input_rumble_player(int player, uint16_t low, uint16_t high, uint32_t ms) {
 }
 
 int input_rumble(uint16_t low, uint16_t high, uint32_t ms) { return input_rumble_player(0, low, high, ms); }
+
+void input_haptics_player(int player, int hand, float low, float low_hz, float high, float high_hz) {
+    const DsNotes n = {low, low_hz, high, high_hz};
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < npads; i++)
+        if (pads[i].haptics && pad_owner[i] == player) pad_haptics_play(pads[i].haptics, hand, &n);
+    plat_mutex_unlock(&lock);
+}
 
 // SDL gamepad sensor axes (SDL_sensor.h, a gamepad held in front of you): x to the right, y up out of the face (lying
 // flat face up, +y points at the ceiling), z toward the player (out of the bottom edge). The accelerometer reads the

@@ -601,6 +601,11 @@
       "help": "Lower values make light rumble stronger; 1 is linear."
     },
     {
+      "key": "dualsense_haptics", "section": "input", "group": "controls", "kind": "toggle",
+      "label": "DualSense haptics", "default": "0",
+      "help": "Plays each vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable or Bluetooth. Experimental: tell us how it feels."
+    },
+    {
       "key": "rumble_triggers", "section": "input", "group": "controls", "kind": "toggle",
       "label": "Trigger rumble", "default": "0",
       "help": "Also drives the motors in the triggers of controllers that have them."

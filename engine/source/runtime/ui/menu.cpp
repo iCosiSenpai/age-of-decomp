@@ -1236,7 +1236,7 @@ static void tab_controls(float scale) {
     // Only the rows that do something with what is connected: a row for a feature no connected gamepad has would be
     // an option that changes nothing.
     // Each row's description ends with the connected devices it is for.
-    enum { FOR_ALL, FOR_RUMBLE, FOR_TRIGGERS, FOR_MOTION, FOR_COUNT };
+    enum { FOR_ALL, FOR_RUMBLE, FOR_TRIGGERS, FOR_MOTION, FOR_HAPTICS, FOR_COUNT };
     static char used[FOR_COUNT][256];
     bool any[FOR_COUNT] = {};
     for (int k = 0; k < FOR_COUNT; k++) {
@@ -1246,7 +1246,7 @@ static void tab_controls(float scale) {
         for (int i = 0; i < g_npads; i++) {
             const InputPadInfo &p = g_pads[i];
             bool has = k == FOR_ALL || (k == FOR_RUMBLE && p.rumble) || (k == FOR_TRIGGERS && p.trigger_rumble) ||
-                       (k == FOR_MOTION && p.motion);
+                       (k == FOR_MOTION && p.motion) || (k == FOR_HAPTICS && p.haptics);
             if (!has) continue;
             any[k] = true;
             if (n < (int)sizeof names) n += snprintf(names + n, sizeof names - n, "%s%s", n ? ", " : "", p.name);
@@ -1279,6 +1279,10 @@ static void tab_controls(float scale) {
         opt_describe_next(used[FOR_RUMBLE]);
         if (opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f"))
             input_rumble_preview();
+    }
+    if (any[FOR_HAPTICS]) {
+        opt_describe_next(used[FOR_HAPTICS]);
+        opt_toggle("TOTK_DUALSENSE_HAPTICS", UI_MENU_DUALSENSE_HAPTICS, UI_MENU_DUALSENSE_HAPTICS_DESC);
     }
     if (any[FOR_TRIGGERS]) {
         opt_describe_next(used[FOR_TRIGGERS]);

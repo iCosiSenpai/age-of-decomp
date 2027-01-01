@@ -444,6 +444,8 @@ export const zh: Record<string, string> = {
   "Translate effect shaders early": "提前转换特效着色器",
   "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them.": "在特效第一次绘制之前就转换它的着色器，画面不必停下来等待。",
   "Trigger rumble": "扳机震动",
+  "DualSense haptics": "DualSense 触觉反馈",
+  "Plays each vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable or Bluetooth. Experimental: tell us how it feels.": "像主机手柄一样，按游戏给出的音高播放每次振动，而不是只用两个普通马达。支持有线和蓝牙。实验功能：欢迎告诉我们手感如何。",
   "Up arrow": "上方向键",
   "Update 1.0.3": "1.0.3 更新",
   "Update": "更新",

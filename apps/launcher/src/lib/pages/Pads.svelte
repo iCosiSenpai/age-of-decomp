@@ -63,12 +63,13 @@
   // for), the keyboard and mouse's, and the rest (who plays with what) for every device. A setting that applies to
   // both a controller and the keyboard is in both lists.
   const PAD_KEYS = ['button_prompts', 'confirm_button', 'stick_deadzone', 'camera_speed', 'motion', 'rumble_strength',
-    'rumble_curve', 'rumble_triggers'];
+    'rumble_curve', 'dualsense_haptics', 'rumble_triggers'];
   const KEYBOARD_KEYS = ['button_prompts', 'camera_speed', 'mouse_sens'];
   const controls = catalog.settings.filter((s) => s.group === 'controls');
   function has(p: Pad, key: string): boolean {
     if (key === 'motion') return p.has_gyro && p.has_accel;
     if (key === 'rumble_strength' || key === 'rumble_curve') return p.has_rumble;
+    if (key === 'dualsense_haptics') return p.type === 'ps5';
     if (key === 'rumble_triggers') return p.has_trigger_rumble;
     return true;
   }

@@ -336,6 +336,13 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   `test_audout.py` (`chosen-device`), `test_menu_headless.py`, and with two outputs at hand the ignored cargo test
   `the_sound_outputs_of_this_pc` and `HWAOI_MENU_TEST_SET=<frame>:AUDIO_DEVICE=<name>` in the game (seen 2027-01-01 in
   Windows' own list of sessions: five changes, 13 ms without sound in all).
+- **The DualSense's haptics** (`DUALSENSE_HAPTICS`, off by default; `ds_haptics.h` the waves, `pad_haptics.c` the way in,
+  `input.c pads_haptics`): its coils play the game's notes, by cable on its sound card, by Bluetooth in reports 0x32 through
+  a second HID handle. While they do, `rumble_ask` leaves that gamepad alone: SDL's rumble is another mode of the same
+  coils. The waves are RenHDrum's (`test_ds_haptics.py` compares them); the way in has only stand-in controllers
+  (`test_input_pads.py`, `haptics-*`), so it stays off until a player with a DualSense has felt it. What the game sends:
+  `HWAOI_VIBRATION_RECORD=<file>`, a line per value. In mission 4.2: 36 notes in 75 s, low ones of 42 to 63 Hz at 0.42 to
+  0.70, high ones of 112 Hz at 0.14, and both hands always the same.
 - **The sound's pace** (`audout.c out_tick`, GitHub #193): the game's output thread fills every buffer it gets back at once,
   from two mixed blocks of 10 ms (main+c82cc0, c7d8d8, c7ec90), and appends zeros when they are used up. Buffers go back one
   at a time, no faster than 5/4 of real time (twice that while less than one of the system's blocks is queued), and only when

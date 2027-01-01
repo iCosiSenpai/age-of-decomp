@@ -53,6 +53,7 @@ typedef struct {
     int wired;                 // 1 cable, 0 wireless, -1 not reported
     int battery;               // percent, -1 not reported
     int rumble, trigger_rumble, motion, light, back_buttons;   // what it has
+    int haptics;               // a DualSense, whose coils can play the game's notes (DUALSENSE_HAPTICS)
     int layout;                // PAD_LAYOUT_* in effect for it
     int labels[4];             // its south, east, west, north labels (PAD_LABEL_*)
 } InputPadInfo;
@@ -116,6 +117,9 @@ int input_cursor_released(void);   // Esc or a non-client activation released th
 // thread.
 int input_rumble(uint16_t low, uint16_t high, uint32_t ms);
 int input_rumble_player(int player, uint16_t low, uint16_t high, uint32_t ms);   // that player's gamepads
+// The game's HD rumble for one hand (0 left, 1 right) of a player: each note's strength 0..1 and Hz. Only for a DualSense
+// whose haptics work (DUALSENSE_HAPTICS), which the plain rumble above then leaves alone.
+void input_haptics_player(int player, int hand, float low, float low_hz, float high, float high_hz);
 // Motor value for a normalised amplitude: pow(a, curve) * strength, saturated to 0..65535. Pure.
 uint16_t rumble_motor(float a, float curve, float strength);
 // TOTK_RUMBLE_TRIGGERS=1: input_rumble also drives the impulse triggers (Xbox) with the high motor's value.

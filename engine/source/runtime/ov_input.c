@@ -587,7 +587,8 @@ static float clamp01(float v) { return v > 0 ? (v < 1 ? v : 1) : 0; }   // NaN -
 // neutral frequency), all at 320 Hz and above (the high band's), log scale between.
 static float light_share(float f) { return f > 160 ? (f < 320 ? log2f(f / 160) : 1) : 0; }
 
-// Switch HD rumble -> SDL_RumbleGamepad. Each side's two bands split by frequency between the heavy (low) and the light
+// Switch HD rumble -> SDL_RumbleGamepad, for every controller but a DualSense with its haptics on, which plays the notes
+// themselves (input_haptics_player). Each side's two bands split by frequency between the heavy (low) and the light
 // (high) motor (light_share) and add up as energy per motor (root of the summed squares); the stronger side drives each
 // motor. A side the game has not updated for 250 ms is silent. Each send lasts 250 ms and is renewed every 50 ms while
 // the game streams, so the pad stops by itself when the game stops sending (pause, freeze). Under vib_lock.
@@ -610,6 +611,21 @@ static void rumble_update(int p, uint64_t now) {
     sent_low[p] = lo, sent_high[p] = hi, sent_at[p] = now;
 }
 
+// TOTK_VIBRATION_RECORD=<file>: every value the game sends, one line each (ms, player, side, the low note's amplitude and
+// Hz, the high one's), to see what a controller's haptics get. For developers; under vib_lock.
+static void vib_record(uint64_t now, int p, int side, const VibrationValue *v) {
+    static FILE *f;
+    static int asked;
+    static uint64_t start;
+    if (!asked) {
+        asked = 1, start = now;
+        const char *path = cfg_get("TOTK_VIBRATION_RECORD");
+        if (path && *path && !(f = fopen(path, "w"))) rt_log("hid: cannot write the vibration record %s", path);
+    }
+    if (f) fprintf(f, "%.3f %d %d %.4f %.1f %.4f %.1f\n", (double)(now - start) / 1e6, p, side, (double)v->amp_low,
+                   (double)v->freq_low, (double)v->amp_high, (double)v->freq_high);
+}
+
 static void play(int target, const VibrationValue *v) {
     if (!v) rt_fatal("nn::hid::detail::SendVibrationValue: null value");
     if (target < 0) return;
@@ -627,6 +643,8 @@ static void play(int target, const VibrationValue *v) {
     plat_mutex_lock(&vib_lock);
     vib_last[p][side] = c;
     vib_at[p][side] = now;
+    vib_record(now, p, side, &c);
+    if (vib_allowed) input_haptics_player(p, side, c.amp_low, c.freq_low, c.amp_high, c.freq_high);
     rumble_update(p, now);
     plat_mutex_unlock(&vib_lock);
 }
@@ -701,7 +719,10 @@ static void ov_vib_permit(Cpu *c) {
     int on = (arg_x(c, 0) & 0xff) != 0;
     plat_mutex_lock(&vib_lock);
     vib_allowed = on;
-    for (int p = 0; p < INPUT_PLAYERS; p++) rumble_update(p, kern_now_ns());
+    for (int p = 0; p < INPUT_PLAYERS; p++) {
+        rumble_update(p, kern_now_ns());
+        for (int s = 0; s < 2 && !on; s++) input_haptics_player(p, s, 0, 160, 0, 320);
+    }
     plat_mutex_unlock(&vib_lock);
     ret_x(c, 0);
 }

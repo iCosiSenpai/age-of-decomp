@@ -107,6 +107,7 @@ typedef enum {
     UI_MENU_RUMBLE_STRENGTH, UI_MENU_RUMBLE_STRENGTH_DESC,
     UI_MENU_RUMBLE_CURVE, UI_MENU_RUMBLE_CURVE_DESC,
     UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC,
+    UI_MENU_DUALSENSE_HAPTICS, UI_MENU_DUALSENSE_HAPTICS_DESC,
     UI_MENU_PAD_LAYOUT_AUTO,   // "Automatic": the Buttons shown row's first choice (the Button layout row is gone)
     // BUTTON_PROMPTS: whose buttons the game's own pictures show (hud_prompts.c); its automatic choice uses
     // UI_MENU_PAD_LAYOUT_AUTO.

@@ -14,6 +14,7 @@ in `licenses/` of a release and in the engine bundle's `source/THIRD_PARTY_NOTIC
 | [MacNativeGames](https://github.com/ly05010419/MacNativeGames) and the projects it builds on (d2r-mobile, nxnative, deko3d) | In the engine: host runtime, audio, RomFS, NVN front end, game patches (rows with commits in the engine's notices) | MIT / zlib |
 | [Ryujinx](https://github.com/Ryujinx/Ryujinx) shader translator 1.3.2 | Shader translator (vendored by the engine, via MacNativeGames) | MIT |
 | Eglantine Ampere lowering, from [Franseven/PokeDinner-a-Eglantine-Fork](https://git.eden-emu.dev/Franseven/PokeDinner-a-Eglantine-Fork) (`1dd40d8`), Copyright Eden Emulator Project | Ampere shader frontend (vendored by the engine) | GPL-3.0-or-later |
+| [RenHDrum](https://github.com/trzz1214/RenHDrum) 0.9.2, Copyright (c) 2026 Three-Dola | The DualSense's haptics: what its coils play for the game's notes (`runtime/ds_haptics.h`, ported to C), and its reference waves for the test | MIT |
 | [SDL 3](https://libsdl.org) | Input, window, audio (game and launcher controllers); built from source with HIDAPI libusb | zlib |
 | [libusb](https://libusb.info) | Wired Switch 2 controllers through SDL (unmodified `libusb-1.0.dll`, MSYS2 package 1.0.30) | LGPL-2.1-or-later |
 | NxToWin by iCosiSenpai (`752b214a047c21fec72253b03a3d308b39165929`) | Switch 2 Pro Controller Bluetooth protocol, motion and rumble code adapted in `apps/nintendo-bridge/Core/` | GPL-3.0-or-later in Age of Decomp |

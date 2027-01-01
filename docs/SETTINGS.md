@@ -93,6 +93,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 | `motion` | Motion controls — Uses the controller's gyro and accelerometer where the game asks for motion. | `0` off, `1` on | `1` |  |
 | `rumble_strength` | Rumble strength — 0 turns rumble off. | 0 – 300 (step 10) | `130` |  |
 | `rumble_curve` | Rumble curve — Lower values make light rumble stronger; 1 is linear. | 0.2 – 1.5 (step 0.05) | `0.6` |  |
+| `dualsense_haptics` | DualSense haptics — Plays each vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable or Bluetooth. Experimental: tell us how it feels. | `0` off, `1` on | `0` |  |
 | `rumble_triggers` | Trigger rumble — Also drives the motors in the triggers of controllers that have them. | `0` off, `1` on | `0` |  |
 | `mouse_sens` | Mouse sensitivity — Camera speed with the mouse. At 0 the mouse doesn't turn the camera. | 0 – 10 (step 0.1) | `1` |  |
 
