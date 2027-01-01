@@ -1,6 +1,7 @@
 // runtime/photo.c with a game's memory made here, for test_photo.py. Commands on stdin, a line each, and the state after it:
 //   eye <x> <y> <z> | at <x> <y> <z> (the game's camera) | key | toggle | bound <0|1> | menu <0|1>
 //   confirm <0|1> (1: the bottom button confirms in the game's menus)
+//   fov <percent> (the player's setting)
 //   camera <0|1> (the game moves one) | told (how often the player was told that there is none)
 //   in <ms> <buttons, hex> <lx> <ly> <rx> <ry> (an update's controls, so much later)
 #include <stdio.h>
@@ -9,7 +10,7 @@
 #include "../../runtime/photo.c"
 
 static _Alignas(8) uint8_t page[4096], *view;
-static int sets[2], bound, menu, fov, bottom;
+static int sets[2], bound, menu, fov, bottom, fov_set = 100;
 static float held;
 static uint64_t now = 1000000000ull;
 static RtLoaded game;
@@ -23,6 +24,7 @@ void *rt_patch_page(void) { return page; }
 int frame_step_native_rate(void) { return 1; }
 void frame_step_hold(float t) { held = t; }
 void res_fov_photo(int pct) { fov = pct; }
+int res_fov_set(void) { return fov_set; }
 void input_menu(int open) { (void)open; }
 int menu_is_open(void) { return menu; }
 static int told, camera = 1;
@@ -52,6 +54,7 @@ int main(void) {
         else if (!strcmp(what, "bound")) bound = (int)f[0];
         else if (!strcmp(what, "menu")) menu = (int)f[0];
         else if (!strcmp(what, "confirm")) bottom = (int)f[0];
+        else if (!strcmp(what, "fov")) fov_set = (int)f[0];
         else if (!strcmp(what, "camera")) camera = (int)f[0];
         else if (!strcmp(what, "told")) printf("%d ", told);
         else if (!strcmp(what, "in")) {

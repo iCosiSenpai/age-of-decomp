@@ -280,6 +280,7 @@ void rt_hang_watch_start(void);                            // main.c: reports wh
 void rt_boot_step(const char *what);                       // main.c: the step the start is at now (a constant text)
 void res_auto_size(unsigned out[2]);                       // HWAoI: what OUTPUT_RES=auto gives on this PC
 void res_frame(uint64_t present);                         // the frame number for the code patches; at every present
+int res_fov_set(void);                                    // TOTK_FOV in percent, within its limits
 void res_fov_photo(int pct);                               // photo mode's field of view, 0 when it ends
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 // ---- code patches (patches.c) and the frame step (frame_rate.c)

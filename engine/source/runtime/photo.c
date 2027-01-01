@@ -115,7 +115,8 @@ void photo_toggle(void) {
     P.far = hypotf(flat, d[1]);
     P.yaw = atan2f(d[0], d[2]);
     P.pitch = atan2f(d[1], flat);
-    P.speed = P.view = 100;
+    P.speed = 100;
+    P.view = res_fov_set();   // as the player has it, so the first step goes on from there
     P.paused = P.hints = 1;
     P.held = ~0ull;   // nothing counts until it is released
     P.used_ns = plat_now_ns();

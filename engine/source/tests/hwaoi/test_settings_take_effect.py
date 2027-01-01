@@ -137,7 +137,8 @@ class SettingsTakeEffect(unittest.TestCase):
         table = patches.load(ROOT / "recomp/patches-hwaoi196608-display.txt", [("main", BASE, 0x29a0000)])
         text = {n: (ROOT / "runtime" / n).read_text(encoding="utf-8") for n in ("resolution.c", "gfx_present.c", "ov_input.c")}
         parts = {"LIFTED": [line for at in SITES for line in lifted(table, at, [table.sites["main"][at][2]])],
-                 "PRESENT": [function(text["resolution.c"], "static void res_hud_live(void)"), "static volatile int32_t fov_photo;\n" + function(text["resolution.c"], "void res_fov_live(void)")],
+                 "PRESENT": [function(text["resolution.c"], "static void res_hud_live(void)"), "static volatile int32_t fov_photo;\n" + function(text["resolution.c"], "int res_fov_set(void)"),
+                             function(text["resolution.c"], "void res_fov_live(void)")],
                  "LIVE": [function(text["gfx_present.c"], "static void window_settings_live(void)")],
                  "INPUT": [function(text["ov_input.c"], f"static {n}") for n in ("int camera_pct(void)", "void camera_rate(void)", "void npad_read_state(")]}
         source = SOURCE

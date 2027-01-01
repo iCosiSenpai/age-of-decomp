@@ -193,6 +193,14 @@ class Photo(unittest.TestCase):
         self.press()
         self.assertEqual(self.press(Y)["hints"], 1)
 
+    def test_it_starts_with_the_players_field_of_view(self):
+        self.do("fov 120")
+        self.on()
+        self.assertEqual((self.s["view"], self.s["fov"]), (120, 0), "what is on the screen, and nothing of its own yet")
+        self.assertEqual(self.press(UP)["fov"], 115)
+        self.press()
+        self.assertEqual(self.press(B)["fov"], 0, "the setting again")
+
     def test_the_press_that_opened_it_does_nothing_in_it(self):
         self.do("toggle")
         s = self.press(A)
