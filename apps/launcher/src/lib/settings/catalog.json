@@ -373,6 +373,11 @@
       ]
     },
     {
+      "key": "audio_device", "section": "audio", "group": "audio", "kind": "dynamic", "source": "outputs",
+      "label": "Audio output", "default": "",
+      "help": "Where the game's sound plays. Automatic follows the output your system uses. While the one you choose is not connected, the sound plays on the system's."
+    },
+    {
       "key": "volume", "section": "audio", "group": "audio", "kind": "slider",
       "label": "Master volume", "default": "100", "min": 0, "max": 300, "step": 5, "format": "%.0f", "unit": "%",
       "help": "Above 100 % boosts quiet speakers."

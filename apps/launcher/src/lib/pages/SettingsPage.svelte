@@ -12,7 +12,7 @@
     display: 'Resolution, window, frame rate and image quality. Changes are saved at once, and the game uses them from its next start.',
     picture: 'Colour adjustments applied when the picture is shown. They cost nothing in performance.',
     game: 'Language and console mode.',
-    audio: 'Sound output.',
+    audio: 'Where the sound plays and how loud it is.',
     performance: 'Engine options for speed and memory. The defaults are the tested ones: change them only to compare or to work around a problem.',
     diagnostics: 'Options for bug reports. They slow the game down.',
   };
@@ -37,6 +37,13 @@
   let wantsFg = $derived(group === 'display' && !!app.settings.frame_gen && app.settings.frame_gen !== 'off');
   $effect(() => {
     if (wantsDlss || wantsFg) void app.loadDlss();
+  });
+
+  $effect(() => {
+    if (group !== 'audio') return;
+    void app.loadOutputs();
+    const again = setInterval(() => void app.loadOutputs(), 2000);
+    return () => clearInterval(again);
   });
 
   function dlssDownload() {

@@ -20,6 +20,8 @@ class AppState {
   system = $state<SystemInfo | null>(null);
   settings = $state<SettingValues>({});
   pads = $state<Pad[]>([]);
+  /** The sound outputs connected now, as the game names them; null until the Audio page has asked, or when nobody can say. */
+  outputs = $state<string[] | null>(null);
   /** What the player used last: a pad's id, 'keyboard' (a key or a mouse button), or null before any input. */
   lastUsed = $state<number | 'keyboard' | null>(null);
   showAdvanced = $state(false);
@@ -314,6 +316,12 @@ class AppState {
   waits(s: CatalogSetting, of: (settings: SettingValues) => string): boolean {
     const [now, started] = [of(this.settings), this.game.settings];
     return !!started && now !== of(started) && (!!s.restart || this.changedHere[s.key] === now);
+  }
+
+  /** The Audio page, while it is open: outputs come and go (a headset switched on). */
+  async loadOutputs() {
+    const now = await api.audioOutputs().catch(() => null);
+    if (now && JSON.stringify(now) !== JSON.stringify(this.outputs)) this.outputs = now;
   }
 
   /** The built game is of an engine that does not know this setting yet: it does nothing until the game is rebuilt. */

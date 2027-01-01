@@ -180,6 +180,8 @@ static void output_open(Mixer *m, int rate) {
         return;
     }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
+    // Always the system's output: AUDIO_DEVICE is audout.c's. HWAoI mixes its sound itself and plays it there, and opens no
+    // renderer (none of 261 games' logs has one, 2027-01-01); a game that does would need the live change here too.
     m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
     if (!m->stream) {
         rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
@@ -202,9 +204,8 @@ static void output_open(Mixer *m, int rate) {
     if (m->target > RING_FRAMES / 2) m->target = RING_FRAMES / 2;
     uint64_t period_ns = (uint64_t)period * 1000000000ull / (uint64_t)rate;
     m->stall_ns = 4 * period_ns > STALL_MS * 1000000ull ? 4 * period_ns : STALL_MS * 1000000ull;
-    const char *name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(m->stream));
-    rt_log("audio: SDL device '%s' opened, %d Hz stereo float, prefill %d ms, device period %d frames; the device paces "
-           "rendering at %.1f ms queued", name ? name : "?", rate, m->prefill * 5, period, m->target * 1000.0 / rate);
+    rt_log("audio: SDL device opened, %d Hz stereo float, prefill %d ms, device period %d frames; the device paces "
+           "rendering at %.1f ms queued", rate, m->prefill * 5, period, m->target * 1000.0 / rate);
 }
 
 int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) {

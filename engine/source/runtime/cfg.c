@@ -31,7 +31,7 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // logged as unknown. A new variable goes here too, or its ini key logs a harmless "unknown key" line.
 static const char *const known[] = {
     "ANTIALIASING",
-    "AB", "APP_POOL", "ASPECT", "ASPECT_PATCH", "ASSUME_FOCUS", "ASTC", "ASTC_BC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_CHANNELS", "AUDIO_LATENCY", "AUDIO_OFF", "AUDIO_PREFILL_MS",
+    "AB", "APP_POOL", "ASPECT", "ASPECT_PATCH", "ASSUME_FOCUS", "ASTC", "ASTC_BC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_CHANNELS", "AUDIO_DEVICE", "AUDIO_LATENCY", "AUDIO_OFF", "AUDIO_PREFILL_MS",
     "BACKGROUND_WINDOW", "BARRIER_ELIDE", "BATTLE_A", "BATTLE_B", "BATTLE_BINDS", "BATTLE_L", "BATTLE_R", "BATTLE_X",
     "BATTLE_Y", "BATTLE_ZL", "BATTLE_ZR", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MENU", "BIND_MINUS",
@@ -81,7 +81,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"}, {"LINKED_SAVES", "language"}, {"CHEAT_RUPEES", "cheats"}, {"CHEAT_HEALTH", "cheats"},
     {"CHEAT_BATTERY", "cheats"}, {"CHEAT_MATERIALS", "cheats"}, {"CHEAT_EXP", "cheats"}, {"COOP_60", "frame rate"}, {"COOP_ENEMIES", "display"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"OPERATION_MODE", "language"},
-    {"VOLUME", "audio"}, {"MUTE_UNFOCUSED", "audio"}, {"AUDIO_LATENCY", "audio"}, {"AUDIO_CHANNELS", "audio"},
+    {"VOLUME", "audio"}, {"MUTE_UNFOCUSED", "audio"}, {"AUDIO_LATENCY", "audio"}, {"AUDIO_CHANNELS", "audio"}, {"AUDIO_DEVICE", "audio"},
     {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
     {"P2_BIND_A", "input"}, {"P2_BIND_B", "input"}, {"P2_BIND_X", "input"}, {"P2_BIND_Y", "input"}, {"P2_BIND_LCLICK", "input"}, {"P2_BIND_RCLICK", "input"}, {"P2_BIND_L", "input"}, {"P2_BIND_R", "input"}, {"P2_BIND_ZL", "input"}, {"P2_BIND_ZR", "input"}, {"P2_BIND_PLUS", "input"}, {"P2_BIND_MINUS", "input"}, {"P2_BIND_LEFT", "input"}, {"P2_BIND_UP", "input"}, {"P2_BIND_RIGHT", "input"}, {"P2_BIND_DOWN", "input"}, {"P2_BIND_LSTICK_LEFT", "input"}, {"P2_BIND_LSTICK_UP", "input"}, {"P2_BIND_LSTICK_RIGHT", "input"}, {"P2_BIND_LSTICK_DOWN", "input"}, {"P2_BIND_RSTICK_LEFT", "input"}, {"P2_BIND_RSTICK_UP", "input"}, {"P2_BIND_RSTICK_RIGHT", "input"}, {"P2_BIND_RSTICK_DOWN", "input"}, {"P2_BIND_MENU", "input"},
     {"BINDS_PLAYER", "input"}, {"PAD_LAYOUT", "input"}, {"BUTTON_PROMPTS", "input"}, {"CONFIRM_BUTTON", "input"}, {"PLAYER1_DEVICE", "input"}, {"PLAYER1_TYPE", "input"}, {"PLAYER2_DEVICE", "input"},
@@ -181,6 +181,7 @@ static const CfgMeta metas[] = {
     {"CHEAT_EXP", "0", "0|2|5|10", RESTART}, {"COOP_60", "0", "0|1", RESTART}, {"COOP_ENEMIES", "0", "0|1", RESTART},
     // Sound, Controls, Menu
     {"VOLUME", "100", "0..300", LIVE}, {"MUTE_UNFOCUSED", "0", "0|1", LIVE},
+    {"AUDIO_DEVICE", "", NULL, LIVE},   // an output's name as SDL has it (audio_device.h); empty = the system's
     {"AUDIO_LATENCY", "low", "low|normal|high", RESTART},
     // 5.1 mixed to stereo by the game's output on a device with fewer than six channels (audout.c out_mix_to_stereo)
     {"AUDIO_CHANNELS", "auto", "auto|stereo|surround", RESTART},

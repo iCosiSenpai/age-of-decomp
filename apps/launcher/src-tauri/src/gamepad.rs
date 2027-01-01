@@ -2,7 +2,8 @@
 //! pads the game will: Xbox, DualShock 4, DualSense, Switch Pro, Joy-Con (paired), Switch 2 Pro Controller, Joy-Con 2,
 //! GameCube. SDL3 is loaded at run time from the engine bundle (no build-time dependency). All SDL calls happen on one
 //! thread; the rest of the launcher talks to it through a channel. While the game runs, SDL is shut down so the game
-//! gets the controllers to itself.
+//! gets the controllers to itself. The sound outputs of the Audio page come from the same SDL, by the names the game
+//! finds them by (runtime/audio_device.h).
 
 use libloading::Library;
 use serde::Serialize;
@@ -20,6 +21,7 @@ struct SdlGuid {
     data: [u8; 16],
 }
 
+const SDL_INIT_AUDIO: u32 = 0x10;
 const SDL_INIT_JOYSTICK: u32 = 0x200;
 const SDL_INIT_HAPTIC: u32 = 0x1000;
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
@@ -50,6 +52,9 @@ macro_rules! sdl_api {
 sdl_api! {
     SDL_SetHint: fn(*const c_char, *const c_char) -> bool;
     SDL_Init: fn(u32) -> bool;
+    SDL_InitSubSystem: fn(u32) -> bool;
+    SDL_GetAudioPlaybackDevices: fn(*mut c_int) -> *mut u32;
+    SDL_GetAudioDeviceName: fn(u32) -> *const c_char;
     SDL_Quit: fn();
     SDL_PumpEvents: fn();
     SDL_UpdateGamepads: fn();
@@ -154,6 +159,7 @@ enum Req {
     State(u32, Sender<Option<PadState>>),
     Rumble(u32, f32, f32, u32, Sender<bool>),
     Suspend(bool, Sender<Option<crate::nintendo::Handoff>>),
+    Outputs(Sender<Option<Vec<String>>>),
 }
 
 #[derive(Clone)]
@@ -235,6 +241,12 @@ impl Gamepads {
         let (t, r) = channel();
         let _ = self.tx.send(Req::Rumble(id, low, high, ms, t));
         r.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
+    }
+    /// The sound outputs connected now, by the names the game knows them by; `None` when SDL has no sound here.
+    pub fn outputs(&self) -> Option<Vec<String>> {
+        let (t, r) = channel();
+        self.tx.send(Req::Outputs(t)).ok()?;
+        r.recv_timeout(Duration::from_secs(4)).ok().flatten()
     }
     /// Transfers controller input to the game (true), or takes it back (false).
     pub fn suspend(&self, on: bool) -> Option<crate::nintendo::Handoff> {
@@ -351,6 +363,7 @@ fn describe(api: &Api, id: u32, h: *mut c_void) -> (PadInfo, bool) {
 fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: impl Fn(&'static str, bool),
        on_active: impl Fn(u32), set_reading: impl Fn(bool), nintendo: Option<crate::nintendo::Nintendo>) {
     let mut active = init(&api);
+    let mut sound = false;   // SDL's sound is up: from the first look at the Audio page, until SDL_Quit
     set_reading(active);
     if active && let Some(bridge) = &nintendo { bridge.start(); }
     let mut open: Vec<Open> = Vec::new();
@@ -375,6 +388,11 @@ fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: im
                 });
                 let _ = t.send(ok);
             }
+            Ok(Req::Outputs(t)) => {
+                // SAFETY: SDL's sound subsystem on the SDL thread; it opens no device.
+                sound = sound || unsafe { (api.SDL_InitSubSystem)(SDL_INIT_AUDIO) };
+                let _ = t.send(sound.then(|| outputs(&api)));
+            }
             Ok(Req::Suspend(on, done)) => {
                 let mut handoff = None;
                 if on && active {
@@ -389,6 +407,7 @@ fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: im
                     // SAFETY: shuts SDL down on the thread that initialised it.
                     unsafe { (api.SDL_Quit)() };
                     active = false;
+                    sound = false;
                     published.clear();
                     on_change(Vec::new());
                 } else if !on && !active {
@@ -457,7 +476,42 @@ fn run(api: Api, rx: Receiver<Req>, on_change: impl Fn(Vec<PadInfo>), on_nav: im
     }
     if let Some(bridge) = &nintendo { bridge.stop(); }
     for o in open { unsafe { (api.SDL_CloseGamepad)(o.handle); } }
-    if active { unsafe { (api.SDL_Quit)(); } }
+    if active || sound { unsafe { (api.SDL_Quit)(); } }
+}
+
+/// The names of the sound outputs, as the game makes them (runtime/audio_device.h audio_outputs; change both together): in
+/// the order of SDL's ids, without spaces around them, the second of a name as "name (2)".
+fn output_names(mut found: Vec<(u32, String)>) -> Vec<String> {
+    found.sort_by_key(|(id, _)| *id);
+    let mut bases: Vec<String> = Vec::new();
+    let mut names = Vec::new();
+    for (_, name) in found {
+        let base = name.trim_matches(' ').to_string();
+        if base.is_empty() {
+            continue;
+        }
+        let nth = 1 + bases.iter().filter(|b| **b == base).count();
+        names.push(if nth > 1 { format!("{base} ({nth})") } else { base.clone() });
+        bases.push(base);
+    }
+    names
+}
+
+fn outputs(api: &Api) -> Vec<String> {
+    let mut count: c_int = 0;
+    // SAFETY: SDL returns an array of `count` ids that we free with SDL_free, and names that are copied at once.
+    unsafe {
+        let ids = (api.SDL_GetAudioPlaybackDevices)(&mut count);
+        if ids.is_null() {
+            return Vec::new();
+        }
+        let found = std::slice::from_raw_parts(ids, count.max(0) as usize).iter().filter_map(|id| {
+            let name = (api.SDL_GetAudioDeviceName)(*id);
+            (!name.is_null()).then(|| (*id, CStr::from_ptr(name).to_string_lossy().into_owned()))
+        }).collect();
+        (api.SDL_free)(ids as *mut c_void);
+        output_names(found)
+    }
 }
 
 fn rescan(api: &Api, open: &mut Vec<Open>) {
@@ -530,7 +584,29 @@ pub fn sdl_candidates(engine: Option<&std::path::Path>, exe_dir: &std::path::Pat
 
 #[cfg(test)]
 mod tests {
-    use super::kind_of;
+    use super::{kind_of, output_names};
+
+    /// The cases of tests/hwaoi/audout_fixture.c test_chosen_device: both sides have one name for an output.
+    #[test]
+    fn sound_outputs_have_the_names_the_game_gives_them() {
+        let found = [(18, " Headset "), (10, "Speakers"), (14, "Headset"), (22, "  ")];
+        assert_eq!(output_names(found.map(|(id, n)| (id, n.to_string())).to_vec()), ["Speakers", "Headset", "Headset (2)"]);
+    }
+
+    /// With AOD_TEST_ENGINE=<a staged engine bundle>: what the Audio page shows on this PC, also while the game has the
+    /// controllers and after they came back.
+    #[test]
+    #[ignore]
+    fn the_sound_outputs_of_this_pc() {
+        let engine = std::path::PathBuf::from(std::env::var("AOD_TEST_ENGINE").expect("AOD_TEST_ENGINE"));
+        let pads = super::Gamepads::start(super::sdl_candidates(Some(&engine), &engine), None, |_| (), |_, _| (), |_| (), |_| ()).expect("SDL");
+        let first = pads.outputs().expect("SDL's sound");
+        println!("{first:#?}");
+        pads.suspend(true);
+        assert_eq!(pads.outputs().as_ref(), Some(&first), "while the game runs");
+        pads.suspend(false);
+        assert_eq!(pads.outputs(), Some(first), "after it");
+    }
 
     /// SDL's types 7 to 11 are Nintendo's; 12 is Steam's, neither one of those nor unknown
     /// (engine/source/tests/hwaoi/test_controls_mirror.py compares the kinds with the game's).

@@ -254,7 +254,8 @@ def cmd_docs(_a) -> None:
                 vals = {"gpus": "empty = automatic, or the card's name as the launcher and the log show it (a second card "
                                 "of the same name: `name (2)`)",
                         "pads": "`auto`, `keyboard`, " + ("" if s["key"] == "player1_device" else "`none`, ") +
-                                "`pad:<SDL GUID>:<n>`"}[s["source"]]
+                                "`pad:<SDL GUID>:<n>`",
+                        "outputs": "empty = the system's, or the output's name as the launcher and the menu show it"}[s["source"]]
             out.append(f"| `{s['key']}` | {s['label']} — {with_tip(s)} | {vals} | `{s['default'] or '(empty)'}` | "
                        f"{'yes' if s.get('restart') else ''} |")
         out.append("")

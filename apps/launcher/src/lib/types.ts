@@ -259,7 +259,7 @@ export interface CatalogSetting {
   step?: number;
   format?: string;
   unit?: string;
-  source?: 'gpus' | 'pads';
+  source?: 'gpus' | 'pads' | 'outputs';
 }
 
 export interface Catalog {

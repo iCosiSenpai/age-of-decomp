@@ -78,6 +78,7 @@ export const api = {
   setSetting: (key: string, value: string) => invoke<SettingValues>('set_setting', { key, value }),
   resetSettings: (keys: string[]) => invoke<SettingValues>('reset_settings', { keys }),
   pads: () => invoke<Pad[]>('list_pads'),
+  audioOutputs: () => invoke<string[] | null>('audio_outputs'),
   onPads: (cb: (pads: Pad[]) => void) => listen<Pad[]>('pads', cb),
   /** The id of a pad, each time the player starts using it. */
   onPadActive: (cb: (id: number) => void) => listen<number>('pad-active', cb),

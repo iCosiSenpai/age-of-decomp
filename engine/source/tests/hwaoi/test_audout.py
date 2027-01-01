@@ -116,6 +116,9 @@ class AudioOutTests(unittest.TestCase):
     def test_holes_in_the_games_sound_are_counted(self):
         self.run_case("holes")
 
+    def test_the_chosen_output_plays_and_the_systems_while_it_is_gone(self):
+        self.run_case("chosen-device")
+
     def test_headphones_after_a_receiver_get_the_stereo_mix(self):
         self.run_case("other-device")
 

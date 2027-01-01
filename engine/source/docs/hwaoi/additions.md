@@ -329,6 +329,13 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
 
 ## Since the twelfth audit (0.4.10)
 
+- **The sound's output** (`AUDIO_DEVICE`, `audio_device.h`, `audout.c out_which`; Jay on Discord): an output by the name SDL
+  gives it, empty for the system's. The launcher lists them through the same SDL (`gamepad.rs output_names`), so the two
+  have one name for each; change both together. It is live, looked at twice a second, and the system's output plays while
+  the chosen one is gone or does not open. No log has an output's name: a headset's can hold its owner's.
+  `test_audout.py` (`chosen-device`), `test_menu_headless.py`, and with two outputs at hand the ignored cargo test
+  `the_sound_outputs_of_this_pc` and `HWAOI_MENU_TEST_SET=<frame>:AUDIO_DEVICE=<name>` in the game (seen 2027-01-01 in
+  Windows' own list of sessions: five changes, 13 ms without sound in all).
 - **The sound's pace** (`audout.c out_tick`, GitHub #193): the game's output thread fills every buffer it gets back at once,
   from two mixed blocks of 10 ms (main+c82cc0, c7d8d8, c7ec90), and appends zeros when they are used up. Buffers go back one
   at a time, no faster than 5/4 of real time (twice that while less than one of the system's blocks is queued), and only when
