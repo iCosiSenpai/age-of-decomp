@@ -267,6 +267,14 @@ typedef struct {
 int plat_threads_report(void (*fn)(const PlatThreadStack *t, void *arg), void *arg);
 int plat_mem_read(uint64_t addr, void *out, size_t n);    // copies n bytes, 0 instead of faulting on unmapped memory
 int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault
+// The other end of a pipe another program has made: a named pipe on Windows ("\\\\.\\pipe\\" may be left out), a socket's path on
+// Linux. Nothing waits: open gives NULL when nobody is there, read how many bytes had come (0 for none), write how many it
+// took (0 when the other side reads slowly); both -1 when the pipe is broken.
+typedef struct PlatPipe PlatPipe;
+PlatPipe *plat_pipe_open(const char *name);
+int plat_pipe_read(PlatPipe *p, void *out, size_t n);
+long plat_pipe_write(PlatPipe *p, const void *data, size_t n);
+void plat_pipe_close(PlatPipe *p);
 void *plat_aligned_alloc(size_t size, size_t align);      // free with plat_aligned_free; NULL on failure
 void plat_aligned_free(void *p);
 

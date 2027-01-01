@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "achievements.h"
 #include "cfg.h"
 #include "fs.h"
 #include "gfx.h"
@@ -474,6 +475,7 @@ void rt_boot(void) {
     PlatThread *warm = plat_thread_new(prewarm_main, NULL, "prewarm");
     rt_boot_step("loading the game's modules");
     ldr_load(rt_config()->exefs);
+    achievements_start();
     rt_patches_init();
     frame_step_init();
     res_init();

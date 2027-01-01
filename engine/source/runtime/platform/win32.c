@@ -1088,6 +1088,30 @@ int plat_mem_readable(uint64_t addr, uint64_t n) {
     return 1;
 }
 
+PlatPipe *plat_pipe_open(const char *name) {
+    char path[300];
+    DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+    snprintf(path, sizeof path, "%s%s", strncmp(name, "\\\\.\\pipe\\", 9) ? "\\\\.\\pipe\\" : "", name);
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    SetNamedPipeHandleState(h, &mode, NULL, NULL);
+    return (PlatPipe *)h;
+}
+
+int plat_pipe_read(PlatPipe *p, void *out, size_t n) {
+    DWORD there = 0, got = 0;
+    if (!PeekNamedPipe((HANDLE)p, NULL, 0, NULL, &there, NULL)) return -1;
+    if (!there) return 0;
+    return ReadFile((HANDLE)p, out, there < n ? there : (DWORD)n, &got, NULL) ? (int)got : -1;
+}
+
+long plat_pipe_write(PlatPipe *p, const void *data, size_t n) {
+    DWORD took = 0;
+    return WriteFile((HANDLE)p, data, (DWORD)n, &took, NULL) ? (long)took : -1;
+}
+
+void plat_pipe_close(PlatPipe *p) { CloseHandle((HANDLE)p); }
+
 void *plat_aligned_alloc(size_t size, size_t align) { return _aligned_malloc(size, align); }
 void plat_aligned_free(void *p) { _aligned_free(p); }
 

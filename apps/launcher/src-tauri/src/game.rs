@@ -315,6 +315,14 @@ fn gpu_env(settings: &std::collections::BTreeMap<String, String>, older_game: bo
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| ("HWAOI_GPU_NAME", stem.to_string()))
 }
 
+/// The events the game watches for: those of the list in recomplauncher.json, whose numbers and texts are RecompLauncher's
+/// business. They come from here, so a longer list needs no new build of the game (runtime/achievements.c).
+fn achievements() -> String {
+    let list: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../packaging/achievements.json"))
+        .expect("packaging/achievements.json");
+    list.iter().filter_map(|a| a["event"].as_str()).collect::<Vec<_>>().join(",")
+}
+
 fn begin_log(mut log: &std::fs::File, built: &config::Built) {
     let _ = std::io::Write::write_all(&mut log, format!("[launcher] {}\n", built.line()).as_bytes());
 }
@@ -426,6 +434,10 @@ pub fn launch(cfg: &Config, paths: &Paths, bigpicture: bool, handoff: Option<&cr
     let frame_gen = crate::dlss::file(paths, crate::dlss::Kind::FrameGen);
     if frame_gen.is_file() {
         cmd.env("HWAOI_FRAME_GEN_NGX", frame_gen);
+    }
+    // Started from RecompLauncher with achievements on (RL_SESSION), or to try them without it: the events of the list.
+    if ["RL_SESSION", "RL_ACH_TEST"].iter().any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty())) {
+        cmd.env("HWAOI_ACHIEVEMENTS", achievements());
     }
     cmd.env_remove("AOD_NINTENDO_HANDOFF");
     if let Some(handoff) = handoff { handoff.pass_to(&mut cmd); }

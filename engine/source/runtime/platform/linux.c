@@ -25,10 +25,12 @@
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1203,6 +1205,34 @@ int plat_mem_readable(uint64_t addr, uint64_t n) {
         if (!plat_mem_read(a, &b, 1)) return 0;
     return 1;
 }
+
+// The descriptor plus one is the pointer: 0 is a descriptor too.
+PlatPipe *plat_pipe_open(const char *name) {
+    struct sockaddr_un at = {.sun_family = AF_UNIX};
+    if (strlen(name) >= sizeof at.sun_path) return NULL;
+    strcpy(at.sun_path, name);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return NULL;
+    if (connect(fd, (struct sockaddr *)&at, sizeof at) || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)) {
+        close(fd);
+        return NULL;
+    }
+    return (PlatPipe *)(intptr_t)(fd + 1);
+}
+
+static int pipe_waits(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
+
+int plat_pipe_read(PlatPipe *p, void *out, size_t n) {
+    ssize_t r = recv((int)(intptr_t)p - 1, out, n, 0);
+    return r > 0 ? (int)r : r < 0 && pipe_waits() ? 0 : -1;
+}
+
+long plat_pipe_write(PlatPipe *p, const void *data, size_t n) {
+    ssize_t r = send((int)(intptr_t)p - 1, data, n, MSG_NOSIGNAL);
+    return r >= 0 ? (long)r : pipe_waits() ? 0 : -1;
+}
+
+void plat_pipe_close(PlatPipe *p) { close((int)(intptr_t)p - 1); }
 
 void *plat_aligned_alloc(size_t size, size_t align) {
     void *p = NULL;

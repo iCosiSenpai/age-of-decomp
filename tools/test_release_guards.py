@@ -106,6 +106,42 @@ def program_fixture(cet: bool, wide: bool = True) -> bytes:
     return bytes(head + data)
 
 
+class AchievementTests(unittest.TestCase):
+    """packaging/achievements.json goes live with a release and nobody checks it in between (RecompLauncher's guide)."""
+    # The events in the order of their numbers, from 1. Players' unlocks are stored by number: a new achievement goes at the
+    # end, and nothing here is changed or taken out once a release had it. A removed one leaves its event here.
+    EVENTS = """
+        story:1 story:3 story:5 story:8 story:9 story:11 story:13 story:15 story:17 story:20 story:21 story:25
+        story:28 story:31 challenges:10 challenges:50 challenges:100 quests:50 quests:150 quests:300 asides:10
+        asides:40 allies:5 allies:10 allies:19 level:20 level:40 level:60 allies.40:10 level:100 kos:1000 kos:10000
+        kos:30000 kos:100000 sync_strikes:1 sync_strikes:100 special_attacks:100 weak_points:100 weak_points:500
+        interrupts:200 dodges:50 guards:10 chains:50 fuse_attacks:50 bombs:100 ignited:500 frozen:200 shocked:50
+        repelled:10 balloons:1 boulders:20 capsules:50 outposts:25 outposts:100 chests:100 trees:300 poes:1000
+        camps:10 timed_missions:25 enhancements:50 arts:5 rupees_earned:100000 rupees_spent:100000 distance:100000
+        distance:250000""".split()
+
+    def test_a_number_keeps_its_achievement(self):
+        listed = json.loads((release.ROOT / "packaging/achievements.json").read_text(encoding="utf-8"))
+        self.assertEqual([self.EVENTS[a["id"] - 1] for a in listed], [a["event"] for a in listed])
+        self.assertEqual(len({a["id"] for a in listed}), len(listed))
+        self.assertEqual(release.manifest()["achievements"], listed)
+
+    def test_recomplauncher_takes_the_whole_list(self):
+        """One wrong entry and it uses none of them; the recomplauncher workflow checks the file against its schema too."""
+        listed = release.manifest()["achievements"]
+        self.assertLessEqual(len(listed), 300)
+        for key in ("title", "description", "event"):
+            self.assertEqual(len({a[key] for a in listed}), len(listed), key)
+        for a in listed:
+            with self.subTest(a=a["id"]):
+                self.assertLessEqual(a.keys(), {"id", "title", "description", "points", "type", "bonus", "event", "icon"})
+                self.assertIn(a["points"], (5, 10, 25, 50))
+                self.assertIn(a.get("type", "progression"), ("progression", "win"))
+                self.assertTrue(0 < len(a["title"]) <= 80 and 0 < len(a["description"]) <= 240)
+                self.assertRegex(a["event"], r"^[a-z0-9_.:]{1,47}$")
+        self.assertEqual([a["event"] for a in listed if a.get("type") == "win"], ["story:28"])
+
+
 class StageGuardTests(unittest.TestCase):
     def test_a_net_program_marked_for_shadow_stacks_is_named(self):
         """.NET 10's programs carry that mark by default and then end at their start on a Windows 10 without later

@@ -73,6 +73,12 @@ is in the game itself.
 - When AMD FSR can't be downloaded the menu says so, and choosing it again tries once more.
 - *Graphics pipeline library* can go back to Automatic, and *Draws skipped while a pipeline builds* can be changed.
 
+### Achievements
+- 65 achievements for players who start the game from RecompLauncher with its achievements on: the story, challenges, quests,
+  characters and the game's own records. What your save has done already is taken over. They count from a RecompLauncher
+  version that reads a game's list from its release; without one, nothing changes. With a cheat on they count as Casual.
+  Thanks to pguilhon for asking and for a whole list to start from (#196).
+
 ### Launcher
 - The launcher speaks Russian: *System → Language → Русский*, or *Automatic* on a Russian desktop. The menu in the game
   already did. I don't speak Russian, so if something reads wrong, please tell me. Thanks to gogihorsy-dev for asking (#204).

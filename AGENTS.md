@@ -123,7 +123,8 @@ apps/launcher/     Tauri 2 launcher (pnpm). src/ = Svelte 5 UI (settings catalog
 crates/aod-nup/    NUP reader crate (+ `aod-nup info|check|build-id` CLI)
 engine/            source/ (the engine: compiler/ recomp/ runtime/ tools/ tests/ docs/ config/games/ = the game profile),
                    ORIGIN.md (where it came from, whose work, licence), tests/ (our own C tests)
-packaging/         recomplauncher.json (generated), linux/ (AppRun: `cli …` and `--play …` → aod-cli, else the launcher's
+packaging/         recomplauncher.json (generated), achievements.json (its list of achievements: a number never changes,
+                   docs/RECOMPLAUNCHER.md), linux/ (AppRun: `cli …` and `--play …` → aod-cli, else the launcher's
                    window with its own WebKitGTK 4.1 + GTK 3 in usr/; .desktop; build-launcher.sh: the two programs
                    on Ubuntu 22.04; bundle-window.sh: the window's libraries from there as window.tar, GitHub #51),
                    licenses/ (licence texts of bundled parts whose package has none, libvpx and Ninja: `engine.py
