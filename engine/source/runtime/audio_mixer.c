@@ -27,7 +27,6 @@
 #include "cfg.h"
 #include "audio_effects.h"
 #include "audio_reverb.h"
-#include "audio_device.h"
 #include "audren.h"
 #include "host.h"
 #include "ipc.h"
@@ -181,10 +180,9 @@ static void output_open(Mixer *m, int rate) {
         return;
     }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
-    SDL_AudioDeviceID chosen = audio_output_by_name(cfg_value("TOTK_AUDIO_DEVICE"));   // 0: it is not there
-    if (chosen) m->stream = SDL_OpenAudioDeviceStream(chosen, &spec, sdl_pull, m);
-    if (!m->stream && chosen != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
-        m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
+    // Always the system's output: AUDIO_DEVICE is audout.c's. HWAoI mixes its sound itself and plays it there, and opens no
+    // renderer (none of 261 games' logs has one, 2027-01-01); a game that does would need the live change here too.
+    m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
     if (!m->stream) {
         rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_AUDIO);   // audio_mixer_close releases the reference only with a stream
