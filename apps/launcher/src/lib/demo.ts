@@ -177,6 +177,8 @@ export async function demo(cmd: string, args?: Record<string, unknown>): Promise
       return { ...demoSettings };
     case 'list_pads':
       return demoPads;
+    case 'audio_outputs':   // ?sound=none: SDL cannot say
+      return params.get('sound') === 'none' ? null : ['Speakers (Realtek(R) Audio)', 'Headphones (Wireless Headset)', 'LG ULTRAGEAR (NVIDIA High Definition Audio)'];
     case 'pad_state': {
       const t = Date.now() / 600;
       return {

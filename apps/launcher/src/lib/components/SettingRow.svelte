@@ -42,6 +42,12 @@
       }
       return opts;
     }
+    if (s.source === 'outputs') {
+      // One that is not connected stays chosen: the game takes it when it is there (runtime/audout.c out_which).
+      const opts = [{ value: '', label: tr('Automatic') }, ...(app.outputs ?? []).map((o) => ({ value: o, label: o }))];
+      if (!opts.some((o) => o.value === value)) opts.push({ value, label: app.outputs ? tr('{output} (not connected)', { output: value }) : value });
+      return opts;
+    }
     if (s.source === 'pads') {
       const opts = [
         { value: 'auto', label: tr('Automatic') },

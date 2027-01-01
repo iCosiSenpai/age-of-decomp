@@ -18,6 +18,10 @@
 // mixes to stereo when the default output has fewer than six channels; stereo always; surround hands SDL all six.
 // SDL follows the default output by itself when the player changes it, but the choice above is made for one device: with
 // auto it is made again every OUT_RETRY_NS, and the stream is opened again when it differs (a receiver, then headphones).
+// TOTK_AUDIO_DEVICE names another output than the default one (audio_device.h). It is live: the worker looks every
+// OUT_LOOK_NS which output should play and opens that one when it is not the one that does: another choice in the menu,
+// the chosen one unplugged (SDL plays on into nothing) or back. One that does not open is not tried again until it is
+// chosen or plugged in anew: opening takes its time, and the sound goes on meanwhile.
 //
 // The lead: SDL's device period is what it asked for, not what is taken at once. Under PipeWire the system's own block
 // (1024 frames as a rule, 2048 with some programs open) stays as it is, so SDL's 480-frame buffers go two or three at a
@@ -35,12 +39,14 @@
 #include <string.h>
 #include <SDL3/SDL.h>
 #include "audout.h"
+#include "audio_device.h"
 #include "audio_downmix.h"
 #include "cfg.h"
 #include "platform/platform.h"
 
 #define OUT_MAX_BUFFERS 64
 #define OUT_RETRY_NS 3000000000ull
+#define OUT_LOOK_NS 500000000ull     // how often the chosen output is looked for
 #define OUT_BURST_NS 4000000ull      // what SDL takes within this time counts as taken at once
 #define OUT_BURST_LATE_NS 6000000ull // a tick later than this saw several periods together: it says nothing
 #define OUT_WINDOW_NS 5000000000ull  // how long the largest ones count
@@ -55,6 +61,10 @@ typedef struct {
     int sdl_audio;             // this stream holds a reference on SDL's audio subsystem (released in out_close)
     int wanted;                // not AUDIO=none: without a stream the worker looks for a device every OUT_RETRY_NS
     uint64_t tried_ns;         // when it last did
+    SDL_AudioDeviceID device, refused;   // the output the stream is on, and a chosen one that did not open
+    char asked[AUDIO_OUTPUT_NAME];       // TOTK_AUDIO_DEVICE when `refused` was written
+    uint64_t look_ns;          // when to look for the chosen output again
+    unsigned device_seen;      // cfg_version then
     volatile int32_t running;
     uint32_t event, state, rate, channels, lead;
     uint32_t base_lead;        // the lead for SDL's own period; `lead` is this or more (out_watch)
@@ -113,6 +123,13 @@ void audout_summary(const char *tag) {
            "%lld holes in the game's own sound", tag, (long long)low, (long long)dry, dry_ns / 1e6, (long long)burst, (long long)holes);
 }
 
+int audout_output_names(char *names, size_t each, int max) {
+    AudioOutput all[AUDIO_OUTPUT_MAX];
+    int n = audio_outputs(all, max < AUDIO_OUTPUT_MAX ? max : AUDIO_OUTPUT_MAX);
+    for (int i = 0; i < n; i++) snprintf(names + (size_t)i * each, each, "%s", all[i].name);
+    return n;
+}
+
 static void out_need(int ok, const char *what) {
     if (!ok) { ipc_backtrace(); rt_fatal("audout: %s", what); }
 }
@@ -136,15 +153,15 @@ static void out_apply_gain(AudioOut *o) {
     }
 }
 
-// Whether a 5.1 output is mixed to stereo here (see the top of the file). Called with SDL's audio subsystem up.
-static int out_mix_to_stereo(void) {
+// Whether a 5.1 output is mixed to stereo here for this device (see the top of the file). Called with SDL's audio up.
+static int out_mix_to_stereo(SDL_AudioDeviceID id) {
     const char *mode = cfg_value("TOTK_AUDIO_CHANNELS");
     if (!strcmp(mode, "stereo")) return 1;
     if (!strcmp(mode, "surround")) return 0;
     SDL_AudioSpec device;
     int frames = 0;
     // A device whose format SDL cannot tell is taken for stereo, what most PCs have.
-    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &frames)) return 1;
+    if (!SDL_GetAudioDeviceFormat(id, &device, &frames)) return 1;
     return device.channels < 6;
 }
 
@@ -153,20 +170,37 @@ static const char *out_latency_frames(void) {
     const char *v = cfg_value("TOTK_AUDIO_LATENCY");
     return !strcmp(v, "high") ? "1920" : !strcmp(v, "normal") ? "960" : "480";
 }
-typedef struct { SDL_AudioStream *stream; uint32_t channels, lead; } OutDevice;   // channels: sdl_channels
-// Opens the default output; d->stream NULL without a usable one. Called while no other thread has o, or by the worker
-// without o->lock: a device may take its time to open.
+typedef struct { SDL_AudioStream *stream; uint32_t channels, lead; SDL_AudioDeviceID id; } OutDevice;   // channels: sdl_channels
+// The output that should play now: the chosen one when it is there and opens, else the default. With SDL's audio up.
+static SDL_AudioDeviceID out_which(AudioOut *o) {
+    const char *name = cfg_value("TOTK_AUDIO_DEVICE");
+    if (strcmp(o->asked, name)) o->refused = 0, snprintf(o->asked, sizeof o->asked, "%s", name);
+    SDL_AudioDeviceID id = audio_output_by_name(name);
+    return id && id != o->refused ? id : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+}
+// Opens the output that should play; d->stream NULL without a usable one. Called while no other thread has o, or by the
+// worker without o->lock: a device may take its time to open.
 static void out_open(AudioOut *o, OutDevice *d) {
     *d = (OutDevice){.channels = o->channels};
     if (!o->sdl_audio && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
     o->sdl_audio = 1;
-    if (o->channels == 6 && out_mix_to_stereo()) d->channels = 2;
+    d->id = out_which(o);
+    if (o->channels == 6 && out_mix_to_stereo(d->id)) d->channels = 2;
     SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)d->channels, (int)o->rate};
     // A 10-ms device period keeps the lead short; AUDIO_LATENCY trades it for fewer underruns on slow or Bluetooth
     // outputs. An explicit SDL hint still wins.
     if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES))
         SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, out_latency_frames());
-    d->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    d->stream = SDL_OpenAudioDeviceStream(d->id, &spec, NULL, NULL);
+    if (!d->stream && d->id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+        rt_log("audout: the chosen audio output does not open (%s): the system's plays", SDL_GetError());
+        o->refused = d->id;
+        if (o->stream && o->device == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) return;   // it plays already
+        d->id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+        d->channels = o->channels == 6 && out_mix_to_stereo(d->id) ? 2 : o->channels;
+        spec.channels = (int)d->channels;
+        d->stream = SDL_OpenAudioDeviceStream(d->id, &spec, NULL, NULL);
+    }
     if (!d->stream) return;
     SDL_AudioSpec device;
     int period = 0;
@@ -201,7 +235,7 @@ static void out_put(AudioOut *o, const uint8_t *pcm, uint64_t bytes) {
 }
 
 static void out_take(AudioOut *o, const OutDevice *d) {
-    o->stream = d->stream, o->sdl_channels = d->channels, o->lead = o->base_lead = d->lead;
+    o->stream = d->stream, o->device = d->id, o->sdl_channels = d->channels, o->lead = o->base_lead = d->lead;
     o->burst = o->burst_max = o->top[0] = o->top[1] = o->top[2] = 0;
     o->burst_ns = o->window_ns = kern_now_ns();
 }
@@ -347,12 +381,21 @@ static void out_tick(AudioOut *o, uint64_t now) {
 static void out_step(AudioOut *o) {
     OutDevice d = {0};
     SDL_AudioStream *old = NULL;
+    const SDL_AudioDeviceID was = o->device;
     uint64_t now = kern_now_ns();
-    if (o->wanted && now - o->tried_ns >= OUT_RETRY_NS) {
+    // only this thread sets o->stream once it runs
+    if (o->wanted && o->stream && (now >= o->look_ns || o->device_seen != cfg_version())) {
+        o->look_ns = now + OUT_LOOK_NS, o->device_seen = cfg_version();
+        if (out_which(o) != o->device) {
+            out_open(o, &d);
+            if (!d.stream) o->look_ns = now + OUT_RETRY_NS;
+        }
+    }
+    if (o->wanted && !d.stream && now - o->tried_ns >= OUT_RETRY_NS) {
         o->tried_ns = now;
-        // only this thread sets o->stream once it runs; a driver that answers differently each time gets eight tries
+        // a driver that answers differently each time gets eight tries
         if (!o->stream) out_open(o, &d);
-        else if (o->channels == 6 && o->reopened < 8 && (out_mix_to_stereo() ? 2u : 6u) != o->sdl_channels)
+        else if (o->channels == 6 && o->reopened < 8 && (out_mix_to_stereo(o->device) ? 2u : 6u) != o->sdl_channels)
             o->reopened++, out_open(o, &d);
     }
     plat_mutex_lock(&o->lock);
@@ -361,7 +404,9 @@ static void out_step(AudioOut *o) {
     plat_mutex_unlock(&o->lock);
     if (!d.stream) return;
     rt_log("audout: %s: SDL output%s, lead %u frames",
-           old ? "the default audio device has other channels now" : "an audio device is there now",
+           !old ? "an audio device is there now" : d.id == was ? "the audio output has other channels now"
+           : d.id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ? "the chosen audio output plays now"
+           : *o->asked ? "the chosen audio output is not there: the system's plays" : "the system's audio output plays now",
            d.channels != o->channels ? " (5.1 mixed to stereo here)" : "", d.lead / (2u * o->channels));
     if (old) SDL_DestroyAudioStream(old);
 }
@@ -534,7 +579,8 @@ void audout_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         IPC_OUT(rs, info);
         rs->move[rs->nmove++] = ipc_session_new("IAudioOut", out_handler, o, out_close);
         rt_log("audout: opened %u Hz PCM16 x%u, aruid %#llx, %s%s, lead %u frames", rate, channels,
-               (unsigned long long)aruid, o->stream ? "SDL output" : "silent sample clock",
+               (unsigned long long)aruid, !o->stream ? "silent sample clock" : o->device == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ?
+               *o->asked ? "SDL output (the chosen one is not there: the system's)" : "SDL output" : "SDL output (the chosen one)",
                o->stream && o->sdl_channels != channels ? " (5.1 mixed to stereo here)" : "",
                o->lead / (2u * channels));
         return;

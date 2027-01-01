@@ -53,6 +53,11 @@ int vk_card_name(int i, char *out, size_t size, int *usable) {
     return 1;
 }
 int vk_card_used(void) { return 0; }
+int audout_output_names(char *names, size_t each, int max) {   // a PC with speakers and a headset
+    static const char *const outputs[] = {"Speakers (Realtek(R) Audio)", "Headphones (Wireless Headset)"};
+    for (int i = 0; i < 2 && i < max; i++) snprintf(names + (size_t)i * each, each, "%s", outputs[i]);
+    return 2;
+}
 void res_sizes(unsigned out[2], unsigned scene[2]) {
     out[0] = scene[0] = 1920;
     out[1] = scene[1] = 1080;

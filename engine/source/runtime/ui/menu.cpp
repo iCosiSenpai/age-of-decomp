@@ -54,6 +54,7 @@ void vk_device_fault_report(VkResult r);   // vk.h
 VkResult vk_mem_refused(VkResult r);
 int vk_card_name(int i, char *out, size_t size, int *usable);
 int vk_card_used(void);
+int audout_output_names(char *names, size_t each, int max);   // audout.h
 int vk_ffx_lib_present(void);   // vk_ffx.h
 void vk_ffx_fetch_async(void);  // vk_ffx_fetch.h
 int vk_ffx_fetch_state(void);   // 0 idle, 1 running, 2 done, 3 failed
@@ -1106,8 +1107,27 @@ static void tab_game(float scale) {
     opt_end();
 }
 
+// The outputs the sound can play on, by name (audio_device.h). A saved one that is not connected keeps its name and says
+// what plays meanwhile. Live: audout.c goes to the chosen one within half a second.
+static void row_audio_device(void) {
+    enum { MAX = 32 };
+    static char out[MAX][272];
+    const char *vals[MAX + 1], *names[MAX + 1];
+    const char *now = cfg_value("TOTK_AUDIO_DEVICE");
+    int n = audout_output_names(out[0], sizeof out[0], MAX), cur = *now ? -1 : 0;
+    vals[0] = "";
+    names[0] = menu_text(UI_MENU_GPU_AUTO);
+    for (int i = 0; i < n; i++) {
+        vals[i + 1] = names[i + 1] = out[i];
+        if (!strcmp(out[i], now)) cur = i + 1;
+    }
+    opt_choice_list("TOTK_AUDIO_DEVICE", UI_MENU_AUDIO_DEVICE, vals, names, n + 1, UI_MENU_AUDIO_DEVICE_DESC, cur,
+                    cur < 0 ? menu_text(UI_MENU_AUDIO_DEVICE_GONE) : nullptr);
+}
+
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
+    row_audio_device();
     opt_slider("TOTK_VOLUME", UI_MENU_VOLUME, 0, 300, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
     opt_toggle("TOTK_MUTE_UNFOCUSED", UI_MENU_MUTE_UNFOCUSED, UI_MENU_MUTE_UNFOCUSED_DESC);
     static const UiTextId latency[] = {UI_MENU_AUDIO_LATENCY_LOW, UI_MENU_AUDIO_LATENCY_NORMAL,

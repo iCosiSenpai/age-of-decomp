@@ -65,6 +65,7 @@ from `hwaoi.ini` next to `hwaoi.exe` (`<game folder>/work/build/hwaoi196608/`); 
 
 | Key | Setting | Values | Default | Restart |
 |---|---|---|---|---|
+| `audio_device` | Audio output — Where the game's sound plays. Automatic follows the output your system uses. While the one you choose is not connected, the sound plays on the system's. | empty = the system's, or the output's name as the launcher and the menu show it | `(empty)` |  |
 | `volume` | Master volume — Above 100 % boosts quiet speakers. | 0 – 300 (step 5) | `100` |  |
 | `mute_unfocused` | Mute in the background — Silences the game while another window is in front. | `0` off, `1` on | `0` |  |
 | `audio_latency` | Audio buffer — Raise it if the sound crackles or drops out. Low reacts fastest. | `low` Low (10 ms), `normal` Normal (20 ms), `high` High (40 ms) | `low` | yes |

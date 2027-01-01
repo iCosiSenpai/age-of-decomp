@@ -39,6 +39,13 @@
     if (wantsDlss || wantsFg) void app.loadDlss();
   });
 
+  $effect(() => {
+    if (group !== 'audio') return;
+    void app.loadOutputs();
+    const again = setInterval(() => void app.loadOutputs(), 2000);
+    return () => clearInterval(again);
+  });
+
   function dlssDownload() {
     dlssAsking = false;
     void app.downloadDlss();

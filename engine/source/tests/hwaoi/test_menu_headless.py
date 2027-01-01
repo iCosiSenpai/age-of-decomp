@@ -95,6 +95,20 @@ class MenuHeadless(unittest.TestCase):
         self.assertEqual(values["PIPE_SKIP"], "any")
         self.assertEqual(states[0]["restart"], 0, "back at the default, strict")
 
+    def test_the_sound_output_is_kept_by_its_name(self):
+        """Jay, Discord 2026-12-25: the game went from the headphones to the speakers by itself."""
+        at = ["toggle", "tab=2", "focus=AUDIO_DEVICE"]
+        for presses, want in ((1, "Speakers (Realtek(R) Audio)"), (2, "Headphones (Wireless Headset)")):
+            values, states, _, ini = self.menu("[audio]\nvolume = 90\n", *at, *["key=RightArrow"] * presses, "get=AUDIO_DEVICE", "state", "toggle")
+            self.assertEqual((values["AUDIO_DEVICE"], states[0]["restart"]), (want, 0))
+            self.assertIn(f"[audio]\nvolume = 90\naudio_device = {want}\n", ini)
+        # one that is not connected stays chosen until the player takes another
+        ini = "[audio]\naudio_device = Anna's [blue] earphones; 2 = L+R\n"
+        values, _, _, after = self.menu(ini, *at, "get=AUDIO_DEVICE", "toggle")
+        self.assertEqual((values["AUDIO_DEVICE"], after), ("Anna's [blue] earphones; 2 = L+R", ini))
+        _, _, _, after = self.menu("[audio]\naudio_device = Speakers (Realtek(R) Audio)\n", *at, "key=LeftArrow", "toggle")
+        self.assertNotIn("Realtek", after)   # back to Automatic
+
     def test_a_cell_that_waits_ends_with_the_menu(self):
         wait = ["toggle", "tab=3", "focus=BIND_A#2", "key=Enter", "state"]
         # F1 closes the menu under it: opening again waits for nothing

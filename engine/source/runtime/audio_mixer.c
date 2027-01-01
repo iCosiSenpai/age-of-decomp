@@ -27,6 +27,7 @@
 #include "cfg.h"
 #include "audio_effects.h"
 #include "audio_reverb.h"
+#include "audio_device.h"
 #include "audren.h"
 #include "host.h"
 #include "ipc.h"
@@ -180,7 +181,10 @@ static void output_open(Mixer *m, int rate) {
         return;
     }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
-    m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
+    SDL_AudioDeviceID chosen = audio_output_by_name(cfg_value("TOTK_AUDIO_DEVICE"));   // 0: it is not there
+    if (chosen) m->stream = SDL_OpenAudioDeviceStream(chosen, &spec, sdl_pull, m);
+    if (!m->stream && chosen != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
+        m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
     if (!m->stream) {
         rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_AUDIO);   // audio_mixer_close releases the reference only with a stream
@@ -202,9 +206,8 @@ static void output_open(Mixer *m, int rate) {
     if (m->target > RING_FRAMES / 2) m->target = RING_FRAMES / 2;
     uint64_t period_ns = (uint64_t)period * 1000000000ull / (uint64_t)rate;
     m->stall_ns = 4 * period_ns > STALL_MS * 1000000ull ? 4 * period_ns : STALL_MS * 1000000ull;
-    const char *name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(m->stream));
-    rt_log("audio: SDL device '%s' opened, %d Hz stereo float, prefill %d ms, device period %d frames; the device paces "
-           "rendering at %.1f ms queued", name ? name : "?", rate, m->prefill * 5, period, m->target * 1000.0 / rate);
+    rt_log("audio: SDL device opened, %d Hz stereo float, prefill %d ms, device period %d frames; the device paces "
+           "rendering at %.1f ms queued", rate, m->prefill * 5, period, m->target * 1000.0 / rate);
 }
 
 int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) {

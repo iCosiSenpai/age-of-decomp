@@ -66,7 +66,11 @@ fn plain_value(value: &str) -> bool {
 
 pub fn validate(key: &str, value: &str) -> Result<&'static Setting, String> {
     let s = catalog().iter().find(|s| s.key == key).ok_or_else(|| format!("unknown setting {key}"))?;
-    if !plain_value(value) {
+    // an output's name is the maker's or the player's own text: any character may be in it, but the line must stay one and
+    // the game takes quotation marks around a whole value off (runtime/cfg.c add)
+    let output = s.source.as_deref() == Some("outputs") && !value.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+        && !(value.len() > 1 && value.starts_with('"') && value.ends_with('"'));
+    if !plain_value(value) && !output {
         return Err(format!("{value} is not a valid value for {key}"));
     }
     let ok = match s.kind.as_str() {
@@ -79,6 +83,8 @@ pub fn validate(key: &str, value: &str) -> Result<&'static Setting, String> {
         "dynamic" => match s.source.as_deref() {
             // a card's name (system.rs labels); the game takes the best card when none has it
             Some("gpus") => value.len() < 272 && value.trim() == value,
+            // an output's name (gamepad.rs output_names); the game takes the system's when none has it
+            Some("outputs") => value.len() < 272 && value.trim() == value,
             Some("pads") => {
                 // none leaves player 2 out; player 1 with none would get no input at all (runtime/input.c assign)
                 matches!(value, "auto" | "keyboard")
@@ -328,6 +334,12 @@ mod tests {
             assert!(validate("gpu_name", value).is_err(), "{value}");
         }
         assert!(validate("gpu_index", "1").is_err());
+        for value in ["", "Speakers (Realtek(R) Audio)", "Anna's [blue] earphones; 2 = L+R", "Głośniki \"HD\" #1", "耳机 (2)"] {
+            assert!(validate("audio_device", value).is_ok(), "{value}");
+        }
+        for value in ["a\nvolume = 300", " a", "\"a\"", "a\u{7f}", &"a".repeat(272)] {
+            assert!(validate("audio_device", value).is_err(), "{value}");
+        }
     }
 
     #[test]

@@ -37,6 +37,10 @@ static int device_rate = 48000;
 static int device_channels = 2;  /* the default output's channels the mock reports */
 static int device_missing;       /* no audio device: opening one fails */
 static int opens;
+static const char *audio_device = "";   /* TOTK_AUDIO_DEVICE */
+static struct { SDL_AudioDeviceID id; const char *name; } outputs[8];   /* the outputs connected, as SDL lists them */
+static int noutputs;
+static SDL_AudioDeviceID opened, refuses;   /* the last one opened; one that does not open */
 static char period_hint[16];
 static jmp_buf fatal_jump;
 static int catch_fatal;
@@ -49,6 +53,7 @@ void rt_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(last_log, sizeof last_log, fmt, ap);
     va_end(ap);
+    TASSERT(!strstr(last_log, "Headset") && !strstr(last_log, "Speakers"));   /* audio_device.h: no output's name in a log */
 }
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 void ipc_backtrace(void) {}
@@ -78,6 +83,7 @@ double cfg_double(const char *name) { TASSERT(!strcmp(name, "TOTK_VOLUME")); ret
 int cfg_bool(const char *name) { TASSERT(!strcmp(name, "TOTK_MUTE_UNFOCUSED")); return mute_unfocused; }
 const char *cfg_value(const char *name) {
     if (!strcmp(name, "TOTK_AUDIO_CHANNELS")) return audio_channels;
+    if (!strcmp(name, "TOTK_AUDIO_DEVICE")) return audio_device;
     TASSERT(!strcmp(name, "TOTK_AUDIO_LATENCY")); return audio_latency;
 }
 int gfx_window_focused(void) { return window_focused; }
@@ -169,10 +175,13 @@ void SDLCALL SDL_QuitSubSystem(SDL_InitFlags flags) { TASSERT(flags == SDL_INIT_
 const char *SDLCALL SDL_GetError(void) { return "fixture"; }
 SDL_AudioStream *SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID id, const SDL_AudioSpec *spec,
                                                   SDL_AudioStreamCallback callback, void *userdata) {
-    TASSERT(id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !callback && !userdata);
+    int there = id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    for (int i = 0; i < noutputs; i++) there |= outputs[i].id == id;
+    TASSERT(there && !callback && !userdata);
     TASSERT(spec->format == SDL_AUDIO_S16 && spec->freq == 48000);
     opens++;
-    if (device_missing) return NULL;
+    if (device_missing || id == refuses) return NULL;
+    opened = id;
     SDL_AudioStream *s = calloc(1, sizeof *s);
     TASSERT(s != NULL);
     s->paused = 1; s->gain = 1; s->spec = *spec; streams++;
@@ -199,10 +208,22 @@ bool SDLCALL SDL_SetHint(const char *name, const char *value) {
     TASSERT(!strcmp(name, SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES) && strlen(value) < sizeof period_hint);
     strcpy(period_hint, value); return true;
 }
+SDL_AudioDeviceID *SDLCALL SDL_GetAudioPlaybackDevices(int *count) {
+    TASSERT(sdl_audio_inits > 0);
+    SDL_AudioDeviceID *ids = calloc((size_t)noutputs + 1, sizeof *ids);
+    for (int i = 0; i < noutputs; i++) ids[i] = outputs[i].id;
+    *count = noutputs;
+    return ids;
+}
+const char *SDLCALL SDL_GetAudioDeviceName(SDL_AudioDeviceID id) {
+    for (int i = 0; i < noutputs; i++) if (outputs[i].id == id) return outputs[i].name;
+    return NULL;
+}
+void SDLCALL SDL_free(void *p) { free(p); }
 SDL_AudioDeviceID SDLCALL SDL_GetAudioStreamDevice(SDL_AudioStream *s) { TASSERT(s); return 77; }
 bool SDLCALL SDL_GetAudioDeviceFormat(SDL_AudioDeviceID id, SDL_AudioSpec *spec, int *frames) {
     /* 77: the stream's device (the period); the default output: its channels (audout.c out_mix_to_stereo) */
-    TASSERT((id == 77 || id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) && spec && frames);
+    TASSERT((id == 77 || id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK || noutputs) && spec && frames);
     *spec = (SDL_AudioSpec){SDL_AUDIO_F32, id == 77 ? 2 : device_channels, device_rate}; *frames = device_period;
     return device_period > 0;
 }
@@ -779,6 +800,55 @@ static void test_other_device(void) {
     _aligned_free(p); clean();
 }
 
+/* The output the player chose (Jay, Discord 2026-12-25): by its name, left when it is unplugged, taken again when it is
+ * back, and changed at once from the menu. No more of the sound is lost on the way than the lead: what the game has back
+ * already stays in the old stream. */
+static void test_chosen_device(void) {
+    audio_mode = "sdl"; device_period = 480; device_channels = 2; cfg_ver = 1;
+    outputs[0].id = 18, outputs[0].name = " Headset ", outputs[1].id = 10, outputs[1].name = "Speakers";   /* no order */
+    outputs[2].id = 14, outputs[2].name = "Headset"; noutputs = 3;
+    audio_device = "Headset (2)";   /* ids 14 and 18: the one that came later */
+    uint32_t h = open_out(3, 48000, 2); IpcSession *s = session(h); AudioOut *o = s->state;
+    TASSERT(o->stream && opened == 18 && opens == 1);
+    unsigned char *p = samples(16384);
+    (void)command(s, 1);
+    for (uint64_t tag = 1; tag <= 8; tag++) append(s, tag, p, 16384, 480 * 4, 0);
+    clock_ns += 1000000; out_step(o);
+    o->stream->queued -= 720 * 4;
+    clock_ns += 1000000; out_step(o);
+    TASSERT(o->played == 720 && opens == 1);
+
+    outputs[0] = outputs[2], noutputs = 2;   /* unplugged */
+    clock_ns += UINT64_C(600000000); out_step(o);
+    TASSERT(opened == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && opens == 2 && streams == 1 && !o->stream->paused);
+    TASSERT(o->stream->queued <= 3120 * 4 && o->stream->queued >= (int)(3120 * 4 - o->lead) && o->played == 720);
+    for (int i = 0; i < 100; i++) { clock_ns += UINT64_C(100000000); out_step(o); }
+    TASSERT(opens == 2);                                   /* ten seconds without it: the system's is left alone */
+    outputs[2].id = 22, outputs[2].name = "Headset", noutputs = 3;   /* back, as SDL gives it: with another id */
+    clock_ns += UINT64_C(600000000); out_step(o);
+    TASSERT(opened == 22 && opens == 3 && streams == 1);
+
+    audio_device = "Speakers"; cfg_ver++; clock_ns += 2000000; out_step(o);   /* the menu: at the next step */
+    TASSERT(opened == 10 && opens == 4 && streams == 1);
+    audio_device = ""; cfg_ver++; clock_ns += 2000000; out_step(o);
+    TASSERT(opened == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && opens == 5);
+
+    refuses = 14; audio_device = "Headset"; cfg_ver++; clock_ns += 2000000;   /* taken by another program */
+    SDL_AudioStream *playing = o->stream;
+    for (int i = 0; i < 100; i++, clock_ns += UINT64_C(100000000)) out_step(o);
+    TASSERT(opens == 6 && o->stream == playing);           /* one try, and the sound went on */
+    cfg_ver++; out_step(o); TASSERT(opens == 6);           /* another setting changed: no new try */
+    refuses = 0; audio_device = "Speakers"; cfg_ver++; out_step(o);
+    audio_device = "Headset"; cfg_ver++; out_step(o);
+    TASSERT(opened == 14 && opens == 8 && streams == 1);   /* chosen anew: tried again */
+    refuses = 10; audio_device = "Speakers"; cfg_ver++; out_step(o);
+    TASSERT(opened == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && opens == 10 && streams == 1);
+    o->stream->queued = 0;
+    for (int i = 0; i < 80; i++) { clock_ns += 1000000; out_step(o); }
+    TASSERT(o->npending == 0);
+    kern_handle_close(h); _aligned_free(p); clean();
+}
+
 int main(int argc, char **argv) {
     TASSERT(argc >= 2);
     if (!strcmp(argv[1], "manager")) test_manager();
@@ -802,6 +872,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "burst-1024")) test_burst(1024);
     else if (!strcmp(argv[1], "burst-2048")) test_burst(2048);
     else if (!strcmp(argv[1], "other-device")) test_other_device();
+    else if (!strcmp(argv[1], "chosen-device")) test_chosen_device();
     else if (!strcmp(argv[1], "summary")) test_summary();
     else if (!strcmp(argv[1], "holes")) test_holes();
     else if (!strcmp(argv[1], "ring") && argc == 6) test_ring(atoi(argv[2]), atoi(argv[3]), atof(argv[4]), (unsigned)atoi(argv[5]));

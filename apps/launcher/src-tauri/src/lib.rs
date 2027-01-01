@@ -446,6 +446,13 @@ fn list_pads(app: tauri::State<'_, App>) -> Vec<gamepad::PadInfo> {
     app.pads.lock().unwrap().as_ref().map(|p| p.list()).unwrap_or_default()
 }
 
+/// The sound outputs for the Audio page; null when SDL cannot say (the page then shows the saved name alone).
+#[tauri::command(async)]
+fn audio_outputs(app: tauri::State<'_, App>) -> Option<Vec<String>> {
+    let pads = app.pads.lock().unwrap().clone();
+    pads?.outputs()
+}
+
 #[tauri::command]
 fn pad_state(app: tauri::State<'_, App>, id: u32) -> Option<gamepad::PadState> {
     app.pads.lock().unwrap().as_ref().and_then(|p| p.state(id))
@@ -772,7 +779,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state, set_ui, set_diagnostics, system_info, disk_info, find_nups, inspect_nup, set_game, start_prepare, cancel_prepare,
-            get_settings, set_setting, reset_settings, list_pads, pad_state, pad_rumble, play, stop_game, open_folder,
+            get_settings, set_setting, reset_settings, list_pads, audio_outputs, pad_state, pad_rumble, play, stop_game, open_folder,
             licenses, check_updates, install_update, dlss_status, dlss_download, dlss_pick, open_link,
             folders, move_plan, move_game, set_portable
         ])

@@ -52,6 +52,10 @@ is in the game itself.
   could not help. On Windows it makes the sound steadier when the processor is busy. The log now counts such holes. Thanks
   to Ssk372 (#193), who measured exactly when it happens, tested 0.4.9 and wrote that it still stuttered. I have no Linux
   PC with a headset to hear it.
+- *Audio output*, new on the launcher's Audio page and in the menu: choose the speakers or headphones the game plays on.
+  Automatic follows your system, as before. In the menu it changes while you play. If the one you chose is switched off,
+  the sound goes on on the system's output and comes back when it is there again. Thanks to Jay on Discord, whose game went
+  from the headphones to the speakers by itself.
 
 ### In-game menu
 - The buttons that confirm, go back and open the menu can no longer be left without a button on the controller. One press
