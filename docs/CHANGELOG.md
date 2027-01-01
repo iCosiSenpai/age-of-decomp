@@ -57,6 +57,13 @@ is in the game itself.
   the sound goes on on the system's output and comes back when it is there again. Thanks to Jay on Discord, whose game went
   from the headphones to the speakers by itself.
 
+### Controllers
+- *DualSense haptics*, new and off until you turn it on (Controls, in the launcher and in the menu): the DualSense plays each
+  vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable and
+  by Bluetooth. I have no DualSense, so this is made from the work of Three-Dola, whose
+  [RenHDrum](https://github.com/trzz1214/RenHDrum) was tuned on one, and tried here only with stand-ins: please tell me how
+  it feels. Thanks to the player on Reddit who asked for it, and to vink2212 (Alano6678/hwaoi-recomp#28).
+
 ### In-game menu
 - The buttons that confirm, go back and open the menu can no longer be left without a button on the controller. One press
   of X on the wrong line was enough, and with only a controller there was no way back.

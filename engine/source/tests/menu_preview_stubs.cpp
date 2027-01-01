@@ -141,7 +141,7 @@ int input_pads(InputPadInfo *out, int max) {
             memcpy(p.labels, labels, sizeof labels);
         } else if (len == 3 && !strncmp(s, "ps5", 3)) {
             snprintf(p.name, sizeof p.name, "DualSense Wireless Controller");
-            p.type = 6, p.family = PAD_FAMILY_PLAYSTATION, p.wired = 0, p.battery = 70, p.rumble = p.motion = p.light = 1;
+            p.type = 6, p.family = PAD_FAMILY_PLAYSTATION, p.wired = 0, p.battery = 70, p.rumble = p.motion = p.light = p.haptics = 1;
             p.layout = PAD_LAYOUT_NINTENDO;
             const int labels[4] = {PAD_LABEL_CROSS, PAD_LABEL_CIRCLE, PAD_LABEL_SQUARE, PAD_LABEL_TRIANGLE};
             memcpy(p.labels, labels, sizeof labels);

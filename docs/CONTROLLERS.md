@@ -7,7 +7,7 @@ SDL's own HIDAPI drivers talk to the pads.
 | Controller | Connection | Buttons/sticks | Rumble | Motion | Notes |
 |---|---|---|---|---|---|
 | Xbox 360 / One / Series | USB, Bluetooth, wireless adapter | ✅ | ✅ (+ trigger rumble on One/Series) | — | XInput / GameInput |
-| DualSense, DualSense Edge | USB, Bluetooth | ✅ | ✅ | ✅ gyro + accel | HIDAPI PS5 |
+| DualSense, DualSense Edge | USB, Bluetooth | ✅ | ✅ (haptics: see *DualSense haptics*) | ✅ gyro + accel | HIDAPI PS5 |
 | DualShock 4 | USB, Bluetooth | ✅ | ✅ | ✅ | HIDAPI PS4 |
 | Switch Pro Controller | USB, Bluetooth | ✅ | ✅ HD rumble | ✅ | HIDAPI Switch |
 | Joy-Con L/R, pair | Bluetooth | ✅ (pairs combined) | ✅ | ✅ | `PLAYERn_TYPE = dual` makes the game see a Joy-Con pair |
@@ -143,6 +143,13 @@ SDL's own HIDAPI drivers talk to the pads.
   and the setting is on; turned off, they stop.
 - **Rumble** is on in Age of Decomp (`HWAOI_RUMBLE=1`; the upstream launcher forces it off). Strength 0–300 %,
   curve, Xbox trigger rumble in *Controls*.
+- **DualSense haptics** (`dualsense_haptics`, off by default, experimental: no DualSense here to try it on). The game sends
+  each hand a low and a high note, each with a strength and a pitch; every other controller gets them as the strength of two
+  motors. With it on, the DualSense's own two coils play the notes: by cable through the controller's sound card (channels 3
+  and 4 of 4), by Bluetooth in output reports, 94 a second while something plays. The plain rumble is off meanwhile and comes
+  back when they do not work; the log says which (`haptics on (its sound card)`, `haptics on (Bluetooth)`, `no haptics (…)`).
+  *Vibration strength* 130 % is their full strength. Two DualSense controllers on cables keep the plain rumble: nothing says
+  yet which sound card is whose. After [RenHDrum](https://github.com/trzz1214/RenHDrum) by Three-Dola (MIT).
 - **While the game runs** the compiler gives the game exclusive input. The game reuses the compiler's open Switch 2
   Bluetooth connection through private pipes. A game launched directly opens its own connection.
 - **RecompLauncher**: `RECOMPLAUNCHER_PAD` supplies an Xbox or PlayStation default before SDL detects the real

@@ -25,6 +25,7 @@ SDL = next((p for p in (Path(os.environ.get("HWAOI_SDL_INCLUDE", "/nowhere")), a
             if (p / "SDL3" / "SDL.h").is_file()), None)
 VULKAN = aod_toolchain.GPU_DEPS / "include"
 CASES = ("start-init", "start-bridge", "start-list", "start-open", "hung", "hot-plug", "latency", "rumble", "motion",
+         "haptics-cable", "haptics-bluetooth",
          "players", "twins", "by-hand", "family", "log", "capture", "exit-hung", "exit")
 
 
@@ -41,7 +42,7 @@ def build(folder, *defines):
                *([f'-DINPUT_C="{Path(other).as_posix()}"', "-DOLD_INPUT"] if other else ["-Werror"]), *defines,
                "-I", str(ROOT / "runtime"), "-I", str(SDL), "-I", str(VULKAN), "-I", str(VULKAN / "vma"),
                str(ROOT / "tests" / "hwaoi" / "input_pads_fixture.c"),
-               *(str(ROOT / "runtime" / f) for f in ("input_map.c", "motion_fusion.c", "cfg.c", "platform/common.c",
+               *(str(ROOT / "runtime" / f) for f in ("input_map.c", "motion_fusion.c", "pad_haptics.c", "cfg.c", "platform/common.c",
                                                      "platform/" + aod_toolchain.PLATFORM_C)),
                "-o", str(exe), *(["-luser32", "-lgdi32", "-lole32", "-ladvapi32"] if os.name == "nt" else []),
                *aod_toolchain.PLATFORM_LIBS]
@@ -106,6 +107,12 @@ class InputPads(unittest.TestCase):
 
     def test_a_state_is_a_millisecond_or_two_old_at_most(self):
         self.check("latency")
+
+    def test_a_dualsense_on_a_cable_plays_the_games_notes(self):
+        self.check("haptics-cable")
+
+    def test_a_dualsense_by_bluetooth_plays_the_games_notes(self):
+        self.check("haptics-bluetooth")
 
     def test_rumble_is_handed_over(self):
         self.check("rumble")

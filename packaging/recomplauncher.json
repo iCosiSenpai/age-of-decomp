@@ -2185,6 +2185,29 @@
       }
     },
     {
+      "id": "dualsense_haptics",
+      "label": "DualSense haptics",
+      "help": "Plays each vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable or Bluetooth. Experimental: tell us how it feels.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "dualsense_haptics": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "dualsense_haptics": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "dualsense_haptics": "0"
+      }
+    },
+    {
       "id": "rumble_triggers",
       "label": "Trigger rumble",
       "help": "Also drives the motors in the triggers of controllers that have them.",

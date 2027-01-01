@@ -443,6 +443,8 @@ export const it: Record<string, string> = {
   "Translate effect shaders early": "Traduci in anticipo gli shader degli effetti",
   "Translates an effect's shaders before it is drawn for the first time, so the picture does not stop for them.": "Traduce gli shader di un effetto prima che venga disegnato la prima volta, così l'immagine non si ferma ad aspettarli.",
   "Trigger rumble": "Vibrazione dei grilletti",
+  "DualSense haptics": "Feedback aptico DualSense",
+  "Plays each vibration with the pitch the game gives it, as the console's controllers do, instead of with two plain motors. By cable or Bluetooth. Experimental: tell us how it feels.": "Riproduce ogni vibrazione con la tonalità che le dà il gioco, come i controller della console, invece che con due semplici motori. Via cavo o Bluetooth. Sperimentale: dicci come la senti.",
   "Up arrow": "Freccia su",
   "Update 1.0.3": "Aggiornamento 1.0.3",
   "Update": "Aggiornamento",

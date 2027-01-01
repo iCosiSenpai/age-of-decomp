@@ -191,7 +191,6 @@ bool SDLCALL SDL_GamepadConnected(SDL_Gamepad *g) {
     type SDLCALL name(SDL_Gamepad *g) { PAD_CALL(-1); type v = (value); leave(); return v; }
 OF_PAD(const char *, SDL_GetGamepadName, g->f->name)
 OF_PAD(const char *, SDL_GetGamepadSerial, g->f->serial)
-OF_PAD(const char *, SDL_GetGamepadPath, NULL)
 OF_PAD(Uint16, SDL_GetGamepadVendor, g->f->vendor)
 OF_PAD(Uint16, SDL_GetGamepadProduct, g->f->product)
 OF_PAD(SDL_GamepadType, SDL_GetGamepadType, (SDL_GamepadType)g->f->type)
@@ -284,6 +283,60 @@ SDL_JoystickID SDLCALL SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc *
 SDL_Joystick *SDLCALL SDL_OpenJoystick(SDL_JoystickID id) { (void)id; return NULL; }
 bool SDLCALL SDL_SetJoystickVirtualAxis(SDL_Joystick *j, int a, Sint16 v) { (void)j; (void)a; (void)v; return true; }
 bool SDLCALL SDL_SetClipboardText(const char *t) { (void)t; return false; }   // platform/linux.c
+
+// ---- what a DualSense's haptics use (pad_haptics.c): its sound card by cable, output reports by Bluetooth
+static struct { const char *name; int channels; volatile int32_t there; } card = {"Speakers (DualSense Wireless Controller)", 4, 0};
+static SDL_AudioStreamCallback coil_ask;
+static void *coil_user;
+static volatile int32_t streams, handles, reports, refuse;   // open now; reports written; the controller takes none
+static float coil_most[4];                                   // the loudest sample of each channel since coils()
+static uint8_t last_report[200];
+SDL_AudioDeviceID *SDLCALL SDL_GetAudioPlaybackDevices(int *n) {
+    SDL_AudioDeviceID *ids = calloc(3, sizeof *ids);
+    ids[0] = 40, ids[1] = 41, *n = card.there ? 2 : 1;
+    return ids;
+}
+const char *SDLCALL SDL_GetAudioDeviceName(SDL_AudioDeviceID id) { return id == 40 ? "Speakers (Realtek)" : card.there ? card.name : NULL; }
+bool SDLCALL SDL_GetAudioDeviceFormat(SDL_AudioDeviceID id, SDL_AudioSpec *s, int *frames) {
+    *s = (SDL_AudioSpec){SDL_AUDIO_F32, id == 41 ? card.channels : 8, 48000}, *frames = 480;
+    return true;
+}
+SDL_AudioStream *SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID id, const SDL_AudioSpec *s, SDL_AudioStreamCallback f, void *u) {
+    CHECK(id == 41 && s->format == SDL_AUDIO_F32 && s->channels == 4 && s->freq == 48000, "another sound card or format");
+    coil_ask = f, coil_user = u;
+    plat_inc32(&streams);
+    return (SDL_AudioStream *)&coil_ask;
+}
+bool SDLCALL SDL_ResumeAudioStreamDevice(SDL_AudioStream *s) { (void)s; return true; }
+void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *s) { (void)s; coil_ask = NULL; plat_xchg32(&streams, streams - 1); }
+void SDLCALL SDL_QuitSubSystem(SDL_InitFlags f) { (void)f; }
+bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *s, const void *p, int n) {
+    (void)s;
+    for (int i = 0; i < n / 4; i++) coil_most[i % 4] = fmaxf(coil_most[i % 4], fabsf(((const float *)p)[i]));
+    return true;
+}
+// The sound card asks for this many ms; the loudest of each channel then.
+static const float *coils(int ms) {
+    memset(coil_most, 0, sizeof coil_most);
+    for (int i = 0; i < ms / 10 && coil_ask; i++) coil_ask(coil_user, NULL, 480 * 16, 480 * 16);
+    return coil_most;
+}
+static const char *steam;
+const char *SDLCALL SDL_GetGamepadPath(SDL_Gamepad *g) { PAD_CALL(-1); (void)g; leave(); return "hid-of-the-pad"; }
+Uint64 SDLCALL SDL_GetGamepadSteamHandle(SDL_Gamepad *g) { PAD_CALL(-1); (void)g; leave(); return steam != NULL; }
+SDL_hid_device *SDLCALL SDL_hid_open_path(const char *path) {
+    CHECK(!strcmp(path, "hid-of-the-pad"), "another controller");
+    plat_inc32(&handles);
+    return (SDL_hid_device *)&handles;
+}
+int SDLCALL SDL_hid_close(SDL_hid_device *d) { (void)d; plat_xchg32(&handles, handles - 1); return 0; }
+int SDLCALL SDL_hid_write(SDL_hid_device *d, const unsigned char *p, size_t n) {
+    (void)d;
+    if (refuse) return -1;
+    memcpy(last_report, p, n < sizeof last_report ? n : sizeof last_report);
+    plat_inc32(&reports);
+    return (int)n;
+}
 
 // ---- the Bluetooth transport (aod_nintendo.c): its stop closes an SDL joystick, so it takes SDL's lock
 static bool bridge_there;
@@ -483,6 +536,82 @@ static void rumble(void) {
     input_rumble_player(0, 9000, 9000, 250);
     input_rumble_player(0, 0, 0, 0);
     CHECK(UNTIL(fake[DS5].low == 0 && fake[DS5].high == 0, 500), "the stop is lost");
+    CHECK(!foreign, "%d SDL calls from another thread", foreign);
+}
+
+// A DualSense's coils by cable: only when the player wants them, when its sound card comes, each hand its own notes; the
+// plain rumble is off meanwhile and goes on when they end.
+static void haptics_cable(void) {
+    fake[DS5].bus = 3;
+    plug(DS5), plug(XBOX);
+    CHECK(UNTIL(pads_now() == 2, 3000), "no pad");
+    cfg_set("TOTK_PLAYER1_DEVICE", "auto");
+    card.there = 1;
+    plat_sleep_ms(1200);
+    CHECK(!streams && !logged("haptics"), "haptics nobody turned on");
+    card.there = 0;
+    input_rumble_player(0, 5000, 6000, 250);
+    CHECK(UNTIL(fake[DS5].low == 5000, 500), "the plain rumble");
+    cfg_set("TOTK_DUALSENSE_HAPTICS", "1");
+    CHECK(UNTIL(logged("no haptics (its sound card is not there), plain rumble"), 3000), "nothing said of the sound card");
+    input_rumble_player(0, 5100, 6000, 250);
+    CHECK(UNTIL(fake[DS5].low == 5100, 500), "no plain rumble while the sound card is not there yet");
+    plat_sleep_ms(2200);
+    CHECK(logged("no haptics") == 1, "the same said again");
+    card.there = 1;   // Windows makes it a moment after the gamepad
+    CHECK(UNTIL(logged("haptics on (its sound card)"), 4000), "no haptics");
+    CHECK(streams == 1 && !fake[DS5].low && !fake[DS5].high, "the plain rumble holds the coils");
+    int before = fake[DS5].rumbles;
+    CHECK(input_rumble_player(0, 7000, 7000, 250) == 1, "a gamepad with haptics counts as one that rumbles");
+    input_haptics_player(0, 0, 0.25f, 160, 0, 320);
+    const float *c = coils(100);
+    CHECK(c[2] > 0.38f && c[2] < 0.48f && c[3] == 0 && c[0] == 0 && c[1] == 0, "the left hand alone: %.2f %.2f %.2f %.2f",
+          (double)c[0], (double)c[1], (double)c[2], (double)c[3]);
+    input_haptics_player(1, 1, 1, 160, 0, 320);
+    CHECK(coils(100)[3] == 0, "the other player's notes");
+    coils(300);
+    CHECK(coils(50)[2] < 0.001f, "a game that says nothing any more: silence after a quarter of a second");
+    cfg_set("TOTK_RUMBLE_STRENGTH", "65");   // half of the usual 130
+    input_haptics_player(0, 1, 1, 160, 0, 320);
+    c = coils(100);
+    CHECK(c[3] > 0.38f && c[3] < 0.41f, "half the strength: %.2f", (double)c[3]);
+    cfg_set("TOTK_RUMBLE_STRENGTH", "130");
+    CHECK(fake[DS5].rumbles == before, "the plain rumble beside the haptics");
+    CHECK(input_rumble_preview() && coils(50)[2] > 0.3f, "the menu's try");
+    cfg_set("TOTK_DUALSENSE_HAPTICS", "0");
+    CHECK(UNTIL(!streams, 3000) && logged("no haptics (turned off)"), "still on");
+    input_rumble_player(0, 5200, 6000, 250);
+    CHECK(UNTIL(fake[DS5].low == 5200, 500), "no plain rumble after them");
+    cfg_set("TOTK_DUALSENSE_HAPTICS", "1");
+    CHECK(UNTIL(streams == 1, 2500), "not on again at once");
+    unplug(DS5, "gone"), card.there = 0;
+    CHECK(UNTIL(!streams && pads_now() == 1, 3000), "its sound stream outlives the controller");
+    CHECK(!foreign, "%d SDL calls from another thread", foreign);
+}
+
+// By Bluetooth: a report every 10.7 ms while something plays and 2 s more, and the plain rumble when the controller takes none.
+static void haptics_bluetooth(void) {
+    cfg_set("TOTK_DUALSENSE_HAPTICS", "1");
+    plug(DS5);
+    CHECK(UNTIL(pads_now() == 1, 3000), "no pad");
+    CHECK(UNTIL(logged("haptics on (Bluetooth)"), 4000) && handles == 1, "no haptics");
+    plat_sleep_ms(300);
+    CHECK(!reports, "%d reports of silence", reports);
+    uint64_t t = plat_now_ns();
+    while (plat_now_ns() - t < 1000000000ull) input_haptics_player(0, 0, 0.5f, 80, 0.2f, 200), plat_sleep_ns(16000000);
+    int n = reports;
+    CHECK(n > 80 && n < 97, "%d reports in a second, 94 are due", n);   // never more: the controller plays at its own pace
+    uint32_t crc = ds_bt_crc(last_report, 138);
+    CHECK(last_report[0] == 0x32 && !memcmp(&crc, last_report + 138, 4), "not a report the controller takes");
+    plat_sleep_ms(2600);
+    n = reports;
+    plat_sleep_ms(300);
+    CHECK(reports == n, "the radio never rests");
+    refuse = 1;
+    for (int i = 0; i < 40; i++) input_haptics_player(0, 0, 0.5f, 80, 0.2f, 200), plat_sleep_ms(20);
+    CHECK(UNTIL(logged("no haptics (the controller stopped taking them), plain rumble") && !handles, 3000), "nobody noticed");
+    input_rumble_player(0, 5000, 6000, 250);
+    CHECK(UNTIL(fake[DS5].low == 5000, 500), "no plain rumble then");
     CHECK(!foreign, "%d SDL calls from another thread", foreign);
 }
 
@@ -812,7 +941,8 @@ static void mirror(void) {
 
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } cases[] = {{"mirror", mirror},
-        {"hung", hung}, {"hot-plug", hot_plug}, {"latency", latency}, {"rumble", rumble}, {"motion", motion},
+        {"hung", hung}, {"hot-plug", hot_plug}, {"latency", latency}, {"rumble", rumble},
+        {"haptics-cable", haptics_cable}, {"haptics-bluetooth", haptics_bluetooth}, {"motion", motion},
         {"players", players}, {"twins", twins}, {"by-hand", by_hand}, {"family", family}, {"log", in_the_log},
         {"capture", capture},
         {"exit-hung", leave_hung}, {"exit", leave_well}};

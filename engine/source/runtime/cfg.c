@@ -57,10 +57,10 @@ static const char *const known[] = {
     "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SHADER_CACHE",
     "SCENE_SHARPNESS", "SHADER_MEMO", "SHARED_FONTS", "SPIRV_TRIM", "CS_PREBUILD", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SHOTS_LATEST", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SPLIT_US", "STICK_DEADZONE", "SWKBD_ANSWER",
     "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_MEMO", "TEX_VRAM_PRESSURE", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UI_CANVAS", "UI_QUADS", "UI_SHAPES", "UI_TEXT", "UPSCALER", "UPSCALE_LOD", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
-    "VK_PRESENT", "VK_RECORDER", "VK_SHARED_UNIFORM", "VK_SSBO_ALIGN", "FTZ", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "SMALL_MEMORY_POOLS", "ALLOC_REFUSE", "VRAM_BUDGET", "HOST_BUDGET", "IMPORT_PART_MB", "IMPORT_REFUSE_MB", "COPY_RECLAIM", "SOURCE_COMPRESS", "KNOWN_MAP", "KNOWN_SHADERS", "LAZY_HEAP", "LAZY_HEAP_KIB", "LAZY_HEAP_AUTO_FREE_MB", "MIRROR_MAX_MB", "STAGED_MIRROR", "VS_OUTS",
+    "VK_PRESENT", "VK_RECORDER", "VK_SHARED_UNIFORM", "VK_SSBO_ALIGN", "FTZ", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VIBRATION_RECORD", "VOLUME", "VRAM_HEADROOM", "SMALL_MEMORY_POOLS", "ALLOC_REFUSE", "VRAM_BUDGET", "HOST_BUDGET", "IMPORT_PART_MB", "IMPORT_REFUSE_MB", "COPY_RECLAIM", "SOURCE_COMPRESS", "KNOWN_MAP", "KNOWN_SHADERS", "LAZY_HEAP", "LAZY_HEAP_KIB", "LAZY_HEAP_AUTO_FREE_MB", "MIRROR_MAX_MB", "STAGED_MIRROR", "VS_OUTS",
     "TEMPORAL", "TEMPORAL_CHARS", "TEMPORAL_DROP", "TEMPORAL_JITTER", "TEMPORAL_MV", "TEMPORAL_REACTIVE", "TEMPORAL_DEBUG", "TEMPORAL_LOG", "FSR_QUALITY", "FSR_JITTER_SIGN",
     "FSR_DEBUG", "FSR_MODEL", "FSR_VERSION",
-    "DLSS_BIAS", "DLSS_DIR", "DLSS_EXPOSURE", "DLSS_JITTER_SIGN", "DLSS_LOG", "DLSS_NGX", "DLSS_QUALITY", "FRAME_GEN", "FRAME_GEN_NGX",
+    "DUALSENSE_HAPTICS", "DLSS_BIAS", "DLSS_DIR", "DLSS_EXPOSURE", "DLSS_JITTER_SIGN", "DLSS_LOG", "DLSS_NGX", "DLSS_QUALITY", "FRAME_GEN", "FRAME_GEN_NGX",
     "WB_EXACT", "WB_FENCE_LIMIT", "WIDE_COVER", "WIDE_CULL", "WIDE_FADE", "WIDE_FRAME", "WIDE_MENU", "WIDE_ONSCREEN", "WIDE_PARKED", "WINDOW_SIZE", "WRITE_CENSUS", "XLATE", "XLATE_AHEAD", "XLATE_ID", "XLATE_PREFETCH", "XLATE_PROCS", "ZSTD_CHECK", "ZSTD_NATIVE",
 };
 
@@ -82,7 +82,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"CHEAT_BATTERY", "cheats"}, {"CHEAT_MATERIALS", "cheats"}, {"CHEAT_EXP", "cheats"}, {"COOP_60", "frame rate"}, {"COOP_ENEMIES", "display"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"OPERATION_MODE", "language"},
     {"VOLUME", "audio"}, {"MUTE_UNFOCUSED", "audio"}, {"AUDIO_LATENCY", "audio"}, {"AUDIO_CHANNELS", "audio"}, {"AUDIO_DEVICE", "audio"},
-    {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
+    {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"}, {"DUALSENSE_HAPTICS", "input"},
     {"P2_BIND_A", "input"}, {"P2_BIND_B", "input"}, {"P2_BIND_X", "input"}, {"P2_BIND_Y", "input"}, {"P2_BIND_LCLICK", "input"}, {"P2_BIND_RCLICK", "input"}, {"P2_BIND_L", "input"}, {"P2_BIND_R", "input"}, {"P2_BIND_ZL", "input"}, {"P2_BIND_ZR", "input"}, {"P2_BIND_PLUS", "input"}, {"P2_BIND_MINUS", "input"}, {"P2_BIND_LEFT", "input"}, {"P2_BIND_UP", "input"}, {"P2_BIND_RIGHT", "input"}, {"P2_BIND_DOWN", "input"}, {"P2_BIND_LSTICK_LEFT", "input"}, {"P2_BIND_LSTICK_UP", "input"}, {"P2_BIND_LSTICK_RIGHT", "input"}, {"P2_BIND_LSTICK_DOWN", "input"}, {"P2_BIND_RSTICK_LEFT", "input"}, {"P2_BIND_RSTICK_UP", "input"}, {"P2_BIND_RSTICK_RIGHT", "input"}, {"P2_BIND_RSTICK_DOWN", "input"}, {"P2_BIND_MENU", "input"},
     {"BINDS_PLAYER", "input"}, {"PAD_LAYOUT", "input"}, {"BUTTON_PROMPTS", "input"}, {"CONFIRM_BUTTON", "input"}, {"PLAYER1_DEVICE", "input"}, {"PLAYER1_TYPE", "input"}, {"PLAYER2_DEVICE", "input"},
     {"PLAYER2_TYPE", "input"}, {"STICK_DEADZONE", "input"}, {"CAMERA_SPEED", "input"}, {"MOUSE_SENS", "input"}, {"INPUT_RECORD", "input"},
@@ -187,6 +187,7 @@ static const CfgMeta metas[] = {
     {"AUDIO_CHANNELS", "auto", "auto|stereo|surround", RESTART},
     {"MOTION", "1", "0|1", LIVE}, {"RUMBLE_STRENGTH", "130", "0..300", LIVE}, {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
+    {"DUALSENSE_HAPTICS", "0", "0|1", LIVE},   // off until a player with one has tried it (pad_haptics.c)
     // Every button where a Switch controller has it, whatever the value: no row shows it since 0.2.0, and the other
     // values are older names a settings file may still hold (input_pad_layout_pick).
     {"PAD_LAYOUT", "auto", "auto|xbox|nintendo|xbox_prompts", LIVE},
