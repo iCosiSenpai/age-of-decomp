@@ -225,6 +225,9 @@ typedef enum {
     UI_MENU_FLIGHT_SPIKE_MS, UI_MENU_FLIGHT_SPIKE_MS_DESC,
     UI_MENU_INPUT_RECORD, UI_MENU_INPUT_RECORD_DESC,
     UI_MENU_OPEN_LOG, UI_MENU_OPEN_LOG_DESC,
+    UI_MENU_PHOTO, UI_MENU_PHOTO_DESC, UI_MENU_PHOTO_NOWHERE,   // photo mode (photo.c): the row on the Game page, why it is greyed
+    UI_PHOTO_CAMERA,                          // its lines in the picture. ZL, ZR, L, R, speed in %, up, down, view in %
+    UI_PHOTO_STILL, UI_PHOTO_RUNNING,         // A, X, Y, B; A, Y, B
     UI_MENU_COPY_INFO, UI_MENU_COPY_INFO_DESC, UI_MENU_COPY_INFO_DONE,
     UI_MENU_ACTION_FAILED,    // beside a button whose action did not work (no clipboard, no folder)
     UI_MENU_RESET, UI_MENU_RESET_DESC, UI_MENU_RESET_CONFIRM, UI_MENU_RESET_YES, UI_MENU_RESET_NO,

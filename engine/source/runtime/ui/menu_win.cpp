@@ -13,6 +13,7 @@
 extern "C" {
 #include "input.h"
 #include "input_win.h"
+#include "photo.h"
 #include "ui/menu.h"
 }
 
@@ -51,6 +52,10 @@ extern "C" int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
             (w == VK_F1 || (input_map_key_opens_menu(input_key_of_vk((unsigned)w)) &&
                             (!menu_is_open() || (w != VK_ESCAPE && !menu_binding_capture()))))) {
             menu_toggle();
+            *res = 0;
+            return 1;
+        }
+        if (w == VK_F9 && !(l & (1 << 30)) && photo_key()) {
             *res = 0;
             return 1;
         }

@@ -160,6 +160,16 @@ static int shown_layout(void) {
     return l >= 0 ? l : input_pad_layout_pick(cfg_value("TOTK_PAD_LAYOUT"));
 }
 
+const char *binds_key_hint(int action, const char *fallback) {
+    static char names[10][32];
+    static int next;
+    InputMap m;
+    input_map_snapshot_player(0, &m);
+    for (int i = 0; i < m.nkeys; i++)
+        if (m.keys[i].action == action) return key_label(m.keys[i].key, names[next = (next + 1) % 10], sizeof names[0]);
+    return fallback;
+}
+
 const char *binds_pad_hint(int action, const char *fallback, int *face_label) {
     if (face_label) *face_label = PAD_LABEL_NONE;
     InputMap m;

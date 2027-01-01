@@ -9,6 +9,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #include "perfmon.h"
+#include "photo.h"
 #include "sysinfo.h"
 #include "ui/menu.h"
 }
@@ -77,7 +78,13 @@ void gfx_window_note(const char *note) { fprintf(stderr, "window note: %s\n", no
 int gfx_restart_available(void) { const char *v = getenv("AOD_RESTART_EXIT"); return v && atoi(v) > 0 && atoi(v) < 255; }
 void gfx_request_restart(void) { if (gfx_restart_available()) preview_restart = preview_quit = true; }
 // No generated patch sets in the preview: rows of game-version patches (field of view) are hidden.
-int rt_patch_set(const char *) { return -1; }
+int rt_patch_set(const char *set) { return !strcmp(set, "aod_photo") ? 0 : -1; }
+// Photo mode: in a battle with AOD_PREVIEW_PHOTO=1, else where there is no camera to take over.
+static int photo;
+int photo_offered(void) { const char *e = getenv("AOD_PREVIEW_PHOTO"); return e && *e == '1'; }
+int photo_on(void) { return photo; }
+void photo_toggle(void) { photo = !photo; }
+int photo_hints(PhotoHints *h) { *h = {1, 1, 100, 100, 0}; return photo; }
 // The Upscaling row as on an NVIDIA GPU with DLSS's files; MENU_PREVIEW_NO_DLSS=1 hides DLSS, as on any other GPU.
 int vk_dlss_offered(void) { const char *v = getenv("MENU_PREVIEW_NO_DLSS"); return !(v && *v == '1'); }
 // MENU_PREVIEW_UPSCALER_OFF=1: the upscaler asked for at start does not run, and frame generation gets no scenes (the

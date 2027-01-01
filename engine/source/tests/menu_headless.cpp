@@ -17,6 +17,7 @@ extern "C" {
 #include "cfg.h"
 #include "input.h"
 #include "input_map.h"
+#include "photo.h"
 #include "platform/platform.h"
 #include "ui/menu.h"
 }
@@ -99,7 +100,8 @@ int main(int argc, char **argv) {
             snprintf(name, sizeof name, "TOTK_%s", v);
             const char *is = cfg_get(name);
             printf("%s=%s\n", v, is ? is : "-");
-        } else if (!strcmp(c, "state"))
+        } else if (!strcmp(c, "photo")) printf("photo=%d\n", photo_on());
+        else if (!strcmp(c, "state"))
             printf("open=%d tab=%d waits=%d restart=%d\n", menu_is_open(), menu_test_tab(), menu_binding_capture(), opt_restart_needed());
         else return fprintf(stderr, "what is %s?\n", c), 2;
     }

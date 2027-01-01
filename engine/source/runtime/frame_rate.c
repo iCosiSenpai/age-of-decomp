@@ -86,19 +86,34 @@ static void frame_limit_live(void);
 #define TICKS_LONGEST 2.0f
 static volatile int32_t two_players;                  // frame_step_players
 static volatile int32_t below_60;                     // rate_seen
+static _Atomic uint32_t held;                         // frame_step_hold: a float, 0 when the game runs
 // The thread that presents and the one that reads the controllers come here: whoever stores last has seen both changes.
 static void hwaoi_ticks_store(int hz) {
     int32_t two, below;
+    uint32_t h;
     do {
         two = two_players, below = below_60;
         int whole = hz == 60 && (two ? !cfg_bool("TOTK_COOP_60") : !below);
         float w[3] = {whole ? 0 : hz >= 60 ? 60.0f / (float)hz : TICKS_LONGEST, whole ? 0 : TICKS_LONGEST, whole};
+        float still;
+        h = atomic_load(&held);
+        memcpy(&still, &h, 4);
+        if (still > 0) w[0] = w[1] = still, w[2] = 0;
         for (int i = 0; i < 3; i++) {
             uint32_t u;
             memcpy(&u, &w[i], 4);
             atomic_store_explicit(&hwaoi_tick_words[i], u, memory_order_seq_cst);
         }
-    } while (two != two_players || below != below_60);
+    } while (two != two_players || below != below_60 || h != atomic_load(&held));
+}
+
+// Photo mode (photo.c): every update is this many ticks long, next to none for a game that stands still; 0 ends it.
+static int limit_hz;
+void frame_step_hold(float ticks) {
+    uint32_t h;
+    memcpy(&h, &ticks, 4);
+    atomic_store(&held, h);
+    if (hwaoi_rate_word && limit_hz > 0) hwaoi_ticks_store(limit_hz);
 }
 
 // A slower processor for a test: TOTK_SLOW_TEST=<ms> of work in every update, where the game reads its first controller.

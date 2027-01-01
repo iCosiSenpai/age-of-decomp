@@ -83,6 +83,7 @@ void input_map_reset(void);
 // 1 when key opens the menu for either player (bound to B_MENU). Read by the window thread unlocked: a race with a
 // remap only decides one key press.
 int input_map_key_opens_menu(int key);
+int input_map_key_bound(int key);           // a player has the key on one of the game's buttons or the menu
 // The script and totk.ini names, any case when parsed; NULL for an id without one. Actions: A B X Y LCLICK RCLICK L R ZL
 // ZR PLUS MINUS LEFT UP RIGHT DOWN, then LSTICK_LEFT LSTICK_UP LSTICK_RIGHT LSTICK_DOWN and the same for RSTICK (the
 // stick directions the keys drive). Keys: a-z 0-9 space tab lshift ... (key_names in input_map.c). Pads: south east ...

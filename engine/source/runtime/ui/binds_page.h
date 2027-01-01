@@ -11,4 +11,6 @@ bool binds_modal(void);
 // The menu opened or closed: no cell waits any more.
 void binds_cancel(void);
 // The first player-one controller binding for an action, or fallback when it has none.
+// The first key player one has for an action, or fallback when there is none. The name is good until the next call but nine.
+const char *binds_key_hint(int action, const char *fallback);
 const char *binds_pad_hint(int action, const char *fallback, int *face_label = nullptr);
