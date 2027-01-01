@@ -573,12 +573,14 @@ static void res_hud_live(void) {
            dx != 0.0f ? "at the screen's edges" : "in the 16:9 middle", dx);
 }
 
+static volatile int32_t fov_photo;
 void res_fov_live(void) {
     res_hud_live();
     static int set = -2, shown = 100;
     if (set == -2) set = rt_patch_set("fov");
     int pct = cfg_int("TOTK_FOV");
     pct = pct < FOV_MIN ? FOV_MIN : pct > FOV_MAX ? FOV_MAX : pct;
+    if (fov_photo) pct = fov_photo;
     if (pct == shown) return;
     shown = pct;
     if (set < 0) {
@@ -592,6 +594,11 @@ void res_fov_live(void) {
     memcpy((uint8_t *)rt_patch_page() + 0xe0, view_factor, sizeof view_factor);
     rt_patch_switch(set, pct != 100);
     rt_log("resolution: field of view %d%% of the game's", pct);
+}
+
+void res_fov_photo(int pct) {
+    fov_photo = pct;
+    res_fov_live();
 }
 
 void res_wanted(unsigned out[2]) {

@@ -43,6 +43,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #include "perfmon.h"
+#include "photo.h"
 #include "platform/platform.h"
 #include "sysinfo.h"
 #include "ui/menu.h"
@@ -1104,6 +1105,13 @@ static void tab_game(float scale) {
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
+    if (rt_patch_set("aod_photo") >= 0) {
+        if (!photo_offered()) opt_disable_next(UI_MENU_PHOTO_NOWHERE);
+        if (opt_button("##photo", UI_MENU_PHOTO, UI_MENU_PHOTO_DESC, NULL)) {
+            set_open(0);
+            if (!photo_on()) photo_toggle();
+        }
+    }
     opt_end();
 }
 
@@ -2135,6 +2143,27 @@ static void notice_draw(const MenuTarget *t, float scale) {
     dl->AddText(f, size, ImVec2(p.x + pad, p.y + pad + a.y + gap), theme::text_dim, retry, NULL, wrap);
 }
 
+// Photo mode's controls, at the bottom of the picture until the player hides them, with the names of the device in use.
+static void photo_draw(const MenuTarget *t, float scale, const PhotoHints &h) {
+    bool pad = !input_keyboard_active() && input_pad_type();
+    const int actions[] = {B_ZL, B_ZR, B_L, B_R, B_UP, B_DOWN, h.swapped ? B_B : B_A, B_X, B_Y, h.swapped ? B_A : B_B};
+    const char *const names[] = {"ZL", "ZR", "L", "R", "+", "-", h.swapped ? "B" : "A", "X", "Y", h.swapped ? "A" : "B"};
+    char key[10][32], lines[2][512];
+    for (int i = 0; i < 10; i++) snprintf(key[i], sizeof key[i], "%s", pad ? binds_pad_hint(actions[i], names[i]) : binds_key_hint(actions[i], names[i]));
+    snprintf(lines[0], sizeof lines[0], menu_text(UI_PHOTO_CAMERA), key[0], key[1], key[2], key[3], h.speed, key[4], key[5], h.view);
+    if (h.paused) snprintf(lines[1], sizeof lines[1], menu_text(UI_PHOTO_STILL), key[6], key[7], key[8], key[9]);
+    else snprintf(lines[1], sizeof lines[1], menu_text(UI_PHOTO_RUNNING), key[6], key[8], key[9]);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *f = g_fonts.text ? g_fonts.text : ImGui::GetFont();
+    float size = 20.0f * scale, pad_by = 12.0f * scale, gap = 6.0f * scale, wrap = (float)t->width * 0.94f - 2 * pad_by;
+    ImVec2 a = f->CalcTextSizeA(size, FLT_MAX, wrap, lines[0]), b = f->CalcTextSizeA(size, FLT_MAX, wrap, lines[1]);
+    float w = fmaxf(a.x, b.x) + 2 * pad_by, hh = a.y + gap + b.y + 2 * pad_by;
+    ImVec2 p((float)t->width * 0.5f - w * 0.5f, (float)t->height - hh - 24.0f * scale);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + hh), theme::alpha(theme::surface1, 210.0f / 255), 8 * scale);
+    dl->AddText(f, size, ImVec2(p.x + w * 0.5f - a.x * 0.5f, p.y + pad_by), theme::text, lines[0], NULL, wrap);
+    dl->AddText(f, size, ImVec2(p.x + w * 0.5f - b.x * 0.5f, p.y + pad_by + a.y + gap), theme::text, lines[1], NULL, wrap);
+}
+
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     if (!g_test.parsed) {
@@ -2158,6 +2187,8 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         gfx_window_note(NULL);
     }
     bool notice = !open && now < g_notice_ns;
+    PhotoHints hints;
+    bool photo = photo_hints(&hints) && !open;
     // Round 9: a notice whose own frame could not be drawn (the back end that just failed, video memory still short)
     // goes at once, and its failures are not the frame rate overlay's; the window's title says it instead.
     static uint64_t notice_failed_for;
@@ -2177,7 +2208,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !notice) {
+        } else if (!g_perf_mode && !notice && !photo) {
             return 0;
         }
     }
@@ -2278,6 +2309,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     g_perf_left = 0;
     perf_draw(t, scale);
     if (notice) notice_draw(t, scale);
+    if (photo && !open) photo_draw(t, scale, hints);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0);
     g_cost_ns += plat_now_ns() - t0;

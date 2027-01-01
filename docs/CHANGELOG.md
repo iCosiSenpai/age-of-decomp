@@ -17,6 +17,14 @@ is in the game itself.
   FPS, and in half of them at 120, the game worked out a step of no length for them. Thanks to wd3dmlys (#200), who saw that
   people move in jerks above 60 FPS while the enemies don't.
 
+### Photo mode
+- A free camera for battles and for the scenes the game draws itself: F9, or *Photo mode* on the *Game* page of the menu in the
+  game. The game stands still and the hearts, the minimap and the names go away. Move and look around with the controls you
+  play with, on the keyboard layout you set. ZL and ZR go down and up, L and R change the speed, the D-pad changes the field
+  of view, X goes one picture on, Y hides the help, the button that confirms in menus lets the game run or stops it, and the one
+  that goes back leaves. Thanks to tomiii511 for writing
+  it out so clearly (#192). The character in the + menu does not have it yet.
+
 ### Speed
 - Crowded battles ask less of the processor. The game gives each texture a new number at nearly every draw, up to 3,000
   times in a frame, and Age of Decomp took each of them for a new texture and looked everything about it up again. Now it

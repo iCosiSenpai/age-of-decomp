@@ -78,6 +78,14 @@ const char *input_pad_name(int pad) { return pad > PAD_NONE && pad < PAD_COUNT ?
 
 void input_map_reset(void) { input_map = defaults; input_map_p2 = defaults; }
 
+int input_map_key_bound(int key) {
+    for (int p = 0; p < 2; p++) {
+        const InputMap *m = input_map_player(p);
+        for (int i = 0; i < m->nkeys; i++) if (m->keys[i].key == key) return 1;
+    }
+    return 0;
+}
+
 int input_map_key_opens_menu(int key) {
     if (key <= KEY_NONE || key >= KEY_COUNT) return 0;
     for (int p = 0; p < 2; p++) {

@@ -112,14 +112,15 @@ def display_profile(exefs):
                                "hwaoi_hud_edges", "hwaoi_wide_cull", "hwaoi_wide_parked", "hwaoi_wide_fade",
                                "hwaoi_wide_frame", "hwaoi_wide_menu", "hwaoi_wide_cover", "hwaoi_wide_onscreen", "fov",
                                "hwaoi_load_signal", "hwaoi_races", "hwaoi_load_idle", "aod_cheat_rupees",
-                               "aod_cheat_health", "aod_cheat_battery", "aod_cheat_materials", "aod_cheat_exp", "aod_coop_60", "aod_coop_enemies")
+                               "aod_cheat_health", "aod_cheat_battery", "aod_cheat_materials", "aod_cheat_exp", "aod_coop_60", "aod_coop_enemies",
+                               "aod_photo", "aod_photo_hud")
              and fields[2] == "main", "display profile: unexpected patch entry")
         address, original = int(fields[3], 16), int(fields[4], 16)
         need(address not in sites, "display profile: duplicate site")
         need(struct.unpack("<I", module.code(address, 4))[0] == original,
              f"display profile: instruction mismatch at main+{address:#x}")
         sites.add(address)
-    need(len(sites) == 142, "display profile must contain the 142 verified sites")
+    need(len(sites) == 155, "display profile must contain the 155 verified sites")
     return patch
 
 

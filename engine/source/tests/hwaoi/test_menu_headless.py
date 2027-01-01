@@ -68,6 +68,13 @@ class MenuHeadless(unittest.TestCase):
                 values[key] = value
         return values, states, p.stderr, (self.folder / "hwaoi.ini").read_text(encoding="utf-8")
 
+    def test_photo_mode_from_the_menu(self):
+        """Its row closes the menu and starts the mode; where there is no camera to take over it is greyed and does nothing."""
+        for battle in "10":
+            values, states, *_ = self.menu("", "toggle", "tab=1", "focus=##photo", "key=Enter", "photo", "state",
+                                           env={"AOD_PREVIEW_PHOTO": battle})
+            self.assertEqual((values["photo"], states[0]["open"]), (battle, int(battle == "0")))
+
     def test_a_colour_profile_of_the_launcher_is_what_the_sliders_start_from(self):
         """The launcher writes the profile's name alone. Before, one step on Contrast went from Vivid's 115 and 135 to 105 and 100."""
         names = [f"COLOR_{n}" for n in ("PRESET", "BRIGHTNESS", "CONTRAST", "SATURATION", "GAMMA")]

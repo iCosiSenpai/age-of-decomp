@@ -33,6 +33,7 @@ static inline void aod_nintendo_stop(void) {}
 #endif
 #include "input_wsys.h"
 #include "nvn_api.h"
+#include "photo.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -1278,6 +1279,10 @@ int input_poll_player(int p, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_
     int connected = poll_player(p, buttons, lx, ly, rx, ry);
     // Player 1's releases end a text entry or menu block (blocked); the other players stay quiet until then.
     int quiet = p == 0 ? blocked(&g_block, *buttons) | blocked(&g_menu, *buttons) : g_block != 0 || g_menu != 0;
+    if (photo_on()) {   // photo mode takes player 1's controls, and the game gets nobody's (photo.c)
+        if (p == 0 && !quiet) photo_input(*buttons, *lx, *ly, *rx, *ry);
+        quiet = 1;
+    }
     if (quiet) { *buttons = 0; *lx = *ly = *rx = *ry = 0; }
     return connected;
 }

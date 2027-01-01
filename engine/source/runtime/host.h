@@ -280,6 +280,7 @@ void rt_hang_watch_start(void);                            // main.c: reports wh
 void rt_boot_step(const char *what);                       // main.c: the step the start is at now (a constant text)
 void res_auto_size(unsigned out[2]);                       // HWAoI: what OUTPUT_RES=auto gives on this PC
 void res_frame(uint64_t present);                         // the frame number for the code patches; at every present
+void res_fov_photo(int pct);                               // photo mode's field of view, 0 when it ends
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
@@ -294,6 +295,7 @@ void frame_step_init(void);                                // after rt_patches_i
 void hwaoi_rate_diagnostic_frame(uint64_t frame);            // optional guest clock-consumer attribution
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
 void frame_step_slow_test(void);                           // HWAoI, a test: every update takes TOTK_SLOW_TEST ms longer
+void frame_step_hold(float ticks);                         // photo mode: the length of every update; 0 ends it
 int frame_step_native_rate(void);                          // HWAoI native scheduler-rate profile is enabled
 int frame_step_fast_rates(void);                           // HWAoI: this game was built with it (90 and 120 exist)
 int frame_step_restart_needed(void);                       // HWAoI: the limit set now needs it and the game runs without

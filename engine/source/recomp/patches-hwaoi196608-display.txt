@@ -605,3 +605,29 @@ set aod_coop_60 TOTK_COOP_60 0
 site aod_coop_60 main 011b059c 1a8e95ce 5280002e
 set aod_coop_enemies TOTK_COOP_ENEMIES 0
 site aod_coop_enemies main 011b05a4 9a8f820a aa0f03ea
+# Photo mode (set aod_photo, runtime/photo.c; GitHub #192). main+1e93c4c builds a scene view's matrices from its eye (+0x10)
+# and the point it looks at (+0x20), and every camera of the game's world comes here once an update (24 callers). Both
+# ways through it meet at main+1e93d50 with the eye in v0 and the point in v1: the set takes both from page +0xe00 and
+# stores them in the view, which the picture, the culling and the labels read on. It also leaves x29 (never 0) at page
+# +0xe20, by which photo.c sees that a camera is at work. x9 is free (not read before the call at main+1e93dcc). Off unless the mode is on (rt_patch_switch), and never on from a setting.
+set aod_photo TOTK_PHOTO_PATCH 0
+site aod_photo main 01e93d50 4ea1d404 @page:x9 91380129 f900113d ad400520 ad008660 4ea1d404
+# ... and without the 2D layer over the picture (set aod_photo_hud): hearts, gauges, minimap, names, markers. Every kind of
+# layout pane draws itself through its class's first virtual function, which marks the pane as drawn (bit 5 at +0x104) and
+# then returns unless it is visible (bit 8) or forced (bit 14). After each of the twelve stores (at b04544 before it: the
+# store there has hwaoi_wide_cover's site, which does not read it) the register with the old
+# flags becomes 0, so the test fails and nothing is drawn; the pane itself stays as it is. Nothing reads the register on the
+# way out. Found by the pattern (load, orr 0x20, store, tbnz #14), which nothing else in main has.
+set aod_photo_hud TOTK_PHOTO_HUD_PATCH 0
+site aod_photo_hud main 00ae7ba8 b9010408 b9010408 52800009
+site aod_photo_hud main 00ae9b20 b9010408 b9010408 52800009
+site aod_photo_hud main 00af1e94 b9010409 b9010409 52800008
+site aod_photo_hud main 00af453c b9010409 b9010409 52800008
+site aod_photo_hud main 00af56e4 b9010409 b9010409 52800008
+site aod_photo_hud main 00af5de4 b9010409 b9010409 52800008
+site aod_photo_hud main 00b04544 321b0128 321b0128 52800009
+site aod_photo_hud main 00b04d08 b9010408 b9010408 52800009
+site aod_photo_hud main 00b05710 b90106a9 b90106a9 52800008
+site aod_photo_hud main 00b057e8 b9010408 b9010408 52800009
+site aod_photo_hud main 00b07c58 b9010408 b9010408 52800009
+site aod_photo_hud main 00b0bfe0 b9010409 b9010409 52800008

@@ -336,6 +336,13 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
   `test_audout.py` (`chosen-device`), `test_menu_headless.py`, and with two outputs at hand the ignored cargo test
   `the_sound_outputs_of_this_pc` and `HWAOI_MENU_TEST_SET=<frame>:AUDIO_DEVICE=<name>` in the game (seen 2027-01-01 in
   Windows' own list of sessions: five changes, 13 ms without sound in all).
+- **Photo mode** (`photo.c`, GitHub #192; F9 and a row in the menu). Two patch sets, off until it is on. `aod_photo`: every
+  camera of the game's world builds its matrices in main+1e93c4c from the eye (+0x10) and the look-at point (+0x20) of a scene
+  view, [[main+284e590]]+0x18b6480 + 0x20 + 0x4c0 a player; the site gives it both from page +0xe00. `aod_photo_hud`: each
+  kind of layout pane leaves its draw function early, so the whole 2D layer is gone and no pane is touched. The game stands
+  still because an update is 0.00001 ticks long (`frame_step_hold`), which the sets for 90 and 120 FPS take; one picture on is
+  one update of a whole tick. So it needs them (`RATE_UNLOCK=0` has no photo mode). The controls come through
+  `input_poll_player`, as the game would get them. The + menu's model has another camera (main+4f283c) and is not covered.
 - **The DualSense's haptics** (`DUALSENSE_HAPTICS`, off by default; `ds_haptics.h` the waves, `pad_haptics.c` the way in,
   `input.c pads_haptics`): its coils play the game's notes, by cable on its sound card, by Bluetooth in reports 0x32 through
   a second HID handle. While they do, `rumble_ask` leaves that gamepad alone: SDL's rumble is another mode of the same

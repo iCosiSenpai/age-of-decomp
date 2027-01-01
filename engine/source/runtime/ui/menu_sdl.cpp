@@ -12,6 +12,7 @@
 extern "C" {
 #include "input.h"
 #include "input_sdl.h"
+#include "photo.h"
 #include "ui/menu.h"
 }
 
@@ -50,6 +51,7 @@ extern "C" void menu_sdl_event(const SDL_Event *e) {
             menu_toggle();
             return;
         }
+        if (e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat && photo_key()) return;
         if (e->key.scancode == SDL_SCANCODE_F10) {
             if (!e->key.repeat) menu_perf_cycle();
             return;

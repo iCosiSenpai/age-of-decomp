@@ -75,6 +75,8 @@ int menu_is_open(void) { return 0; }
 void menu_toggle(void) {}
 int menu_binding_capture(void) { return capturing; }
 void menu_perf_cycle(void) {}
+int photo_on(void) { return 0; }
+void photo_input(uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { (void)b, (void)lx, (void)ly, (void)rx, (void)ry; }
 #ifdef OLD_INPUT   // an input.c from before the pad thread, to see the cases fail
 void input_game_players(int n) { (void)n; }
 #endif
