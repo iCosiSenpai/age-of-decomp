@@ -43,7 +43,13 @@ static int catch_fatal;
 static char fatal_text[256];
 
 unsigned rt_trace;
-void rt_log(const char *fmt, ...) { (void)fmt; }
+static char last_log[256];
+void rt_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(last_log, sizeof last_log, fmt, ap);
+    va_end(ap);
+}
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 void ipc_backtrace(void) {}
 void rt_fatal(const char *fmt, ...) {
@@ -351,7 +357,17 @@ static void test_snapshot(void) {
     kern_handle_close(h); _aligned_free(p); clean();
 }
 /* HWAoI's pattern: four 240-frame stereo buffers in flight against a device period larger than all of them. Each is
- * handed back once the device position is within the lead of its end, before SDL pulls it. */
+ * handed back once the device position is within the lead of its end, before SDL pulls it, one at a time and only when the
+ * game has filled the one before (GitHub #193). */
+static uint64_t answer(IpcSession *s, AudioOut *o, unsigned char *p, uint64_t tag, unsigned ms) {
+    uint64_t got[8];
+    for (unsigned keep = nranges; ms--; nranges = keep) {
+        unsigned was = o->npending; advance(o, 1000000); TASSERT(was - o->npending <= 1);
+        (void)released(s, got, sizeof got, 1);
+        while (o->npending + o->nreleased < 4) append(s, tag++, p, 4096, 960, 0);
+    }
+    return tag;
+}
 static void test_lead(void) {
     audio_mode = "sdl"; device_period = 1024; strcpy(period_hint, "1024");   /* an explicit override is kept */
     uint32_t h = open_out(3, 48000, 2); IpcSession *s = session(h); AudioOut *o = s->state;
@@ -359,13 +375,18 @@ static void test_lead(void) {
     unsigned char *p = samples(4096);
     for (uint64_t tag = 1; tag <= 4; tag++) append(s, tag, p, 4096, 960, 0);
     (void)command(s, 1); advance(o, 0);
-    TASSERT(o->npending == 0 && o->nreleased == 4 && o->played == 0 && o->stream->queued == 3840);
-    for (uint64_t tag = 5; tag <= 12; tag++) append(s, tag, p, 4096, 960, 0);   /* ends 4800 .. 11520 */
-    advance(o, 1);   /* lead 9152: ends up to 8640 go back */
-    TASSERT(o->npending == 3 && o->nreleased == 9 && o->pending[0].tag == 10);
-    o->stream->queued -= 4096; advance(o, 1);   /* the device pulls one 1024-frame period */
-    TASSERT(o->played == 1024 && o->npending == 0 && o->nreleased == 12);
-    (void)command(s, 2); append(s, 13, p, 4096, 960, 0); advance(o, 1);
+    TASSERT(o->npending == 3 && o->nreleased == 1 && o->played == 0 && o->stream->queued == 3840);
+    for (int i = 0; i < 50; i++) advance(o, 1000000);
+    TASSERT(o->npending == 3);   /* not filled again yet: no other one before it is played */
+    uint64_t tag = answer(s, o, p, 5, 200);   /* lead 9152: buffers that end up to 8640 go back */
+    TASSERT(tag == 14 && o->npending == 4 && o->nreleased == 0 && o->pending[0].tag == 10 && o->stream->queued == 13 * 960);
+    o->stream->queued -= 4096;   /* the device pulls one 1024-frame period */
+    tag = answer(s, o, p, tag, 200);
+    TASSERT(o->played == 1024 && tag == 18 && o->pending[0].tag == 14);
+    o->stream->queued = 0;   /* all played: all of them go back without an answer, as a game that stops waits for */
+    for (int i = 0; i < 50; i++) advance(o, 1000000);
+    TASSERT(o->npending == 0 && o->nreleased == 4);
+    (void)command(s, 2); append(s, tag, p, 4096, 960, 0); advance(o, 1);
     TASSERT(o->npending == 1);   /* stopped: held */
     device_period = 0; kern_handle_close(h);
     h = open_out(3, 48000, 6); o = session(h)->state;
@@ -645,6 +666,92 @@ static void test_burst(int block) {
     kern_handle_close(h); _aligned_free(p); clean();
 }
 
+/* The game's own sound pipeline (main+c82cc0, c7d8d8, c7ec90; GitHub #193): its output thread fills every buffer it gets
+ * back at once from a ring of two mixed blocks of 480 frames and appends zeros when the ring is empty; the mixer makes the
+ * next block once one is used up (mix: how long that takes). hold: the output thread is held up that many ms twice a
+ * second. The device takes whole SDL buffers of `period` frames until a block of the system's is full. No hole may be in
+ * what the game appends, and SDL may not run dry. */
+static void test_ring(int period, int block, double mix, unsigned hold) {
+    audio_mode = "sdl"; device_period = period; device_channels = 2; last_log[0] = 0;
+    uint32_t h = open_out(3, 48000, 6); IpcSession *s = session(h); AudioOut *o = s->state; FixtureEvent *ev = handles[o->event].ptr;
+    unsigned char *sound = samples(4096), *zeros = samples(4096); memset(sound, 1, 4096); memset(zeros, 0, 4096);
+    unsigned keep = nranges, holes = 0, dry = 0; uint64_t tag = 0;
+    for (uint64_t t = 1; t <= 4; t++) append(s, t, sound, 4096, 2880, 0);
+    (void)command(s, 1);
+    const uint64_t t0 = clock_ns, warm = t0 + UINT64_C(4000000000), end = t0 + UINT64_C(12000000000);
+    uint64_t worker = t0, output = t0, mixed = 0, cycle = t0; long long carry = 0;
+    int ready = 0, half = 0, mixing = 0, counted = 0;
+    for (; clock_ns < end; clock_ns += 10000, nranges = keep) {
+        const uint64_t now = clock_ns;
+        if (!counted && now >= warm) counted = 1, audout_summary("warm");   /* the lead has settled */
+        if (now >= cycle) {
+            for (cycle += (uint64_t)block * 1000000000ull / 48000; carry < block; carry += period) {
+                if (o->stream->queued < period * 4) dry += (unsigned)counted, o->stream->queued = 0;
+                else o->stream->queued -= period * 4;
+            }
+            carry -= block;
+        }
+        if (now >= worker) out_step(o), worker = now + 2060000;
+        if (mixing && now >= mixed) mixing = 0, ready++;
+        if (!mixing && ready < 2) mixing = 1, mixed = now + (uint64_t)(mix * 1e6);
+        if ((now - t0) / 1000000 % 500 < hold || now < output) continue;
+        if (!tag) {
+            uint64_t got[1];
+            if (released(s, got, sizeof got, 1)) tag = got[0], output = now + 10000;
+            else output = now + (ev->set ? 10000 : 50000), ev->set = 0;
+            continue;
+        }
+        if (!ready) holes += (unsigned)counted;
+        append(s, tag, ready ? sound : zeros, 4096, 2880, 0);
+        if (ready && (half ^= 1) == 0) ready--;
+        tag = 0, output = now + 20000;
+    }
+    audout_summary("60 s");
+    if (holes || dry) fprintf(stderr, "period %d block %d mix %.1f hold %u: %u buffers of zeros in 8 s, dry %u; %s\n", period, block, mix, hold, holes, dry, last_log);
+    TASSERT(!holes && !dry && strstr(last_log, "; 0 holes in the game's own sound"));
+    kern_handle_close(h); _aligned_free(sound); _aligned_free(zeros); clean();
+}
+/* ... and holes that are there are counted: one to eight buffers of zeros between two with sound, not a longer rest. */
+static void test_holes(void) {
+    audio_mode = "sdl"; device_period = 480; audout_summary("x");
+    uint32_t h = open_out(3, 48000, 2); IpcSession *s = session(h); AudioOut *o = s->state;
+    unsigned char *p = samples(4096), *z = samples(4096); memset(p, 1, 4096); memset(z, 0, 4096);
+    (void)command(s, 1); uint64_t tag = 1, got[8]; unsigned keep = nranges;
+    for (const char *c = "000s0s00000000s000000000ss"; *c; c++, nranges = keep) {   /* holes: 1 and 8; 9 is a rest */
+        append(s, tag++, *c == 's' ? p : z, 4096, 960, 0);
+        o->stream->queued = 0; advance(o, 10000000); (void)released(s, got, sizeof got, 1);
+    }
+    audout_summary("60 s"); TASSERT(strstr(last_log, "; 2 holes in the game's own sound"));
+    kern_handle_close(h); _aligned_free(p); _aligned_free(z); clean();
+}
+
+/* The line of every minute: what was ready at the least, and how often and how long nothing was. */
+static void test_summary(void) {
+    last_log[0] = 0; audout_summary("60 s"); TASSERT(!last_log[0]);   /* no device yet: no line */
+    audio_mode = "sdl"; device_period = 480;
+    uint32_t h = open_out(3, 48000, 2); IpcSession *s = session(h); AudioOut *o = s->state;
+    unsigned char *p = samples(4096); unsigned keep = nranges; uint64_t tag = 1, got[8];
+    for (; tag <= 4; tag++) append(s, tag, p, 4096, 960, 0);
+    (void)command(s, 1);
+    for (unsigned ms = 0; ms < 3000; ms++, nranges = keep) {
+        if (ms < 1000 || ms >= 1060) {   /* the game is held up once, for 60 ms */
+            (void)released(s, got, sizeof got, 1);
+            while (o->npending + o->nreleased < 4) append(s, tag++, p, 4096, 960, 0);
+        }
+        if (ms % 10 == 0) o->stream->queued -= o->stream->queued > 480 * 4 ? 480 * 4 : o->stream->queued;
+        advance(o, 1000000);
+        if (ms == 999) {
+            audout_summary("60 s");
+            TASSERT(strstr(last_log, "60 s: 720 frames ready at the least, none 0 times (0 ms in all); up to 480 taken at once; 0 holes"));
+        }
+    }
+    audout_summary("60 s");
+    unsigned low = 9, times = 0, ms = 0;
+    TASSERT(sscanf(last_log, "audout: 60 s: %u frames ready at the least, none %u times (%u ms", &low, &times, &ms) == 3);
+    TASSERT(low == 0 && times == 1 && ms >= 10 && ms <= 60);
+    kern_handle_close(h); _aligned_free(p); clean();
+}
+
 /* AUDIO_CHANNELS=auto: the game starts on a 5.1 receiver and the player changes to headphones. SDL follows by itself and
  * would mix the six channels down at a third of the loudness: the stream is opened again with the game's own mix, and
  * what was already played is not played again. A device whose answer changes all the time is not chased for ever. */
@@ -658,12 +765,13 @@ static void test_other_device(void) {
     clock_ns += 1000000; out_step(o);
     o->stream->queued -= 720 * 12;   /* the first buffer and half of the second are played */
     clock_ns += 1000000; out_step(o);
-    TASSERT(o->played == 720 && o->npending == 4 && o->pending[0].tag == 5);
+    TASSERT(o->played == 720 && o->npending == 7 && o->pending[0].tag == 2);
     device_channels = 2; clock_ns += UINT64_C(3000000000); out_step(o);
     TASSERT(opens == 2 && streams == 1 && o->sdl_channels == 2 && o->stream->spec.channels == 2 && !o->stream->paused);
-    TASSERT(o->stream->queued == 4 * 480 * 4 && o->submitted == 4 * 480 * 12 && o->consumed == 0);
-    o->stream->queued = 0; clock_ns += 1000000; out_step(o);
-    TASSERT(o->npending == 0 && o->played == 720 + 4 * 480);
+    TASSERT(o->stream->queued == 3120 * 4 && o->submitted == 3120 * 12 && o->consumed == 0);
+    o->stream->queued = 0;
+    for (int i = 0; i < 80; i++) { clock_ns += 1000000; out_step(o); }
+    TASSERT(o->npending == 0 && o->played == 720 + 3120);
     clock_ns += UINT64_C(3000000000); out_step(o); TASSERT(opens == 2);   /* the same device: left alone */
     for (int i = 0; i < 40; i++) { device_channels = i & 1 ? 2 : 6; clock_ns += UINT64_C(3000000000); out_step(o); }
     TASSERT(opens == 1 + 8 && streams == 1);
@@ -672,7 +780,7 @@ static void test_other_device(void) {
 }
 
 int main(int argc, char **argv) {
-    TASSERT(argc == 2);
+    TASSERT(argc >= 2);
     if (!strcmp(argv[1], "manager")) test_manager();
     else if (!strcmp(argv[1], "fractional")) test_fractional();
     else if (!strcmp(argv[1], "pause")) test_pause();
@@ -694,6 +802,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "burst-1024")) test_burst(1024);
     else if (!strcmp(argv[1], "burst-2048")) test_burst(2048);
     else if (!strcmp(argv[1], "other-device")) test_other_device();
+    else if (!strcmp(argv[1], "summary")) test_summary();
+    else if (!strcmp(argv[1], "holes")) test_holes();
+    else if (!strcmp(argv[1], "ring") && argc == 6) test_ring(atoi(argv[2]), atoi(argv[3]), atof(argv[4]), (unsigned)atoi(argv[5]));
     else TASSERT(0);
     puts("audout fixture check passed");
     return 0;

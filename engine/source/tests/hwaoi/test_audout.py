@@ -45,8 +45,8 @@ class AudioOutTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
-    def run_case(self, name):
-        result = subprocess.run([str(self.executable), name], capture_output=True,
+    def run_case(self, *name):
+        result = subprocess.run([str(self.executable), *name], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("check passed", result.stdout)
@@ -104,6 +104,17 @@ class AudioOutTests(unittest.TestCase):
         for block in (480, 1024, 2048):
             with self.subTest(block=block):
                 self.run_case(f"burst-{block}")
+
+    def test_the_log_says_when_the_game_was_late_with_its_sound(self):   # GitHub #193
+        self.run_case("summary")
+
+    def test_the_game_never_gets_more_buffers_than_it_has_sound_for(self):   # GitHub #193, still with 0.4.9: 12 to 106 holes a second
+        for case in ("480 480 2 0", "480 1024 2 0", "480 2048 2 0", "960 1024 2 0", "1920 1024 2 0", "480 1024 4 25", "480 480 4 25"):
+            with self.subTest(case=case):
+                self.run_case("ring", *case.split())
+
+    def test_holes_in_the_games_sound_are_counted(self):
+        self.run_case("holes")
 
     def test_headphones_after_a_receiver_get_the_stereo_mix(self):
         self.run_case("other-device")
