@@ -54,7 +54,7 @@ struct RtThread {
     uint8_t tlr[0x200];
     PlatCond cv;
     PlatIntr *hthr;
-    int ap_pending;
+    int ap_pending, ap_stop, ap_ending;
     uint64_t ap_last, ap_rip;
 };
 static PlatMutex G = PLAT_MUTEX_INIT;
@@ -63,7 +63,7 @@ static _Thread_local RtThread *tcur;
 static struct DgRel g_dg_rel;
 static int g_held_max, g_diag, rt_trace, g_ap = 1, g_ap_int = 1, g_ap_can = 1, g_ap_log;
 static uint64_t g_wseq, g_pre_n, g_pre_ns, g_pre_max, g_pre_req, g_ap_spin_ok, g_ap_host, g_ap_deferred, g_ap_fail;
-static uint64_t g_ap_pc, g_ap_sent, g_ap_taken, g_ap_lost;
+static uint64_t g_ap_pc, g_ap_sent, g_ap_taken, g_ap_lost, g_stop_frame, g_stop_most;
 static uintptr_t g_gen_lo, g_gen_hi;
 static void lock(void) { plat_mutex_lock(&G); }
 static void unlock(void) { plat_mutex_unlock(&G); }
@@ -200,7 +200,8 @@ int main(int argc, char **argv) {
 def build(top, kernel, platform, name="fixture"):
     source = "\n".join(kernel.splitlines()[:6]) + "\n" + HEAD + stub() + "\n"
     for signature in ("static int core_allowed(", "static int prio_of(", "static volatile uint16_t *ap_tlr(",
-                      "static int ap_disabled(", "static int ap_try(", "static void core_count(",
+                      "static int ap_disabled(", "static int stop_begin(", "static void stop_end(", "static int ap_try(",
+                      "static void core_count(",
                       "static void core_grant(", "static void core_put(", "static int core_can_relocate(",
                       "static int core_better_waiter(", "static void core_kick(", "static void core_take(",
                       "void kern_ap_yield("):

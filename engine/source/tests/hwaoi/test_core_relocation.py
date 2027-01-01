@@ -55,9 +55,11 @@ struct RtThread {
     Cpu *cur;
     uint8_t tlr[0x200];
     void *hthr;
-    int ap_pending;
+    int ap_pending, ap_stop, ap_ending;
     uint64_t ap_last, ap_rip;
 };
+typedef void PlatIntr;
+static uint64_t g_stop_frame, g_stop_most;
 static RtThread *g_core_owner[NCORE], *g_core_wait, *tcur;
 static struct DgRel g_dg_rel;
 static int g_held_max, g_diag, rt_trace, g_ap = 1, g_ap_int, g_ap_can, G;
@@ -69,6 +71,8 @@ static uint64_t now = 100000, stop_rip = 0x1500;
 static int lock_depth, signals, stop_calls, resume_calls, stop_result = 1, resume_result = 1;
 static uint64_t resume_to;
 static RtThread *host_transition;
+static void (*during_stop)(void);   // what the others do while a stop is waited for
+static int settles;                 // plat_intr_settle calls: a sent thread has its own host priority again
 static int checks;
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); abort(); } } while (0)
 static uint64_t kern_now_ns(void) { return ++now; }
@@ -81,7 +85,12 @@ static void priority_diag_site(unsigned site) { (void)site; }
 static int cores_enabled(void) { return 1; }
 static void acct(RtThread *t, int st) { (void)t; (void)st; }
 static void plat_cond_signal(int *cv) { (*cv)++; signals++; }
-static void plat_cond_wait(int *cv, int *mutex) { (void)cv; (void)mutex; CHECK(0 && "unexpected scheduler block"); }
+static void (*untimed_wait)(void);   // the same for a wait without an end
+static void plat_cond_wait(int *cv, int *mutex) {
+    (void)cv; (void)mutex;
+    CHECK(untimed_wait && "unexpected scheduler block");
+    untimed_wait();
+}
 static int timed_waits, timed_ms[8];
 static void (*timed_wait)(void);   // what happens while the waiter sleeps ms; unset: no timed wait is expected
 static void plat_cond_wait_ms(int *cv, int *mutex, uint32_t ms) {
@@ -101,12 +110,16 @@ static void rt_fatal(const char *format, ...) { (void)format; abort(); }
 static uintptr_t plat_exe_base(void) { return 0; }
 static int plat_intr_stop(void *thread, uint64_t *rip, uint64_t *rsp) {
     (void)thread; stop_calls++; *rip = stop_rip; *rsp = 0x3000;
+    CHECK(!lock_depth);   // it may take as long as the thread has no processor: nobody waits for G meanwhile
     if (host_transition) host_transition->host_depth = 1;
+    if (during_stop) { void (*others)(void) = during_stop; during_stop = NULL; others(); }
     return stop_result;
 }
 static int plat_intr_resume(void *thread, uint64_t to) {
+    CHECK(!lock_depth);   // and the thread stands, perhaps with a lock: the resume waits for nothing
     (void)thread; resume_calls++; resume_to = to; return resume_result;
 }
+static void plat_intr_settle(void *thread) { (void)thread; settles++; }
 static void kern_ap_stub(void) { }
 static void core_kick(void);
 '''
@@ -130,6 +143,19 @@ static void reset(void) {
     stop_rip = 0x1500;
 }
 static void request(void) { lock(); core_kick(); unlock(); }
+static int try_(RtThread *w) { lock(); int r = ap_try(w); unlock(); CHECK(!owner.ap_stop); return r; }
+// While the owner is being stopped ...
+static void gives_up_by_itself(void) {   // ... it gives its core to the waiter and takes the idle one
+    RtThread *self = tcur;
+    tcur = &owner; kern_checkpoint(); tcur = self;
+    CHECK(waiter.cur_core == 0 && owner.cur_core == 1);
+}
+static void second_waiter(void) {        // ... another one who wants its core comes
+    third.target = &owner;
+    now += AP_GAP_NS;
+    lock(); CHECK(ap_try(&third) == AP_RETRY); unlock();
+    CHECK(stop_calls == 1 && owner.ap_stop);
+}
 // The owner during a timed sleep of the waiter (which drops G): it polls in lifted code, and gives its core up only in
 // kern_ap_stub, where ap_try sent it.
 static void poll_owner(void) {
@@ -208,34 +234,53 @@ int main(void) {
     reset(); waiter.cnext = &third; third.cseq = 0; request(); kern_checkpoint();
     CHECK(third.cur_core == 0 && owner.cur_core == 1 && g_core_wait == &waiter);
     // Actual async interrupt gate: host code and disable counts forbid redirect.
-    reset(); request(); owner.host_depth = 1; CHECK(ap_try(&waiter) == AP_RETRY && stop_calls == 0 && g_ap_host == 1);
-    reset(); request(); ap_tlr(&owner)[0] = 1; CHECK(ap_try(&waiter) == AP_RETRY && !stop_calls && ap_tlr(&owner)[1] == 1);
-    reset(); request(); host_transition = &owner; CHECK(ap_try(&waiter) == AP_RETRY && stop_calls == 1 && resume_calls == 1 && resume_to == 0);
-    reset(); request(); stop_rip = 0x3000; CHECK(ap_try(&waiter) == AP_RETRY && resume_to == 0 && g_ap_pc == 1);
-    reset(); request(); stop_result = 0; CHECK(ap_try(&waiter) == AP_RETRY && !resume_calls && g_ap_fail == 1);
-    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_pending && resume_calls == 1 && resume_to != 0);
+    reset(); request(); owner.host_depth = 1; CHECK(try_(&waiter) == AP_RETRY && stop_calls == 0 && g_ap_host == 1);
+    reset(); request(); ap_tlr(&owner)[0] = 1; CHECK(try_(&waiter) == AP_RETRY && !stop_calls && ap_tlr(&owner)[1] == 1);
+    reset(); request(); host_transition = &owner; CHECK(try_(&waiter) == AP_RETRY && stop_calls == 1 && resume_calls == 1 && resume_to == 0);
+    reset(); request(); stop_rip = 0x3000; CHECK(try_(&waiter) == AP_RETRY && resume_to == 0 && g_ap_pc == 1);
+    reset(); request(); stop_result = 0; CHECK(try_(&waiter) == AP_RETRY && !resume_calls && g_ap_fail == 1);
+    reset(); request(); CHECK(try_(&waiter) == AP_SENT && owner.ap_pending && resume_calls == 1 && resume_to != 0);
     kern_ap_yield(); CHECK(!owner.ap_pending && owner.cur_core == 1 && waiter.cur_core == 0 && g_ap_taken == 1);
-    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT); full(); kern_ap_yield();
+    reset(); request(); CHECK(try_(&waiter) == AP_SENT); full(); kern_ap_yield();
     CHECK(owner.cur_core == 0 && waiter.cur_core == -1 && !owner.ap_pending && !g_ap_taken);
     // Sent to the stub and on its way through it (host code): left alone, however long it takes.
-    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_rip == 0x1500);
+    reset(); request(); CHECK(try_(&waiter) == AP_SENT && owner.ap_rip == 0x1500);
     for (int i = 0; i < 3; i++) {
         now += AP_GAP_NS; stop_rip = 0x3000;
-        CHECK(ap_try(&waiter) == AP_RETRY && resume_to == 0 && owner.ap_rip == 0x1500 && owner.ap_pending);
+        CHECK(try_(&waiter) == AP_RETRY && resume_to == 0 && owner.ap_rip == 0x1500 && owner.ap_pending);
     }
     // In lifted code again without having been there: the redirection was lost, and the next one goes out. Before, an
     // owner whose redirection was lost was never interrupted again and its core never came back.
     now += AP_GAP_NS; stop_rip = 0x1600;
-    CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 1 && g_ap_sent == 2 && resume_to != 0 && owner.ap_rip == 0x1600);
-    now += AP_GAP_NS; stop_rip = 0x1700; CHECK(ap_try(&waiter) == AP_SENT && g_ap_lost == 2 && owner.ap_rip == 0x1700);
+    CHECK(try_(&waiter) == AP_SENT && g_ap_lost == 1 && g_ap_sent == 2 && resume_to != 0 && owner.ap_rip == 0x1600);
+    now += AP_GAP_NS; stop_rip = 0x1700; CHECK(try_(&waiter) == AP_SENT && g_ap_lost == 2 && owner.ap_rip == 0x1700);
     kern_ap_yield(); CHECK(!owner.ap_pending && owner.cur_core == 1 && waiter.cur_core == 0 && g_ap_taken == 1);
     CHECK(g_ap_lost == 2);
     // An owner that gives its core up by itself with the flag still set was never in the stub: counted, and reachable
     // again the next time it owns a core.
-    reset(); request(); CHECK(ap_try(&waiter) == AP_SENT && owner.ap_pending);
+    reset(); request(); CHECK(try_(&waiter) == AP_SENT && owner.ap_pending);
     lock(); core_put(&owner); unlock();
     CHECK(!owner.ap_pending && g_ap_lost == 1 && owner.cur_core == -1 && waiter.cur_core == 0);
     CHECK(g_ap_spin_ok == 0);
+    // What can happen while a stop is waited for, now that the kernel lock is free meanwhile. The owner gives its core up
+    // by itself: found in host code it goes on untouched; found in game code on its next core it is sent to the stub all
+    // the same, and kern_ap_yield, which asks again, keeps the core.
+    reset(); request(); during_stop = gives_up_by_itself; stop_rip = 0x3000;
+    CHECK(try_(&waiter) == AP_RETRY && resume_calls == 1 && resume_to == 0 && !owner.ap_pending);
+    reset(); request(); during_stop = gives_up_by_itself; settles = 0;
+    CHECK(try_(&waiter) == AP_SENT && owner.ap_pending && owner.cur_core == 1);
+    kern_ap_yield(); CHECK(owner.cur_core == 1 && !owner.ap_pending && !g_ap_taken && settles == 1);
+    // A second waiter leaves the owner to the first one.
+    reset(); request(); during_stop = second_waiter;
+    CHECK(try_(&waiter) == AP_SENT && resume_calls == 1);
+    // The redirection is refused: the owner goes on where it stood and counts as never sent.
+    reset(); request(); resume_result = 0; CHECK(try_(&waiter) == AP_RETRY && !owner.ap_pending && g_ap_fail == 1);
+    // The waiter is given the core in that time: its signal found nobody asleep, so core_take looks again and does not
+    // sleep at all.
+    reset(); g_ap_int = g_ap_can = 1; g_core_wait = NULL; waiter.prio = waiter.effective = 43; tcur = &waiter;
+    during_stop = gives_up_by_itself;
+    lock(); core_take(&waiter); unlock();
+    CHECK(waiter.cur_core == 0 && owner.cur_core == 1 && stop_calls == 1 && !lock_depth);
     // Without asynchronous preemption (TOTK_ASYNC_PREEMPT=0 and 2) an owner that only polls is left alone for
     // AP_RESCUE_NS and then interrupted all the same: the wait always ends.
     reset(); g_ap = 0; g_ap_can = 1; g_core_wait = NULL; timed_wait = poll_owner; timed_waits = 0;
@@ -272,6 +317,13 @@ static void plat_aligned_free(void *p) { (void)p; }
 '''
 EXIT_MAIN = r'''
 #undef free
+static RtThread *exiting;
+static void stop_ends(void) {
+    CHECK(lock_depth == 1 && exiting->hthr && !exiting->exited && exiting->prio == 50);   // nothing of it is gone yet
+    unlock(); untimed_wait = NULL;
+    stop_end(exiting, 5);
+    CHECK(exiting->cv == 1 && g_stop_frame == 5 && g_stop_most == 5);
+}
 int main(void) {
     static Cpu cpu;
     RtThread *owner = calloc(1, sizeof *owner), *waiter = calloc(1, sizeof *waiter), *better = calloc(1, sizeof *better);
@@ -284,7 +336,9 @@ int main(void) {
     CHECK(waiter->target == owner && owner->preempt);
     better->cnext = waiter, g_core_wait = better; core_kick(); unlock();
     CHECK(better->target == owner && waiter->target == owner);
-    thread_finish(owner);   // ended and closed: freed
+    exiting = owner, owner->ap_stop = 1, untimed_wait = stop_ends;   // the other one is stopping it right now
+    thread_finish(owner);   // ended and closed: freed, once the stop is over
+    CHECK(!untimed_wait);
     CHECK(better->cur_core == 0 && g_core_owner[0] == better && g_core_wait == waiter);
     CHECK(owner->prio == (int)0xdddddddd);
     CHECK(!waiter->target);   // ap_try reads it every millisecond: which core it has, its TLR, its host thread to stop
@@ -305,7 +359,8 @@ class CoreRelocationTests(unittest.TestCase):
         self.assertNotEqual(head, HEAD)
         source = "\n".join(kernel.splitlines()[:6]) + "\n" + head + EXIT_HEAD
         for signature in ("static int core_allowed(", "static int prio_of(", "static volatile uint16_t *ap_tlr(",
-                          "static int ap_try(", "static void core_count(", "static void core_grant(", "static void core_put(",
+                          "static int stop_begin(", "static void stop_end(", "static int ap_try(",
+                          "static void core_count(", "static void core_grant(", "static void core_put(",
                           "static int core_can_relocate(", "static void core_kick(", "static void thr_free(",
                           "static void thread_finish("):
             source += function(kernel, signature)
@@ -326,7 +381,8 @@ class CoreRelocationTests(unittest.TestCase):
         source = "\n".join(kernel.splitlines()[:6]) + "\n" + HEAD
         for signature in (
             "static int core_allowed(", "static int prio_of(", "static volatile uint16_t *ap_tlr(",
-            "static int ap_disabled(", "static int ap_try(", "static void core_count(",
+            "static int ap_disabled(", "static int stop_begin(", "static void stop_end(", "static int ap_try(",
+            "static void core_count(",
             "static void core_grant(", "static void core_put(", "static int core_can_relocate(",
             "static int core_better_waiter(", "static void core_kick(", "static void core_take(",
             "void kern_checkpoint(", "void kern_ap_yield(", "static void ap_sync(",

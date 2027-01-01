@@ -23,6 +23,8 @@ HEAD = r'''
 #include "frametime_hist.h"
 enum { PERF_XLATE, PERF_PIPE, PERF_TEX, PERF_ASTC, PERF_FENCE, PERF_DRAIN, PERF_PACE, PERF_N };
 static uint64_t frame_ns[PERF_N], clock_ns;
+typedef struct { uint64_t run, core, others, host, sleep; } KernTimes;   // kernel.h
+typedef struct { KernTimes present, game; uint64_t stop; } KernFrame;
 static volatile int64_t frame_replay_ns;
 static char log_text[8192];
 static size_t log_used;
@@ -115,6 +117,18 @@ static void summary_tests(void) {
     // A report reset must not leave a stale long-frame bucket in the next run.
     run_summary(1,16666667,"1% low cutoff >= 59.701 fps (bucket upper 16.750 ms)");
     log_used=0;log_text[0]=0;ft_report(clock_ns,"empty");CHECK(log_used==0);
+    // A long frame's line says what the two threads did in it: their own code, a virtual core, other threads. The text
+    // before it stays as it was: the launcher and the tools read these lines.
+    frame_kern=(KernFrame){{1000000,2000000,3000000,4000000,5000000},{60100000,7000000,8000000,9000000,10000000},11000000};
+    run_summary(1,90000000,"worst frame 2: 90.0 ms; shader translation 0.0, pipeline build 0.0, texture upload 0.0 (astc 0.0), "
+        "replay 90.0, fence/present wait 0.0, pacing 0.0; presenting thread ran 1.0, waited for a core 2.0, for other "
+        "threads 3.0, in the host 4.0, slept 5.0; main thread ran 60.1, waited for a core 7.0, for other threads 8.0, in the "
+        "host 9.0, slept 10.0; longest stop 11.0\n");
+    // Nothing of it is cut off however long the frame was.
+    char text[320];
+    KernTimes most={999999999999,999999999999,999999999999,999999999999,999999999999};
+    KernFrame long_one={most,most,999999999999};
+    CHECK(strlen(kern_text(&long_one,text,sizeof text))<sizeof text-1 && strstr(text,"longest stop 1000000.0"));
 }
 int main(int argc,char **argv) {
     CHECK(argc==2);

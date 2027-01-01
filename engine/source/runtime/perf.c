@@ -10,6 +10,7 @@
 #include "frametime_hist.h"
 #include "gfx.h"
 #include "host.h"
+#include "kernel.h"
 #include "nvn_api.h"
 #include "nvn_mode_trace.h"
 #include "perfmon.h"
@@ -128,7 +129,8 @@ void perf_count(int kind) {
 // histogram increment, the compare against the worst list, a memset of the wait array. No allocation.
 #define FT_WORST 5
 #define FT_PERIOD_NS 60000000000ull
-typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
+typedef struct { uint64_t frame, ns, wait[PERF_N], replay; KernFrame kern; } FtWorst;
+static KernFrame frame_kern;   // the frame that ends with this present: which threads ran, and what they waited for
 static struct {
     uint64_t t0, frames, sum, over25, over50, over100;
     uint32_t hist[FT_BINS];
@@ -136,6 +138,21 @@ static struct {
     int nworst;
 } ft;
 static uint64_t summary_t0;   // start of the current period (0: not started)
+
+__attribute__((weak)) void audout_summary(const char *tag) { (void)tag; }   // audout.c; the tests of this file are without
+
+// The end of a slow frame's line: a long frame whose measured waits are short went into the game's own threads, into a
+// wait for one of the three virtual cores, or for another thread. ms, each since the present before.
+static const char *kern_text(const KernFrame *k, char *out, size_t size) {
+    const KernTimes *t[2] = {&k->present, &k->game};
+    int n = 0;
+    for (int i = 0; i < 2 && n >= 0 && (size_t)n < size; i++)
+        n += snprintf(out + n, size - (size_t)n, "; %s thread ran %.1f, waited for a core %.1f, for other threads %.1f, in the "
+                      "host %.1f, slept %.1f", i ? "main" : "presenting", t[i]->run / 1e6, t[i]->core / 1e6,
+                      t[i]->others / 1e6, t[i]->host / 1e6, t[i]->sleep / 1e6);
+    if (n >= 0 && (size_t)n < size) snprintf(out + n, size - (size_t)n, "; longest stop %.1f", k->stop / 1e6);
+    return out;
+}
 
 static void ft_report(uint64_t now, const char *tag) {
     if (ft.frames && ft.sum) {
@@ -146,12 +163,15 @@ static void ft_report(uint64_t now, const char *tag) {
                (unsigned long long)ft.over25, (unsigned long long)ft.over50, (unsigned long long)ft.over100);
         for (int i = 0; i < ft.nworst; i++) {
             const FtWorst *w = &ft.worst[i];
-            rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture upload %.1f (astc %.1f), replay %.1f, fence/present wait %.1f, pacing %.1f",
+            char more[320];
+            rt_log("frametime:   worst frame %llu: %.1f ms; shader translation %.1f, pipeline build %.1f, texture upload %.1f (astc %.1f), replay %.1f, fence/present wait %.1f, pacing %.1f%s",
                    (unsigned long long)w->frame, w->ns / 1e6, w->wait[PERF_XLATE] / 1e6, w->wait[PERF_PIPE] / 1e6,
                    w->wait[PERF_TEX] / 1e6, w->wait[PERF_ASTC] / 1e6, w->replay / 1e6,
-                   (w->wait[PERF_FENCE] + w->wait[PERF_DRAIN]) / 1e6, w->wait[PERF_PACE] / 1e6);
+                   (w->wait[PERF_FENCE] + w->wait[PERF_DRAIN]) / 1e6, w->wait[PERF_PACE] / 1e6,
+                   kern_text(&w->kern, more, sizeof more));
         }
     }
+    audout_summary(tag);
     memset(&ft, 0, sizeof ft);
     ft.t0 = now;
 }
@@ -187,6 +207,7 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
         ft.worst[i].ns = d;
         memcpy(ft.worst[i].wait, frame_ns, sizeof frame_ns);
         ft.worst[i].replay = (uint64_t)rep;
+        ft.worst[i].kern = frame_kern;
     }
     if (now - summary_t0 >= FT_PERIOD_NS) {
         ft_report(now, "60 s");
@@ -256,7 +277,7 @@ int rt_knob(const char *name, const char *def) {
 // render thread, the guest cores, the job workers) never share a core's execution units with another; "ab" switches
 // it with the A/B blocks. Off by default until measured here; Savage Wind Recomp
 // reported +4-10% from the same rule on an 8-core SMT CPU.
-static void cpu_placement(void) {
+static void cpu_placement(void) {   // off: no thread's processors are touched
     static int mode = -1, applied = -1;
     static uint64_t all, one;
     if (mode < 0) {
@@ -268,6 +289,7 @@ static void cpu_placement(void) {
         else
             mode = 0;
     }
+    if (!mode) return;
     int on = RT_KNOB_ON(mode);
     if (on == applied) return;
     applied = on;
@@ -354,6 +376,7 @@ void perf_present(uint64_t frame) {
     prof_render_tid = plat_thread_id();
     hwaoi_rate_diagnostic_frame(frame);
     perf_times_take(frame_ns, pending_frame_ns);
+    kern_frame_take(&frame_kern);
     if (rt_trace & RT_TRACE_SCHED) kern_sched_report(frame);
     uint64_t now = kern_now_ns(), d = last ? now - last : 0;
     prof_sampler_frame(frame, now, last ? d : 0);
@@ -379,11 +402,13 @@ void perf_present(uint64_t frame) {
         sum += d;
         n++;
         if (d > max) max = d, memcpy(worst_ns, frame_ns, sizeof worst_ns);
-        if (d >= slow_ns)
-            rt_log("perf: slow frame %llu: %.1f ms; blocked pipeline %.1f xlate %.1f texture %.1f astc %.1f fence %.1f pacing %.1f",
+        if (d >= slow_ns) {
+            char more[320];
+            rt_log("perf: slow frame %llu: %.1f ms; blocked pipeline %.1f xlate %.1f texture %.1f astc %.1f fence %.1f pacing %.1f; replay %.1f%s",
                    (unsigned long long)frame, d / 1e6, frame_ns[PERF_PIPE] / 1e6, frame_ns[PERF_XLATE] / 1e6,
                    frame_ns[PERF_TEX] / 1e6, frame_ns[PERF_ASTC] / 1e6, frame_ns[PERF_FENCE] / 1e6,
-                   frame_ns[PERF_PACE] / 1e6);
+                   frame_ns[PERF_PACE] / 1e6, rep / 1e6, kern_text(&frame_kern, more, sizeof more));
+        }
     }
     memset(frame_ns, 0, sizeof frame_ns);
     last = now;
