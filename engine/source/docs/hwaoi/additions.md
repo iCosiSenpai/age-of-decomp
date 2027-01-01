@@ -326,3 +326,35 @@ default) and #22 to #26 (@ripps818: 1440p/4K layout, SMAA, HDR10, FSR 3.1/4, Lin
 - **Where the replay's time goes**: `TOTK_PROFILE=<path>` with `TOTK_PROFILE_REPLAY=1` samples the thread that replays the
   game's submissions, `TOTK_BIND_STATS=1` counts what is looked up again, and the log's `perf: … gpu avg` line has the draws
   and dispatches of a frame.
+
+## Since the twelfth audit (0.4.10)
+
+- **The sound's pace** (`audout.c out_tick`, GitHub #193): the game's output thread fills every buffer it gets back at once,
+  from two mixed blocks of 10 ms (main+c82cc0, c7d8d8, c7ec90), and appends zeros when they are used up. Buffers go back one
+  at a time, no faster than 5/4 of real time (twice that while less than one of the system's blocks is queued), and only when
+  the game filled the one before; what has been played goes back without an answer. A longer lead alone changes nothing.
+  Reproduce it with `SDL_AUDIO_DRIVER=dummy` and `AUDIO_LATENCY=high` where the game has music: SDL's dummy device takes
+  1920 frames at once. `test_audout.py` (`ring`). Every minute and at the exit the log says how the sound did
+  (`audout_summary`): the least that was ready, how often nothing was, and the holes in what the game itself appended.
+- **Whose picture a texture entry is** (`vk_texture.c`): the newest texture object (`tex_t.serial`) with an entry's key has it
+  (`take_over`), whatever becomes of an older one; a picture the processor loads where the GPU wrote one for an older object
+  is uploaded (`gpu_keeps`, `reused`); a slot of a processor-written texture follows another one at its storage only when
+  both have the same shape (`shows_the_same`), and a finalized texture that a slot names once more stays finalized.
+  `test_slot_follow.py` (GitHub #200: a suspicion, its log lines say "texture at ...").
+- **File reads and the write watch**: Windows reports a page as written when a read into it begins, not when the bytes are
+  there, so `romfs.c`, `fs_host.c` and `aoc.c` tell the graphics side after each read (`nvn_guest_written`).
+- **FSR's depth** is a colour image (R32_SFLOAT) and is declared as one (`vk_ffx.c`): as a depth target AMD's code made a D32
+  view of it, which Vulkan does not allow.
+- **What the setup looks at again**: the program against `hwaoi-build.json` before the link (`build_game.py link_program`:
+  zeros after a power cut), objects dated in the future (`clock_went_back`), a DLC's files before they are used again
+  (`hwaoi_aoc.py damage`), and a file Windows refuses for a moment (`cache.py patiently`, 10 s).
+- **Lengths of one update** above 60 a second (GitHub #200): what the game makes from the whole ticks of one update is 0 in
+  an update without one. Readers that add ticks up or compare with them are right; a length must take the fraction at
+  main+2896724 (`recomp/patches-hwaoi196608-rate.txt`, `tools/tick_sites.py`, `tests/hwaoi/test_walk_length.py`).
+- **The menu without a GPU**: `tests/menu_headless.cpp` links the real menu, rows, bindings page, `cfg.c` and ImGui with an
+  empty back end; `tests/hwaoi/test_menu_headless.py` presses buttons in it.
+- **Stopping a thread** (`kernel.c stop_begin`) never holds the kernel's lock G; what that allows is listed there. Every change of
+  a priority, a core mask or a mutex's owner ends with `core_ask`, which asks a worse owner for its core. `KERNEL_CROWD=<threads>`
+  and `KERNEL_PROCESSORS=<n>` make the crowd of `tests/hwaoi/test_kernel_threads.py` longer and tighter. The slow and worst
+  frames in the log end with what the presenting and the main thread did: ran, waited for a core, for other threads, in the
+  host, slept, and the longest stop ("ran" counts time the system took the processor away, too).
