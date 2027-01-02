@@ -82,8 +82,7 @@ is in the game itself.
 
 ### Achievements
 - 65 achievements for players who start the game from RecompLauncher with its achievements on: the story, challenges, quests,
-  characters and the game's own records. What your save has done already is taken over. They count from a RecompLauncher
-  version that reads a game's list from its release; without one, nothing changes. With a cheat on they count as Casual.
+  characters and the game's own records. What your save has done already is taken over. With a cheat on they count as Casual.
   Thanks to pguilhon for asking and for a whole list to start from (#196).
 
 ### Launcher
@@ -229,8 +228,8 @@ is in the game itself.
   to the card again, and only the parts of the block that changed come back from it, about 1 % a frame. On an RTX
   5070 Ti at 720p those frames now keep the frame rate (33 ms each at the test's 30 FPS, instead of 77 ms), with the
   graphics card busy 4 to 5 ms a frame instead of 26 to 39; the first of them still takes about a tenth of a second.
-  The frames before and after send about half as much to the card as before. Thanks to RhonDhave01 (#167) for the
-  report and the logs.
+  The frames before and after send about half as much to the card as before. Thanks to the player who
+  reported it and sent the logs.
 
 ### Smoothness
 - With *Screen sync* on *Fast* at 60 FPS on a 60 Hz monitor, 1 to 3 pictures in 100 were never shown and the one
