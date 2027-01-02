@@ -7,7 +7,7 @@ report names who reported it: thank you all for testing and writing in.
 controller, so I cannot see whether Age of Decomp really works with them. For those I count on your tests and your
 logs to find and fix problems: please report what you see, with the newest `game-*.log`. Every release's notes say so.
 
-## 0.4.10 (unreleased)
+## 0.4.10 (2027-01-02)
 
 **Please rebuild the game after this update** (*Rebuild the game* on the Play page; your saves and settings stay): most of it
 is in the game itself.
@@ -22,8 +22,8 @@ is in the game itself.
   game. The game stands still and the hearts, the minimap and the names go away. Move and look around with the controls you
   play with, on the keyboard layout you set. ZL and ZR go down and up, L and R change the speed, the D-pad changes the field
   of view, X goes one picture on, Y hides the help, the button that confirms in menus lets the game run or stops it, and the one
-  that goes back leaves. Thanks to tomiii511 for writing
-  it out so clearly (#192). The character in the + menu does not have it yet.
+  that goes back leaves. Thanks to tomiii511 for writing it out so clearly (#192). The character in the + menu does not have
+  it yet.
 
 ### Speed
 - Crowded battles ask less of the processor. The game gives each texture a new number at nearly every draw, up to 3,000
@@ -33,7 +33,6 @@ is in the game itself.
   86 frames a second instead of 62. Your numbers will differ: it helps where the processor is the limit ("bound: cpu" in
   the log). Thanks to RArasyah (#154), to a player on RecompLauncher (2026-12-27) and to Chobie on Discord, whose reports
   and logs showed where the time went.
-
 - Fewer single long frames when the processor is busy, on Windows above all. While the game moved one of its threads aside,
   all the others could stand still, for up to a tenth of a second in a test here; now it is a few thousandths. An important
   thread also no longer waits for an unrelated one. The log says what a slow frame was spent on.
