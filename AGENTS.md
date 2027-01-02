@@ -422,7 +422,9 @@ Every change a player notices goes into `docs/CHANGELOG.md`, under the coming ve
 release notes are copied from that section. **Every fix or feature that answers a report names who reported it and
 thanks them**, with the number where there is one: GitHub names without an `@` (it notifies them; the maintainer,
 2026-12-14: "ringrazia tutti nei changelog (senza taggare)") and `#8` (upstream: `Alano6678/hwaoi-recomp#21`),
-RecompLauncher page reports by the name the page shows, or "a player on RecompLauncher" with the date for guests. A version
+RecompLauncher page reports by the name the page shows, or "a player on RecompLauncher" with the date for guests. Somebody
+who asks not to be named is "a player", without the number of their report, in every public text, older ones included
+(the maintainer, 2027-01-02). A version
 thanks everybody whose report, log or test went into it, also those whose problem needed no change. Credit upstream authors
 whose work we import the same way. Nobody is asked for a save any more (the same day).
 The maintainer has no Linux PC, SteamOS device, AMD Radeon card or PlayStation controller: the README says so, and so
