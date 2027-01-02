@@ -89,7 +89,8 @@ is in the game itself.
 
 ### Launcher
 - The launcher speaks Russian: *System → Language → Русский*, or *Automatic* on a Russian desktop. The menu in the game
-  already did. I don't speak Russian, so if something reads wrong, please tell me. Thanks to gogihorsy-dev for asking (#204).
+  already did. I don't speak Russian, so if something reads wrong, please tell me. Thanks to gogihorsy-dev for asking
+  and for going through every page of it (#204).
 - The game's log begins with the version that built the game, and settings that your built game doesn't know yet are marked
   "rebuild". When your game was built by an older version, *Rebuild the game* is the first button on the Play page, with
   *Play* beside it, and goes straight there. Thanks to n8vchr28zb-ops (#201), whose log came from launcher 0.4.9 and a game

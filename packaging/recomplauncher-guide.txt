@@ -1,4 +1,4 @@
-09429a970a28b227b0f29d3efe984c018dc254e1
+0ea6b7030bda8a2cd264bc36a192b098183b4c57
 # The RecompLauncher commit (github.com/elripalda/RecompLauncher, main on 2026-12-24) whose developer guide, manifest
 # schema and setup inputs page Age of Decomp was last checked against (2026-12-25). Read since 023e313 (beta 68):
 # fixes for one recomp go in that recomp (#493); a failed setup shows the last 10 lines the step printed, so the reason
@@ -103,5 +103,9 @@
 # as before; saves listed for several systems (#2156): ours are one path on both; {local} and the like in a Windows game
 # under Proton (#2132), a folder taken as the game's copy (#2133), Mac zips (#2134), programs that plugins bring and the
 # list of a player's ROMs (#2164, #2165): not ours. A player's launch options can set variables for the game (Manage tab).
+# Read since 09429a9 (GitHub #190; main on 2027-01-01, 0ea6b70): nothing to change. An AppImage's start script that does not
+# quote its own path no longer gets a link without a space (#2177): AppRun quotes it everywhere; the Cloud Saves row of a
+# release with several games goes by each game's own saves (#2170): ours is one game; player_games, {game}, {game_id}, an INI
+# key written more than once in `new` and a plugin emulator's own files are gone again (#2181): we used none of them.
 # .github/workflows/recomplauncher.yml opens an issue when the guide, the schema or the inputs page changes after it;
 # put the newest commit id on the first line once checked.
